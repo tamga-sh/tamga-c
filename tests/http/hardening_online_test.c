@@ -399,7 +399,9 @@ TT_TEST(the_proof_accessors_read_both_proofs_and_tolerate_an_older_server) {
 static char g_nonce[64];
 
 static bool fixed_nonce(char *out) {
-    (void)snprintf(out, TAMGA_SIGNATURE_NONCE_CHARS + 1u, "%s", g_nonce);
+    /* Exactly the generator's 32 characters plus the NUL, and no more. */
+    memcpy(out, g_nonce, TAMGA_SIGNATURE_NONCE_CHARS);
+    out[TAMGA_SIGNATURE_NONCE_CHARS] = '\0';
     return true;
 }
 
@@ -450,7 +452,9 @@ static TamgaErrorCode run_response_case(const TamgaJson *vectors, size_t index, 
         tamga_signing_key_set_free(keys);
         return TAMGA_ERR_UNKNOWN;
     }
-    (void)tamga_json_as_int(tamga_json_object_get(response, "status"), &http_status);
+    if (!tamga_json_as_int(tamga_json_object_get(response, "status"), &http_status)) {
+        http_status = 0;
+    }
     nonce_of(str(request, "tamga_accept_signature"), g_nonce);
 
     mock_reset(mock);
