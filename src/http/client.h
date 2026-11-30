@@ -40,8 +40,9 @@
  */
 #define TAMGA_DEFAULT_MAX_RETRIES 3u
 
-/* Authorization, Tamga-Version, Accept, Content-Type, Tamga-OTP. */
-#define TAMGA_MAX_REQUEST_HEADERS 5u
+/* Authorization, Tamga-Version, Accept, Content-Type, Tamga-OTP and
+ * Tamga-Accept-Signature. */
+#define TAMGA_MAX_REQUEST_HEADERS 6u
 
 struct TamgaClient {
     char *account_id;
@@ -66,6 +67,17 @@ struct TamgaClient {
 
     TamgaHttpTransport *transport;
     bool transport_is_default;
+
+    /* The product this client is pinned to (canonical UUID), or NULL. */
+    char *product_id;
+
+    /* Response signing: a private copy of the key set the caller handed over,
+     * so freeing theirs leaves this one intact. NULL means signing is off. */
+    TamgaSigningKeySet *signing_keys;
+    bool signing_required;
+    /* Source of the 24 nonce bytes; NULL is the operating system's CSPRNG.
+     * Only tests set it (tamga_client_set_nonce_source_for_test()). */
+    bool (*nonce_source)(char *out_nonce);
 };
 
 struct TamgaResponse {
@@ -76,6 +88,9 @@ struct TamgaResponse {
     TamgaHttpHeader *headers;
     size_t header_count;
     char *api_error_code;
+    /* A validation verdict this SDK overrode, or NULL. See
+     * tamga_response_apply_scope_assertion(). Always a static string. */
+    const char *verdict_override;
 };
 
 /**
@@ -149,6 +164,23 @@ typedef enum TamgaPathScope {
     /** Relative to `{origin}` -- the path must therefore start with `/v1/`. */
     TAMGA_PATH_ORIGIN = 1
 } TamgaPathScope;
+
+/**
+ * The client-side scope assertion, run after validate-key / validate /
+ * quick-validate / activate: when the scope asked for a product or a policy
+ * and the response names a different one, the verdict is `valid: false` with
+ * PRODUCT_SCOPE_MISMATCH / POLICY_SCOPE_MISMATCH whatever the server said.
+ *
+ * An old server silently DROPS a `scope` member it does not know (validate-key
+ * had none), so without this a licence for another product comes back `valid`.
+ * A response that carries no `product_id` (quick-validate's flat body) cannot
+ * be checked and is left alone. Either argument may be NULL.
+ */
+void tamga_response_apply_scope_assertion(TamgaResponse *response, const char *want_product,
+                                          const char *want_policy);
+
+/** Test seam: replaces the nonce generator (NULL restores the CSPRNG). */
+void tamga_client_set_nonce_source_for_test(TamgaClient *client, bool (*source)(char *out_nonce));
 
 /** Sends a request, applying auth, headers and the retry policy. */
 TAMGA_NODISCARD TamgaErrorCode tamga_client_send(TamgaClient *client, const char *method,

@@ -60,6 +60,7 @@ set(TAMGA_SOURCES
     # --- HTTP (transport-agnostic; backends are added by CMake) ----------
     src/http/transport.c
     src/http/client.c
+    src/http/response_signature.c
     src/models/validation.c
     src/http/endpoints.c
 )

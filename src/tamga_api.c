@@ -771,6 +771,76 @@ TamgaErrorCode tamga_offline_proof_verify(const char *proof_str, const uint8_t *
                               fingerprint, dataset_json, out_valid);
 }
 
+void tamga_proof_v2_options_init(TamgaProofV2Options *options) {
+    if (options != NULL) {
+        memset(options, 0, sizeof(*options));
+        options->struct_size = sizeof(*options);
+    }
+}
+
+TamgaErrorCode tamga_offline_proof_v2_verify(const char *proof,
+                                             const struct TamgaSigningKeySet *keys,
+                                             const TamgaProofV2Options *options,
+                                             char **out_payload_json) {
+    TamgaProofV2Options resolved;
+    TamgaJson *payload = NULL;
+    TamgaErrorCode status;
+    int64_t now = 0;
+    size_t known;
+
+    tamga_error_clear();
+    if (proof == NULL || keys == NULL || options == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "proof, keys and options are required");
+    }
+    if (out_payload_json != NULL) {
+        *out_payload_json = NULL;
+    }
+    if (options->struct_size < sizeof(size_t)) {
+        return tamga_error_set(TAMGA_ERR_LENGTH_INVALID, "options->struct_size is not set; call "
+                                                         "tamga_proof_v2_options_init() first");
+    }
+    memset(&resolved, 0, sizeof(resolved));
+    known = (options->struct_size < sizeof(resolved)) ? options->struct_size : sizeof(resolved);
+    memcpy(&resolved, options, known);
+    resolved.struct_size = sizeof(resolved);
+
+    if (resolved.expected_account_id == NULL || resolved.expected_machine_id == NULL ||
+        resolved.expected_fingerprint == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT,
+                               "a proof must be checked against an expected account, machine "
+                               "and fingerprint");
+    }
+    /* Required, and "unlimited" has to be spelled out. */
+    if (resolved.max_age_seconds != TAMGA_PROOF_MAX_AGE_UNLIMITED &&
+        resolved.max_age_seconds <= 0) {
+        return tamga_error_set(TAMGA_ERR_LENGTH_INVALID,
+                               "max_age_seconds is required: a positive age, or "
+                               "TAMGA_PROOF_MAX_AGE_UNLIMITED");
+    }
+    if (resolved.now_unix == 0) {
+        if (!tamga_time_now_unix(&now)) {
+            return tamga_error_set(TAMGA_ERR_UNKNOWN,
+                                   "the system clock could not be read, so the proof's age "
+                                   "could not be checked");
+        }
+        resolved.now_unix = now;
+    }
+
+    status = tamga_proof_v2_verify(proof, keys, &resolved, &payload);
+    if (status != TAMGA_OK) {
+        return status;
+    }
+    if (out_payload_json != NULL) {
+        *out_payload_json = tamga_json_write(payload, NULL);
+        if (*out_payload_json == NULL) {
+            tamga_json_free(payload);
+            return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not serialise the proof");
+        }
+    }
+    tamga_json_free(payload);
+    return TAMGA_OK;
+}
+
 TamgaErrorCode tamga_offline_proof_generate(const char *rsa_privkey, const char *account_id,
                                             const char *machine_id, const char *fingerprint,
                                             const char *dataset_json, char **out_proof_str) {

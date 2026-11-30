@@ -128,6 +128,14 @@ TAMGA_NODISCARD TamgaErrorCode tamga_key_set_add_json(TamgaSigningKeySet *set, c
 TAMGA_NODISCARD bool tamga_key_set_lookup(const TamgaSigningKeySet *set, const char *key_id,
                                           unsigned char *out_public_key);
 
+/**
+ * An independent copy of `set`, for a holder that must outlive the caller's
+ * handle -- the client keeps its response-signing keys this way, so freeing
+ * the set a caller built does not leave the client pointing at nothing.
+ */
+TAMGA_NODISCARD TamgaErrorCode tamga_key_set_clone(const TamgaSigningKeySet *set,
+                                                   TamgaSigningKeySet **out_set);
+
 /** How many usable keys the set holds. */
 size_t tamga_key_set_count(const TamgaSigningKeySet *set);
 

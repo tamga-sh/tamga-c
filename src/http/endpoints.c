@@ -142,9 +142,101 @@ static bool tamga_query_add(TamgaBuf *buf, bool *first, const char *name, const 
 
 /* --- licence validation -------------------------------------------------- */
 
-TamgaErrorCode tamga_client_validate_by_key(TamgaClient *client, const char *license_key,
-                                            const char *otp, TamgaResponse **out_response) {
+/*
+ * The scope a validation request actually carries: the caller's `scope_json`
+ * plus the client's product pin, and the product and policy that scope asks
+ * for, copied out so the response can be checked against them after the
+ * request tree is gone.
+ *
+ * An explicit `product` in the caller's scope wins over the pin. With neither
+ * a scope nor a pin `*out_scope` stays NULL and the wire is what it always was.
+ * `drop_unsupported` removes `version` and `checksum`, which the server answers
+ * with 422 SCOPE_NOT_SUPPORTED.
+ */
+static TamgaErrorCode tamga_effective_scope(const TamgaClient *client, const char *scope_json,
+                                            bool drop_unsupported, TamgaJson **out_scope,
+                                            char **out_product, char **out_policy) {
+    TamgaJson *parsed = NULL;
+    TamgaJson *scope;
+    const char *product;
+    const char *policy;
+    TamgaErrorCode status;
+    size_t i;
+
+    *out_scope = NULL;
+    *out_product = NULL;
+    *out_policy = NULL;
+
+    status = tamga_parse_optional_object(scope_json, "scope_json", &parsed);
+    if (status != TAMGA_OK) {
+        return status;
+    }
+    scope = parsed;
+    if (parsed != NULL && drop_unsupported) {
+        scope = tamga_json_new_object();
+        for (i = 0u; scope != NULL && i < tamga_json_object_len(parsed); i++) {
+            const char *key = tamga_json_object_key_at(parsed, i);
+            TamgaJson *copy;
+
+            if (strcmp(key, "version") == 0 || strcmp(key, "checksum") == 0) {
+                continue;
+            }
+            copy = tamga_json_clone(tamga_json_object_value_at(parsed, i));
+            if (copy == NULL || !tamga_json_object_set(scope, key, copy)) {
+                tamga_json_free(scope);
+                scope = NULL;
+            }
+        }
+        tamga_json_free(parsed);
+        if (scope == NULL) {
+            return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not build the request");
+        }
+    }
+    if (client->product_id != NULL && tamga_json_object_get(scope, "product") == NULL) {
+        if (scope == NULL) {
+            scope = tamga_json_new_object();
+        }
+        if (scope == NULL ||
+            !tamga_json_object_set(
+                scope, "product",
+                tamga_json_new_string(client->product_id, strlen(client->product_id)))) {
+            tamga_json_free(scope);
+            return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not build the request");
+        }
+    }
+
+    product = tamga_json_as_string(tamga_json_object_get(scope, "product"), NULL);
+    policy = tamga_json_as_string(tamga_json_object_get(scope, "policy"), NULL);
+    if ((product != NULL && (*out_product = tamga_strdup(product)) == NULL) ||
+        (policy != NULL && (*out_policy = tamga_strdup(policy)) == NULL)) {
+        tamga_string_free(*out_product);
+        tamga_string_free(*out_policy);
+        *out_product = NULL;
+        *out_policy = NULL;
+        tamga_json_free(scope);
+        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not build the request");
+    }
+    *out_scope = scope;
+    return TAMGA_OK;
+}
+
+/* Runs the scope assertion on a successful answer, then releases the copies. */
+static void tamga_assert_and_release(TamgaErrorCode status, TamgaResponse *response, char *product,
+                                     char *policy) {
+    if (status == TAMGA_OK) {
+        tamga_response_apply_scope_assertion(response, product, policy);
+    }
+    tamga_string_free(product);
+    tamga_string_free(policy);
+}
+
+static TamgaErrorCode tamga_validate_key_with_scope(TamgaClient *client, const char *license_key,
+                                                    const char *scope_json, const char *otp,
+                                                    TamgaResponse **out_response) {
     TamgaJson *body;
+    TamgaJson *scope = NULL;
+    char *product = NULL;
+    char *policy = NULL;
     char *text;
     TamgaErrorCode status;
 
@@ -153,23 +245,50 @@ TamgaErrorCode tamga_client_validate_by_key(TamgaClient *client, const char *lic
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT,
                                "client, license_key and out_response are required");
     }
+    status = tamga_effective_scope(client, scope_json, true, &scope, &product, &policy);
+    if (status != TAMGA_OK) {
+        return status;
+    }
 
     body = tamga_json_new_object();
     if (body == NULL || !tamga_json_object_set(
                             body, "key", tamga_json_new_string(license_key, strlen(license_key)))) {
         tamga_json_free(body);
+        tamga_json_free(scope);
+        tamga_string_free(product);
+        tamga_string_free(policy);
+        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not build the request");
+    }
+    if (scope != NULL && !tamga_json_object_set(body, "scope", scope)) {
+        tamga_json_free(body);
+        tamga_string_free(product);
+        tamga_string_free(policy);
         return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not build the request");
     }
     text = tamga_json_write(body, NULL);
     tamga_json_free(body);
     if (text == NULL) {
+        tamga_string_free(product);
+        tamga_string_free(policy);
         return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not build the request");
     }
 
     status = tamga_client_send(client, "POST", "/licenses/actions/validate-key", NULL, text, otp,
                                true, out_response);
     tamga_string_free(text);
+    tamga_assert_and_release(status, *out_response, product, policy);
     return status;
+}
+
+TamgaErrorCode tamga_client_validate_by_key(TamgaClient *client, const char *license_key,
+                                            const char *otp, TamgaResponse **out_response) {
+    return tamga_validate_key_with_scope(client, license_key, NULL, otp, out_response);
+}
+
+TamgaErrorCode tamga_client_validate_by_key_scoped(TamgaClient *client, const char *license_key,
+                                                   const char *scope_json, const char *otp,
+                                                   TamgaResponse **out_response) {
+    return tamga_validate_key_with_scope(client, license_key, scope_json, otp, out_response);
 }
 
 TamgaErrorCode tamga_client_validate_by_id(TamgaClient *client, const char *license_id,
@@ -178,6 +297,8 @@ TamgaErrorCode tamga_client_validate_by_id(TamgaClient *client, const char *lice
     TamgaJson *root;
     TamgaJson *meta;
     TamgaJson *scope = NULL;
+    char *product = NULL;
+    char *policy = NULL;
     char *path;
     char *text;
     TamgaErrorCode status;
@@ -190,7 +311,7 @@ TamgaErrorCode tamga_client_validate_by_id(TamgaClient *client, const char *lice
     if (status != TAMGA_OK) {
         return status;
     }
-    status = tamga_parse_optional_object(scope_json, "scope_json", &scope);
+    status = tamga_effective_scope(client, scope_json, false, &scope, &product, &policy);
     if (status != TAMGA_OK) {
         return status;
     }
@@ -210,12 +331,16 @@ TamgaErrorCode tamga_client_validate_by_id(TamgaClient *client, const char *lice
         tamga_json_free(root);
         tamga_json_free(meta);
         tamga_json_free(scope);
+        tamga_string_free(product);
+        tamga_string_free(policy);
         return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not build the request");
     }
     if (!tamga_json_object_set(root, "meta", meta)) {
         /* The failed setter consumed `meta`; only `scope` is still ours. */
         tamga_json_free(root);
         tamga_json_free(scope);
+        tamga_string_free(product);
+        tamga_string_free(policy);
         return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not build the request");
     }
     /* Insertion order is the wire order, and the wire bytes are pinned by
@@ -224,10 +349,14 @@ TamgaErrorCode tamga_client_validate_by_id(TamgaClient *client, const char *lice
     if (!tamga_json_object_set(meta, "skip_touch", tamga_json_new_bool(skip_touch))) {
         tamga_json_free(root);
         tamga_json_free(scope);
+        tamga_string_free(product);
+        tamga_string_free(policy);
         return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not build the request");
     }
     if (scope != NULL && !tamga_json_object_set(meta, "scope", scope)) {
         tamga_json_free(root);
+        tamga_string_free(product);
+        tamga_string_free(policy);
         return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not build the request");
     }
 
@@ -237,12 +366,15 @@ TamgaErrorCode tamga_client_validate_by_id(TamgaClient *client, const char *lice
     if (text == NULL || path == NULL) {
         tamga_string_free(text);
         tamga_string_free(path);
+        tamga_string_free(product);
+        tamga_string_free(policy);
         return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not build the request");
     }
 
     status = tamga_client_send(client, "POST", path, NULL, text, otp, true, out_response);
     tamga_string_free(text);
     tamga_string_free(path);
+    tamga_assert_and_release(status, *out_response, product, policy);
     return status;
 }
 
@@ -265,6 +397,11 @@ TamgaErrorCode tamga_client_quick_validate(TamgaClient *client, const char *lice
     }
     status = tamga_client_send(client, "GET", path, NULL, NULL, otp, false, out_response);
     tamga_string_free(path);
+    /* The route takes no scope, so the pin can only be asserted. A flat
+     * quick-validate body names no product and passes the assertion untouched. */
+    if (status == TAMGA_OK) {
+        tamga_response_apply_scope_assertion(*out_response, client->product_id, NULL);
+    }
     return status;
 }
 
@@ -778,10 +915,64 @@ static TamgaErrorCode tamga_activate_create_failed(TamgaErrorCode status, TamgaR
 }
 
 /*
- * Everything after a successful create: the validation, and the rollback
- * DELETE when the verdict is an overage and the caller asked for it. Only a
- * row THIS call created ever reaches here, which is what keeps the rollback
- * away from an adopted machine. Consumes `created`.
+ * The typed error a non-VALID verdict stands for. A table rather than a
+ * switch, like the validation code tables: -Wswitch-enum would demand all 25
+ * validation codes be listed to say something about a handful.
+ */
+static TamgaErrorCode tamga_error_for_verdict(TamgaValidationCode code) {
+    static const struct {
+        TamgaValidationCode verdict;
+        TamgaErrorCode error;
+    } MAP[] = {
+        {TAMGA_VALIDATION_SUSPENDED, TAMGA_ERR_LICENSE_SUSPENDED},
+        {TAMGA_VALIDATION_EXPIRED, TAMGA_ERR_LICENSE_EXPIRED},
+        {TAMGA_VALIDATION_PRODUCT_SCOPE_MISMATCH, TAMGA_ERR_PRODUCT_MISMATCH},
+        {TAMGA_VALIDATION_POLICY_SCOPE_MISMATCH, TAMGA_ERR_POLICY_MISMATCH},
+        {TAMGA_VALIDATION_ENTITLEMENTS_MISSING, TAMGA_ERR_ENTITLEMENTS_MISSING},
+        {TAMGA_VALIDATION_FINGERPRINT_SCOPE_MISMATCH, TAMGA_ERR_FINGERPRINT_MISMATCH},
+        {TAMGA_VALIDATION_TOO_MANY_MACHINES, TAMGA_ERR_MACHINE_LIMIT_EXCEEDED},
+        {TAMGA_VALIDATION_TOO_MANY_CORES, TAMGA_ERR_CORE_LIMIT_EXCEEDED},
+        {TAMGA_VALIDATION_TOO_MUCH_MEMORY, TAMGA_ERR_MEMORY_LIMIT_EXCEEDED},
+        {TAMGA_VALIDATION_TOO_MUCH_DISK, TAMGA_ERR_DISK_LIMIT_EXCEEDED},
+        {TAMGA_VALIDATION_TOO_MANY_PROCESSES, TAMGA_ERR_TOO_MANY_PROCESSES},
+    };
+    size_t i;
+
+    for (i = 0u; i < (sizeof(MAP) / sizeof(MAP[0])); i++) {
+        if (MAP[i].verdict == code) {
+            return MAP[i].error;
+        }
+    }
+    /* Any other verdict -- OVERDUE, a heartbeat state, a code a newer server
+     * adds -- still refuses the activation; its own code and detail are on the
+     * response and in the message. */
+    return TAMGA_ERR_API;
+}
+
+/*
+ * Everything after a successful create: the validation, and what happens to
+ * the machine this call just made when the verdict is not VALID. Only a row
+ * THIS call created ever reaches here, which is what keeps the rollback away
+ * from an adopted machine. Consumes `created`.
+ *
+ * An activation that is not valid must not be reported as one. Whatever the
+ * verdict -- suspended, expired, another product, a policy the caller did not
+ * ask for, a missing entitlement -- the machine is deleted again and a typed
+ * error comes back, with the validation response still handed through
+ * `out_response` so the code and detail can be read. Failing to delete it is
+ * its own error, TAMGA_ERR_ACTIVATION_ROLLBACK_FAILED, naming both failures:
+ * a seat left behind must never be swallowed.
+ *
+ * The one verdict family that keeps its older, documented shape is the five
+ * over-limit codes, because their meaning ("the licence is fine, this
+ * activation is one too many") and their return value (TAMGA_OK with the
+ * verdict on the response) are what callers of 1.3.x were written against:
+ * they are deleted only when `auto_delete_on_overage` asks, and still return
+ * TAMGA_OK -- except that a failed deletion is now reported rather than
+ * dropped.
+ *
+ * A validation that FAILS to run -- a transport error, a 5xx -- deletes
+ * nothing: the verdict is unknown, not negative, and the error is returned.
  */
 static TamgaErrorCode tamga_activate_after_create(TamgaClient *client, const char *license_id,
                                                   const char *scope_json,
@@ -790,7 +981,8 @@ static TamgaErrorCode tamga_activate_after_create(TamgaClient *client, const cha
                                                   TamgaResponse **out_response) {
     TamgaResponse *validated = NULL;
     TamgaErrorCode status;
-    const char *machine_id = NULL;
+    TamgaValidationCode verdict = TAMGA_VALIDATION_VALID;
+    bool valid = true;
 
     /*
      * Under ALLOW_ACCESS or ALLOW_1_25X_OVERAGE the creation succeeded
@@ -798,25 +990,47 @@ static TamgaErrorCode tamga_activate_after_create(TamgaClient *client, const cha
      * surfaces.
      */
     status = tamga_client_validate_by_id(client, license_id, scope_json, false, NULL, &validated);
+    if (status == TAMGA_OK && validated != NULL) {
+        valid = tamga_response_validation_is_valid(validated);
+        verdict = tamga_response_validation_code_enum(validated);
+    }
 
-    if (auto_delete_on_overage && status == TAMGA_OK && validated != NULL &&
-        tamga_validation_code_is_overage(tamga_response_validation_code_enum(validated))) {
-        const TamgaJson *data = NULL;
-        TamgaResponse *deleted = NULL;
+    if (status == TAMGA_OK && !valid) {
+        bool overage = tamga_validation_code_is_overage(verdict);
 
-        if (created->json != NULL) {
-            data = tamga_json_object_get(created->json, "data");
-            machine_id = tamga_json_as_string(tamga_json_object_get(data, "id"), NULL);
+        if (!overage || auto_delete_on_overage) {
+            const TamgaJson *data =
+                (created->json != NULL) ? tamga_json_object_get(created->json, "data") : NULL;
+            const char *machine_id = tamga_json_as_string(tamga_json_object_get(data, "id"), NULL);
+            TamgaResponse *deleted = NULL;
+            TamgaErrorCode removed = TAMGA_ERR_UNKNOWN;
+            const char *code = tamga_response_validation_code(validated);
+            char verdict_name[64];
+
+            (void)snprintf(verdict_name, sizeof(verdict_name), "%s", (code != NULL) ? code : "?");
+            if (machine_id != NULL) {
+                removed = tamga_client_delete_machine(client, machine_id, &deleted);
+                tamga_response_free(deleted);
+            }
+            if (removed != TAMGA_OK) {
+                /* Deleting failed (or there was no id to delete): the seat may
+                 * still be held, and the caller must be told. */
+                status = tamga_error_set(
+                    TAMGA_ERR_ACTIVATION_ROLLBACK_FAILED,
+                    "the activation was refused (%s) and the machine it created could not be "
+                    "deleted again (%s); it may still hold a seat",
+                    verdict_name,
+                    (machine_id == NULL) ? "the create response named no machine"
+                                         : tamga_error_name(removed));
+            } else if (overage) {
+                /* The older, documented shape: rolled back, verdict returned. */
+                tamga_error_clear();
+            } else {
+                status =
+                    tamga_error_set(tamga_error_for_verdict(verdict),
+                                    "the activation was refused and rolled back: %s", verdict_name);
+            }
         }
-        if (machine_id != NULL) {
-            /* A failed deletion is deliberately not surfaced: the validation
-             * result is what the caller asked for. */
-            (void)tamga_client_delete_machine(client, machine_id, &deleted);
-            tamga_response_free(deleted);
-        }
-        /* The delete cleared the thread's error slot; the validation
-         * succeeded, so an empty slot is the correct state. */
-        tamga_error_clear();
     }
 
     tamga_response_free(created);

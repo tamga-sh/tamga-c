@@ -1279,6 +1279,77 @@ tamga_offline_proof_verify(const char *proof_str, const uint8_t *rsa_pubkey,
                            const char *fingerprint, const char *dataset_json, bool *out_valid);
 
 /**
+ * "No limit on the proof's age", passed as `max_age_seconds` on purpose and
+ * explicitly. A proof with no time bound is a recording: anyone who captured
+ * one can replay it forever. Say so in your code when that is what you want.
+ */
+#define TAMGA_PROOF_MAX_AGE_UNLIMITED ((int64_t)-1)
+
+/**
+ * What a v2 proof must prove. Versioned by `struct_size` exactly like
+ * TamgaVerifyOptions: set it to `sizeof(TamgaProofV2Options)`, or call
+ * tamga_proof_v2_options_init().
+ */
+typedef struct TamgaProofV2Options {
+    size_t struct_size;
+    /** REQUIRED. The account, machine and fingerprint the proof must name. */
+    const char *expected_account_id;
+    const char *expected_machine_id;
+    const char *expected_fingerprint;
+    /** Optional. The licence and product the proof must name. */
+    const char *expected_license_id;
+    const char *expected_product_id;
+    /** Optional. The dataset the proof must carry, as a JSON object, compared
+     *  deeply and independently of key order. Put a fresh verifier nonce in
+     *  the dataset when requesting the proof and require it here, and a proof
+     *  cannot be replayed from an earlier request. */
+    const char *expected_dataset_json;
+    /** REQUIRED: a positive number of seconds, or
+     *  TAMGA_PROOF_MAX_AGE_UNLIMITED. Zero (an unset field) is refused. */
+    int64_t max_age_seconds;
+    /** The time to judge by; zero is the system clock. */
+    int64_t now_unix;
+} TamgaProofV2Options;
+
+/** Fills `options` with `struct_size` and zeros, so that every REQUIRED field
+ *  is still unset and the call fails until the caller sets it. */
+TAMGA_API void tamga_proof_v2_options_init(TamgaProofV2Options *options);
+
+/**
+ * Verifies a `"v2.<payload>.<signature>"` offline proof -- the Ed25519 form,
+ * which carries the licence's state and a timestamp and is checked against
+ * the same signing key set as licence files. The older `v1x0.` proof has no
+ * time or licence binding and is deprecated; see tamga_offline_proof_verify().
+ *
+ * In order, the first failure being the answer:
+ *   1. the shape (`v2.` + two base64url segments);
+ *   2. the signature, over the ASCII of the middle segment and BEFORE it is
+ *      decoded, through any key in `keys`: `TAMGA_ERR_SIGNATURE_INVALID`;
+ *   3. decode and parse; `"v"` must be 2: `TAMGA_ERR_INVALID_JSON`;
+ *   4. account id, machine id (`TAMGA_ERR_LICENSE_MISMATCH` -- the proof is
+ *      for another account or machine) and fingerprint
+ *      (`TAMGA_ERR_FINGERPRINT_MISMATCH`);
+ *   5. the optional licence id (`TAMGA_ERR_LICENSE_MISMATCH`) and product
+ *      (`TAMGA_ERR_PRODUCT_MISMATCH`);
+ *   6. a suspended licence: `TAMGA_ERR_LICENSE_SUSPENDED`;
+ *   7. `iat` more than 60 s ahead of the clock:
+ *      `TAMGA_ERR_PROOF_NOT_YET_VALID`;
+ *   8. older than `max_age_seconds`: `TAMGA_ERR_PROOF_TOO_OLD`;
+ *   9. the optional dataset: `TAMGA_ERR_DATASET_INVALID`.
+ *
+ * Unlike the v1 call this one reports every verdict as an error code rather
+ * than through an `out_valid` flag, so ignoring the return value cannot turn
+ * a bad proof into a good one.
+ *
+ * `out_payload_json` is optional; on success it receives the verified payload
+ * as an owned string (free with tamga_string_free()).
+ */
+TAMGA_API enum TamgaErrorCode tamga_offline_proof_v2_verify(const char *proof,
+                                                            const struct TamgaSigningKeySet *keys,
+                                                            const TamgaProofV2Options *options,
+                                                            char **out_payload_json);
+
+/**
  * Generates a `"v1x0.<base64 signature>"` offline proof locally.
  *
  * **Not implemented**, and deliberately so. Proof generation is a server-side
@@ -1544,6 +1615,54 @@ TAMGA_API TamgaErrorCode tamga_client_set_timeout_ms(TamgaClient *client, unsign
  */
 TAMGA_API TamgaErrorCode tamga_client_set_max_retries(TamgaClient *client,
                                                       unsigned int max_retries);
+
+/**
+ * Pins this client to one product. `product_id` is a UUID; NULL clears it.
+ *
+ * An account has ONE signing-key set and ONE credential namespace for every
+ * product it sells, so a licence of product A is a perfectly valid licence to
+ * a client that never says which product it is. With a pin:
+ *
+ *   - tamga_client_validate_by_key(), tamga_client_validate_by_key_scoped(),
+ *     tamga_client_validate_by_id() and tamga_client_activate_machine() send
+ *     `scope.product` unless the caller's own `scope_json` names one -- an
+ *     explicit scope wins;
+ *   - every one of those, and tamga_client_quick_validate(), also CHECKS the
+ *     answer: a response whose `product_id` differs is reported as
+ *     `valid == false` with code `PRODUCT_SCOPE_MISMATCH` whatever the server
+ *     said. That check is what keeps validate-by-key product-safe against a
+ *     server that does not know the `scope` member and silently drops it, and
+ *     it applies to a `scope_json` that names a product with no pin as well.
+ */
+TAMGA_API TamgaErrorCode tamga_client_set_product_id(TamgaClient *client, const char *product_id);
+
+/**
+ * Asks for, and verifies, a signature on every validation response.
+ *
+ * The server signs `validate-key`, `validate` and quick-validate responses
+ * when the request carries `Tamga-Accept-Signature: algorithm="ed25519";
+ * nonce="..."` (RFC 9421, Ed25519). With a key set here this client sends that
+ * header with a fresh 24-byte CSPRNG nonce on every request and verifies the
+ * answer: the exact `Signature-Input` form, the nonce, the `Content-Digest` of
+ * the body, the request's own method and path, the signature under the key the
+ * `keyid` names (then any other held key), and `|created - meta.ts| <= 60 s` --
+ * both signed, the local clock plays no part. Failures are
+ * `TAMGA_ERR_RESPONSE_SIGNATURE_INVALID`, and the response is not returned.
+ * Only 2xx answers are checked.
+ *
+ * With `require` set, an answer carrying NO signature headers is
+ * `TAMGA_ERR_RESPONSE_SIGNATURE_MISSING`. Without it such an answer passes
+ * through unverified, which is what a server that does not sign yet needs --
+ * and what an attacker answering in its place also gets, so set `require`.
+ *
+ * `keys` is copied; free yours whenever you like. It must be the account's
+ * pinned Ed25519 keys (see tamga_signing_key_set_add_public_key()), the same
+ * set licence files verify against. NULL turns signing off; `require` without
+ * keys is `TAMGA_ERR_NULL_ARGUMENT`.
+ */
+TAMGA_API TamgaErrorCode tamga_client_set_response_signing(TamgaClient *client,
+                                                           const struct TamgaSigningKeySet *keys,
+                                                           bool require);
 
 /**
  * Registers a transport, replacing whichever one the build provides.
@@ -1896,6 +2015,29 @@ TAMGA_API TamgaValidationCode tamga_validation_code_from_error(TamgaErrorCode co
 TAMGA_API TamgaErrorCode tamga_client_validate_by_key(TamgaClient *client, const char *license_key,
                                                       const char *otp,
                                                       TamgaResponse **out_response);
+
+/**
+ * As tamga_client_validate_by_key(), with the validation scope the by-id route
+ * has always had: `POST /licenses/actions/validate-key` takes
+ * `{"key": "...", "scope": {...}}`.
+ *
+ * `scope_json` is a JSON object, or NULL. `product`, `policy`, `user`,
+ * `environment`, `entitlements` and `fingerprint` are enforced server-side
+ * (see tamga_client_validate_by_id()); `version` and `checksum` are dropped
+ * here, because the server answers them with `422 SCOPE_NOT_SUPPORTED`. A
+ * client product pin (tamga_client_set_product_id()) is merged in when the
+ * scope names no product.
+ *
+ * ⚠️ A server that predates scoped validate-key ignores the `scope` member
+ * entirely. The client-side assertion described at
+ * tamga_client_set_product_id() is what covers that, for `product` and
+ * `policy`; the other four members have no client-side check.
+ */
+TAMGA_API TamgaErrorCode tamga_client_validate_by_key_scoped(TamgaClient *client,
+                                                             const char *license_key,
+                                                             const char *scope_json,
+                                                             const char *otp,
+                                                             TamgaResponse **out_response);
 
 /**
  * `POST /licenses/{id}/actions/validate` -- validates by id, optionally
@@ -2353,6 +2495,16 @@ TAMGA_API TamgaErrorCode tamga_client_generate_offline_proof(TamgaClient *client
                                                              const char *machine_id,
                                                              const char *dataset_json,
                                                              TamgaResponse **out_response);
+
+/**
+ * The `meta.proof` (`"v1x0..."`, deprecated: it has no time or licence
+ * binding) and `meta.proof_v2` (`"v2..."`, see tamga_offline_proof_v2_verify())
+ * of a tamga_client_generate_offline_proof() response. Borrowed from the
+ * response; NULL when absent -- `proof_v2` is absent from a server that does
+ * not mint it yet.
+ */
+TAMGA_API const char *tamga_response_offline_proof(const TamgaResponse *response);
+TAMGA_API const char *tamga_response_offline_proof_v2(const TamgaResponse *response);
 
 /* --- components, processes, entitlements -------------------------------- */
 

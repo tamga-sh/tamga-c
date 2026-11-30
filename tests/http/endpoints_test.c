@@ -771,9 +771,13 @@ TT_TEST(activate_machine_undoes_an_over_limit_activation) {
     tamga_client_free(client);
 }
 
-/* A non-overage failure means the licence itself is unusable; deleting the
- * machine would hide that rather than help. */
-TT_TEST(activate_machine_keeps_the_machine_on_a_non_overage_failure) {
+/* A verdict that is not VALID must not be reported as a successful activation,
+ * whatever it is. This test used to pin the opposite -- the machine kept and
+ * TAMGA_OK returned for an EXPIRED verdict -- which let an application read
+ * "activated" off a licence the server had just refused. The machine is now
+ * deleted again and a typed error comes back, with the verdict still readable
+ * on the response. */
+TT_TEST(activate_machine_rolls_back_a_non_overage_failure) {
     MockTransport mock;
     TamgaClient *client;
     TamgaResponse *response = NULL;
@@ -781,13 +785,16 @@ TT_TEST(activate_machine_keeps_the_machine_on_a_non_overage_failure) {
     mock_reset(&mock);
     mock_reply(&mock, 201, "{\"data\":{\"id\":\"01926b3e-0000-7000-8000-000000000002\"}}");
     mock_reply(&mock, 200, "{\"data\":{},\"meta\":{\"valid\":false,\"code\":\"EXPIRED\"}}");
+    mock_reply(&mock, 204, "");
     client = make_client(&mock);
     TT_ASSERT_NOT_NULL(client);
 
     TT_ASSERT_EQ_INT(
         tamga_client_activate_machine(client, LICENSE_ID, "fp-1", NULL, NULL, true, &response),
-        TAMGA_OK);
-    TT_ASSERT_EQ_SIZE(mock.call_count, 2u);
+        TAMGA_ERR_LICENSE_EXPIRED);
+    TT_ASSERT_EQ_SIZE(mock.call_count, 3u);
+    TT_ASSERT_EQ_STR(mock.calls[2].method, "DELETE");
+    TT_ASSERT_EQ_INT(tamga_response_validation_code_enum(response), TAMGA_VALIDATION_EXPIRED);
 
     tamga_response_free(response);
     tamga_client_free(client);
@@ -2129,7 +2136,7 @@ int main(void) {
     TT_RUN(a_non_limit_creation_failure_hands_back_no_response);
     TT_RUN(activate_machine_still_rolls_back_when_the_overage_strategy_allows_the_create);
     TT_RUN(activate_machine_undoes_an_over_limit_activation);
-    TT_RUN(activate_machine_keeps_the_machine_on_a_non_overage_failure);
+    TT_RUN(activate_machine_rolls_back_a_non_overage_failure);
     TT_RUN(validation_codes_round_trip);
     TT_RUN(creation_time_limits_fold_onto_their_validation_codes);
     TT_RUN(the_appended_error_codes_all_have_names);

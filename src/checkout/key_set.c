@@ -195,6 +195,29 @@ static bool tamga_signing_key_decode(const char *public_key, size_t public_key_l
     return true;
 }
 
+TamgaErrorCode tamga_key_set_clone(const TamgaSigningKeySet *set, TamgaSigningKeySet **out_set) {
+    TamgaSigningKeySet *copy = NULL;
+    TamgaErrorCode status;
+    size_t i;
+
+    if (set == NULL || out_set == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "set and out_set are required");
+    }
+    status = tamga_key_set_create(&copy);
+    if (status != TAMGA_OK) {
+        return status;
+    }
+    for (i = 0u; i < set->count; i++) {
+        status = tamga_key_set_append(copy, set->entries[i].key_id, set->entries[i].public_key);
+        if (status != TAMGA_OK) {
+            tamga_key_set_destroy(copy);
+            return status;
+        }
+    }
+    *out_set = copy;
+    return TAMGA_OK;
+}
+
 TamgaErrorCode tamga_key_set_add_public_key(TamgaSigningKeySet *set, const char *public_key) {
     char key_id[TAMGA_KEY_ID_SIZE];
     unsigned char decoded[TAMGA_ED25519_PUBKEY_LEN];

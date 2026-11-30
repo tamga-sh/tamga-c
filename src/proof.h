@@ -28,6 +28,7 @@
 
 #include "tamga.h"
 #include "tamga_compat.h"
+#include "util/json.h"
 
 /**
  * Verifies a proof string against the exact tuple it should have been issued
@@ -47,5 +48,20 @@ TAMGA_NODISCARD TamgaErrorCode tamga_proof_verify(const char *proof,
                                                   size_t rsa_pubkey_len, const char *account_id,
                                                   const char *machine_id, const char *fingerprint,
                                                   const char *dataset_json, bool *out_valid);
+
+/* How far ahead of the clock a proof's `iat` may be. The same sixty seconds the
+ * offline files allow, for the same reason. */
+#define TAMGA_PROOF_FUTURE_TOLERANCE_SECONDS 60
+
+/**
+ * The v2 proof: `"v2." + b64url(payload) + "." + b64url(Ed25519 signature)`.
+ * Verified against a key set, with every expectation in `options` (already
+ * resolved: `now_unix` set, `max_age_seconds` validated). On success
+ * `*out_payload` owns the parsed payload (tamga_json_free()).
+ */
+TAMGA_NODISCARD TamgaErrorCode tamga_proof_v2_verify(const char *proof,
+                                                     const TamgaSigningKeySet *keys,
+                                                     const TamgaProofV2Options *options,
+                                                     TamgaJson **out_payload);
 
 #endif /* TAMGA_PROOF_H */

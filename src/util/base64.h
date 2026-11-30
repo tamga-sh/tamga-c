@@ -56,6 +56,17 @@ TAMGA_NODISCARD unsigned char *tamga_base64_decode_alloc_why(const char *in, siz
 TAMGA_NODISCARD unsigned char *tamga_base64_decode_alloc(const char *in, size_t in_len,
                                                          size_t *out_len);
 
+/**
+ * As tamga_base64_decode_alloc_why() for the URL-safe alphabet without
+ * padding (RFC 4648 section 5, as a JWT or the offline proof v2 uses it). The
+ * same strictness applies: '+', '/' and '=' are refused, as are whitespace, a
+ * length of 4n+1 and non-zero trailing bits, so one byte string has exactly
+ * one spelling.
+ */
+TAMGA_NODISCARD unsigned char *tamga_base64url_decode_alloc_why(const char *in, size_t in_len,
+                                                                size_t *out_len,
+                                                                TamgaBase64Failure *out_failure);
+
 /** Exact encoded length (with padding) for `decoded_len` bytes, excluding the
  *  NUL terminator. Returns false on overflow. */
 TAMGA_NODISCARD bool tamga_base64_encoded_len(size_t decoded_len, size_t *out);

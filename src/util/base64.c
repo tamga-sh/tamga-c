@@ -409,6 +409,42 @@ unsigned char *tamga_base64_decode_alloc(const char *in, size_t in_len, size_t *
     return tamga_base64_decode_alloc_why(in, in_len, out_len, NULL);
 }
 
+unsigned char *tamga_base64url_decode_alloc_why(const char *in, size_t in_len, size_t *out_len,
+                                                TamgaBase64Failure *out_failure) {
+    char *standard;
+    unsigned char *decoded;
+    size_t i;
+    TamgaBase64Failure ignored;
+
+    if (out_failure == NULL) {
+        out_failure = &ignored;
+    }
+    *out_failure = TAMGA_BASE64_FAILURE_MALFORMED;
+    if (in == NULL || out_len == NULL || in_len > TAMGA_MAX_REASONABLE_LEN) {
+        return NULL;
+    }
+    standard = (char *)tamga_malloc(in_len + 1u);
+    if (standard == NULL) {
+        *out_failure = TAMGA_BASE64_FAILURE_OUT_OF_MEMORY;
+        return NULL;
+    }
+    for (i = 0u; i < in_len; i++) {
+        char c = in[i];
+        /* The standard alphabet's two extra characters, and the padding, are
+         * not part of this one. Translating them would let a second spelling
+         * of the same bytes through. */
+        if (c == '+' || c == '/' || c == '=') {
+            tamga_free(standard);
+            return NULL;
+        }
+        standard[i] = (c == '-') ? '+' : ((c == '_') ? '/' : c);
+    }
+    standard[in_len] = '\0';
+    decoded = tamga_base64_decode_alloc_why(standard, in_len, out_len, out_failure);
+    tamga_free(standard);
+    return decoded;
+}
+
 bool tamga_base64_encoded_len(size_t decoded_len, size_t *out) {
     size_t groups;
     if (out == NULL) {
