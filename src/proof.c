@@ -228,7 +228,7 @@ static TamgaErrorCode tamga_proof_v2_check_dataset(const TamgaJson *payload,
     tamga_string_free(want);
     tamga_string_free(have);
     if (!equal) {
-        return tamga_error_set(TAMGA_ERR_DATASET_INVALID,
+        return tamga_error_set(TAMGA_ERR_PROOF_MISMATCH,
                                "the proof carries a different dataset than the one expected");
     }
     return TAMGA_OK;
@@ -250,12 +250,12 @@ static TamgaErrorCode tamga_proof_v2_judge(const TamgaJson *payload,
     }
     if (!tamga_proof_field_equals(payload, "account", "id", options->expected_account_id) ||
         !tamga_proof_field_equals(payload, "machine", "id", options->expected_machine_id)) {
-        return tamga_error_set(TAMGA_ERR_LICENSE_MISMATCH,
+        return tamga_error_set(TAMGA_ERR_PROOF_MISMATCH,
                                "the proof was issued for a different account or machine");
     }
     if (!tamga_proof_field_equals(payload, "machine", "fingerprint",
                                   options->expected_fingerprint)) {
-        return tamga_error_set(TAMGA_ERR_FINGERPRINT_MISMATCH,
+        return tamga_error_set(TAMGA_ERR_PROOF_MISMATCH,
                                "the proof was issued for a different machine fingerprint");
     }
     if (options->expected_license_id != NULL &&

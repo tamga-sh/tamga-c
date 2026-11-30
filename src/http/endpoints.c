@@ -402,11 +402,9 @@ TamgaErrorCode tamga_client_quick_validate(TamgaClient *client, const char *lice
     }
     status = tamga_client_send(client, "GET", path, NULL, NULL, otp, false, out_response);
     tamga_string_free(path);
-    /* The route takes no scope, so the pin can only be asserted. A flat
-     * quick-validate body names no product and passes the assertion untouched. */
-    if (status == TAMGA_OK) {
-        tamga_response_apply_scope_assertion(*out_response, client->product_id, NULL);
-    }
+    /* No assertion here, on purpose: the route takes no scope and its flat
+     * reply names no product, so a pin could only ever fail it. A pinned or
+     * scoped client uses tamga_client_validate_by_id() instead. */
     return status;
 }
 
@@ -956,7 +954,8 @@ static TamgaErrorCode tamga_error_for_verdict(TamgaValidationCode code) {
 
 /*
  * Everything after a successful create: the validation, and what happens to
- * the machine this call just made when the verdict is not VALID. Only a row
+ * the machine this call just made when the verdict is not VALID (other than
+ * HEARTBEAT_NOT_STARTED, which keeps it). Only a row
  * THIS call created ever reaches here, which is what keeps the rollback away
  * from an adopted machine. Consumes `created`.
  *
@@ -1000,7 +999,13 @@ static TamgaErrorCode tamga_activate_after_create(TamgaClient *client, const cha
         verdict = tamga_response_validation_code_enum(validated);
     }
 
-    if (status == TAMGA_OK && !valid) {
+    /* HEARTBEAT_NOT_STARTED is the one verdict that does not undo the
+     * activation: a machine created a moment ago cannot have pinged yet, so a
+     * policy that requires heartbeats reports it on EVERY fresh activation.
+     * Rolling back would make all of them fail. The machine is kept, the call
+     * returns as for VALID, and the verdict stays readable on the response --
+     * starting the heartbeat is the application's next step. */
+    if (status == TAMGA_OK && !valid && verdict != TAMGA_VALIDATION_HEARTBEAT_NOT_STARTED) {
         bool overage = tamga_validation_code_is_overage(verdict);
 
         if (!overage || auto_delete_on_overage) {

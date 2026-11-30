@@ -461,7 +461,12 @@ typedef enum TamgaErrorCode {
      * failures; the validation response is still returned through
      * `out_response`.
      */
-    TAMGA_ERR_ACTIVATION_ROLLBACK_FAILED = 58
+    TAMGA_ERR_ACTIVATION_ROLLBACK_FAILED = 58,
+    /** An offline proof v2 names another account, machine, fingerprint or
+     *  dataset than the caller expected. (Another product stays
+     *  `TAMGA_ERR_PRODUCT_MISMATCH`, another licence
+     *  `TAMGA_ERR_LICENSE_MISMATCH`.) */
+    TAMGA_ERR_PROOF_MISMATCH = 59
 } TamgaErrorCode;
 
 /* ======================================================================
@@ -1145,13 +1150,17 @@ TAMGA_API void tamga_verify_options_init(TamgaVerifyOptions *options);
  *   5. for a PLAIN file, `license_key` against the signed `attributes.key`,
  *      in constant time: `TAMGA_ERR_LICENSE_KEY_MISMATCH` (an encrypted file
  *      already bound the key by decrypting);
- *   6. `meta.iat` more than 60 s ahead of the clock:
+ *   6. product, then policy;
+ *   7. `meta.iat` more than 60 s ahead of the clock:
  *      `TAMGA_ERR_FILE_NOT_YET_VALID`; `meta.exp` passed:
  *      `TAMGA_ERR_EXPIRED`; `require_expiry`;
- *   7. product, then policy;
  *   8. the licence's state, unless `skip_license_state`;
- *   9. entitlements.
- * Steps 1-5 never expose the payload.
+ *   9. entitlements (matched exactly and case-sensitively against the signed
+ *      codes; the online server's case-insensitive scope matching does not
+ *      apply here).
+ * Steps 1-6 never expose the payload: an expired or suspended file of ANOTHER
+ * product or policy is `TAMGA_ERR_PRODUCT_MISMATCH` / `_POLICY_MISMATCH`, so it
+ * never reaches a handler written for a grace period.
  *
  * ⚠️ `TAMGA_ERR_EXPIRED`, `TAMGA_ERR_LICENSE_EXPIRED` and
  * `TAMGA_ERR_LICENSE_SUSPENDED` still hand back the VERIFIED file: when
@@ -1179,8 +1188,11 @@ TAMGA_API enum TamgaErrorCode tamga_license_file_verify_ex(const char *pem, uint
  * the same way.
  *
  * Also checked: `meta.iat`, `meta.exp`, `require_encrypted`, `require_expiry`,
- * `expected_license_id` and `expected_policy_ids`. `license_id` and
- * `policy_id` must be present in the signed payload.
+ * `expected_license_id` and `expected_policy_ids`. When either expectation is
+ * set, the signed `license_id` and `policy_id` must be present (absent is
+ * `TAMGA_ERR_INVALID_JSON`, never a pass); tamga_verify_license_and_machine()
+ * always requires them. A stand-alone verify with no such expectation may still
+ * open a file that predates them.
  * `TAMGA_ERR_EXPIRED` hands back the verified file, as above.
  */
 TAMGA_API enum TamgaErrorCode
@@ -1364,16 +1376,14 @@ TAMGA_API void tamga_proof_v2_options_init(TamgaProofV2Options *options);
  *   2. the signature, over the ASCII of the middle segment and BEFORE it is
  *      decoded, through any key in `keys`: `TAMGA_ERR_SIGNATURE_INVALID`;
  *   3. decode and parse; `"v"` must be 2: `TAMGA_ERR_INVALID_JSON`;
- *   4. account id, machine id (`TAMGA_ERR_LICENSE_MISMATCH` -- the proof is
- *      for another account or machine) and fingerprint
- *      (`TAMGA_ERR_FINGERPRINT_MISMATCH`);
+ *   4. account id, machine id and fingerprint: `TAMGA_ERR_PROOF_MISMATCH`;
  *   5. the optional licence id (`TAMGA_ERR_LICENSE_MISMATCH`) and product
  *      (`TAMGA_ERR_PRODUCT_MISMATCH`);
  *   6. a suspended licence: `TAMGA_ERR_LICENSE_SUSPENDED`;
  *   7. `iat` more than 60 s ahead of the clock:
  *      `TAMGA_ERR_PROOF_NOT_YET_VALID`;
  *   8. older than `max_age_seconds`: `TAMGA_ERR_PROOF_TOO_OLD`;
- *   9. the optional dataset: `TAMGA_ERR_DATASET_INVALID`.
+ *   9. the optional dataset: `TAMGA_ERR_PROOF_MISMATCH`.
  *
  * Unlike the v1 call this one reports every verdict as an error code rather
  * than through an `out_valid` flag, so ignoring the return value cannot turn
@@ -1665,12 +1675,16 @@ TAMGA_API TamgaErrorCode tamga_client_set_max_retries(TamgaClient *client,
  *     tamga_client_validate_by_id() and tamga_client_activate_machine() send
  *     `scope.product` unless the caller's own `scope_json` names one -- an
  *     explicit scope wins;
- *   - every one of those, and tamga_client_quick_validate(), also CHECKS the
+ *   - every one of those also CHECKS the
  *     answer: a response whose `product_id` differs is reported as
  *     `valid == false` with code `PRODUCT_SCOPE_MISMATCH` whatever the server
  *     said. That check is what keeps validate-by-key product-safe against a
  *     server that does not know the `scope` member and silently drops it, and
- *     it applies to a `scope_json` that names a product with no pin as well.
+ *     it applies to a `scope_json` that names a product (or policy) with no
+ *     pin as well. It is fail-closed: a reply that does not name a
+ *     `product_id` at all fails it just like one that names another. It runs
+ *     on 2xx replies only, and not on quick-validate (see
+ *     tamga_client_quick_validate()).
  */
 TAMGA_API TamgaErrorCode tamga_client_set_product_id(TamgaClient *client, const char *product_id);
 
@@ -1682,11 +1696,18 @@ TAMGA_API TamgaErrorCode tamga_client_set_product_id(TamgaClient *client, const 
  * nonce="..."` (RFC 9421, Ed25519). With a key set here this client sends that
  * header with a fresh 24-byte CSPRNG nonce on every request and verifies the
  * answer: the exact `Signature-Input` form, the nonce, the `Content-Digest` of
- * the body, the request's own method and path, the signature under the key the
- * `keyid` names (then any other held key), and `|created - meta.ts| <= 60 s` --
+ * the body, the request's own method and path, the SHA-256 of the request body
+ * this client sent (a request with a body must be answered in the
+ * five-component form, one without in the four-component form; the other form
+ * is a failure, which is what stops a relay stripping `scope.fingerprint` or
+ * `scope.entitlements` and forwarding the unscoped call's signed answer), the
+ * signature under the key the `keyid` names (then any other held key), and
+ * `|created - ts| <= 60 s` -- `meta.ts`, or quick-validate's top-level `ts`;
  * both signed, the local clock plays no part. Failures are
  * `TAMGA_ERR_RESPONSE_SIGNATURE_INVALID`, and the response is not returned.
- * Only 2xx answers are checked.
+ * `require` applies to 2xx answers only (the server guarantees a signature
+ * there and nowhere else); a non-2xx answer that does carry signature headers
+ * is verified anyway, and a bad one is refused.
  *
  * With `require` set, an answer carrying NO signature headers is
  * `TAMGA_ERR_RESPONSE_SIGNATURE_MISSING`. Without it such an answer passes
@@ -2113,6 +2134,16 @@ TAMGA_API TamgaErrorCode tamga_client_validate_by_id(TamgaClient *client, const 
  * `{ ts, valid, detail, code }` outcome, with no licence resource. Cheaper
  * than a full validation when only the verdict is needed.
  *
+ * ⚠️ NOT PRODUCT-BOUND. The route takes no scope and its reply names no
+ * `product_id` or `policy_id`, so neither a product pin
+ * (tamga_client_set_product_id()) nor any other scope can apply to it, and the
+ * client-side scope assertion cannot run on it: it says only "the licence this
+ * id names is valid", for whichever product that is. A client with a product
+ * pin, or any explicit scope, must call tamga_client_validate_by_id() instead.
+ * This function does not refuse a pinned client; it just does not check what
+ * it cannot see. With response signing on, its signature covers a request with
+ * no body, and the skew check reads the reply's top-level `ts`.
+ *
  * ⚠️ This route silently skips its own `last_validated_at` write whenever the
  * request carries an `Origin` header, and the two responses are byte-for-byte
  * identical -- there is no way to tell from the answer whether the write
@@ -2295,6 +2326,20 @@ TAMGA_API TamgaErrorCode tamga_client_create_machine(TamgaClient *client, const 
  *    failed deletion is not surfaced -- the validation result is what the
  *    caller asked for -- and any machine left behind is still visible to
  *    normal machine management for manual cleanup.
+ *
+ * Rollback on a refused activation, in full: ANY validation verdict that is
+ * not VALID -- SUSPENDED, EXPIRED, another product or policy, a missing
+ * entitlement, OVERDUE, a heartbeat that died -- deletes the machine this call
+ * created and returns a typed error (`TAMGA_ERR_LICENSE_SUSPENDED`,
+ * `TAMGA_ERR_PRODUCT_MISMATCH`, ... or `TAMGA_ERR_API` for a verdict with no
+ * code of its own), with the verdict on `*out_response`. A delete that fails is
+ * `TAMGA_ERR_ACTIVATION_ROLLBACK_FAILED`, naming both failures. The single
+ * exception is `HEARTBEAT_NOT_STARTED`: a machine created a moment ago cannot
+ * have pinged yet, so a policy that requires heartbeats answers it on every
+ * fresh activation, and rolling back would fail them all. That verdict keeps
+ * the machine and returns `TAMGA_OK`; the verdict is on the response and the
+ * application starts the heartbeat. A validation that could not RUN (a network
+ * failure, a 5xx) deletes nothing and returns its error.
  *
  * What `*out_response` holds, exactly:
  *

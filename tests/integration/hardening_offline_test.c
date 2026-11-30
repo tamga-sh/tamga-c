@@ -113,6 +113,7 @@ TT_TEST(the_appended_error_codes_keep_their_numbers) {
     TT_ASSERT_EQ_INT(TAMGA_ERR_RESPONSE_SIGNATURE_INVALID, 54);
     TT_ASSERT_EQ_INT(TAMGA_ERR_PROOF_NOT_YET_VALID, 57);
     TT_ASSERT_EQ_INT(TAMGA_ERR_ACTIVATION_ROLLBACK_FAILED, 58);
+    TT_ASSERT_EQ_INT(TAMGA_ERR_PROOF_MISMATCH, 59);
     TT_ASSERT_EQ_STR(tamga_error_name(TAMGA_ERR_LICENSE_KEY_MISMATCH),
                      "TAMGA_ERR_LICENSE_KEY_MISMATCH");
     TT_ASSERT_EQ_STR(tamga_error_name(TAMGA_ERR_PROOF_TOO_OLD), "TAMGA_ERR_PROOF_TOO_OLD");
@@ -371,15 +372,62 @@ TT_TEST(a_licence_without_the_signed_ids_is_a_payload_error_here_only) {
                      TAMGA_ERR_INVALID_JSON);
 }
 
+/* An expired or suspended file of ANOTHER product or policy is a product or
+ * policy mismatch -- it never reaches a handler that would keep reading it. */
+TT_TEST(product_and_policy_come_before_time_and_state) {
+    TamgaVerifyOptions options = options_at(NOW);
+    const char *accepted[] = {POLICY_ID};
+    bool handle = true;
+
+    options.expected_product_id = PRODUCT_ID;
+    TT_ASSERT_EQ_INT(lic("lic_other_product_suspended.lic", LICENCE_KEY, &options, &handle),
+                     TAMGA_ERR_PRODUCT_MISMATCH);
+    TT_ASSERT_FALSE(handle);
+    TT_ASSERT_EQ_INT(lic("lic_other_product_licence_expired.lic", LICENCE_KEY, &options, &handle),
+                     TAMGA_ERR_PRODUCT_MISMATCH);
+    TT_ASSERT_FALSE(handle);
+    options.now_unix = ISSUED_AT + 5000; /* past the file's own exp */
+    TT_ASSERT_EQ_INT(lic("lic_other_product_file_expired.lic", LICENCE_KEY, &options, &handle),
+                     TAMGA_ERR_PRODUCT_MISMATCH);
+    TT_ASSERT_FALSE(handle);
+
+    options = options_at(NOW);
+    options.expected_policy_ids = accepted;
+    options.expected_policy_id_count = 1u;
+    TT_ASSERT_EQ_INT(lic("lic_other_policy_suspended.lic", LICENCE_KEY, &options, &handle),
+                     TAMGA_ERR_POLICY_MISMATCH);
+    TT_ASSERT_FALSE(handle);
+    /* The same files of the RIGHT product are the grace-period candidates. */
+    TT_ASSERT_EQ_INT(lic("lic_suspended.lic", LICENCE_KEY, &options, &handle),
+                     TAMGA_ERR_LICENSE_SUSPENDED);
+    TT_ASSERT(handle);
+}
+
+TT_TEST(required_entitlements_are_matched_case_sensitively) {
+    TamgaVerifyOptions options = options_at(NOW);
+    const char *upper[] = {"Pro"};
+    const char *lower[] = {"pro"};
+
+    options.required_entitlements = upper;
+    options.required_entitlement_count = 1u;
+    TT_ASSERT_EQ_INT(lic("lic_entitlement_pro.lic", LICENCE_KEY, &options, NULL),
+                     TAMGA_ERR_ENTITLEMENTS_MISSING);
+    options.required_entitlements = lower;
+    TT_ASSERT_EQ_INT(lic("lic_entitlement_pro.lic", LICENCE_KEY, &options, NULL), TAMGA_OK);
+}
+
 TT_TEST(the_checks_run_in_the_documented_order) {
     TamgaVerifyOptions options = options_at(NOW);
 
-    /* A future iat on the wrong product: the clock verdict comes first. */
+    /* The clock verdict and the product verdict: product wins (step 6 before 7). */
     options.expected_product_id = OTHER_PRODUCT_ID;
     TT_ASSERT_EQ_INT(lic("lic_future_iat.lic", LICENCE_KEY, &options, NULL),
-                     TAMGA_ERR_FILE_NOT_YET_VALID);
+                     TAMGA_ERR_PRODUCT_MISMATCH);
     /* A suspended licence on the wrong product: product first. */
     TT_ASSERT_EQ_INT(lic("lic_suspended.lic", LICENCE_KEY, &options, NULL),
+                     TAMGA_ERR_PRODUCT_MISMATCH);
+    /* And a future iat on the wrong product is now the PRODUCT verdict too. */
+    TT_ASSERT_EQ_INT(lic("lic_future_iat.lic", LICENCE_KEY, &options, NULL),
                      TAMGA_ERR_PRODUCT_MISMATCH);
 }
 
@@ -466,8 +514,19 @@ TT_TEST(machine_file_options_apply) {
     TT_ASSERT_EQ_INT(mach("mach_future_iat.mach", NULL, FINGERPRINT, &options, &handle),
                      TAMGA_ERR_FILE_NOT_YET_VALID);
     TT_ASSERT_FALSE(handle);
+    /* No expectation, no requirement: a file that predates the ids still opens. */
+    TT_ASSERT_EQ_INT(mach("mach_no_ids.mach", NULL, FINGERPRINT, &options, NULL), TAMGA_OK);
+    /* Ask for a comparison and an absent id is a payload error, never a pass. */
+    options.expected_license_id = LICENCE_ID;
     TT_ASSERT_EQ_INT(mach("mach_no_ids.mach", NULL, FINGERPRINT, &options, NULL),
                      TAMGA_ERR_INVALID_JSON);
+    options.expected_license_id = NULL;
+    options.expected_policy_ids = other_policy;
+    options.expected_policy_id_count = 1u;
+    TT_ASSERT_EQ_INT(mach("mach_no_ids.mach", NULL, FINGERPRINT, &options, NULL),
+                     TAMGA_ERR_INVALID_JSON);
+    options.expected_policy_id_count = 0u;
+    options.expected_policy_ids = NULL;
 
     options = options_at(ISSUED_AT + 30 * 86400 + 61);
     TT_ASSERT_EQ_INT(mach("mach_plain.mach", NULL, FINGERPRINT, &options, &handle),
@@ -530,6 +589,14 @@ TT_TEST(the_pair_helper_binds_a_machine_to_its_licence) {
         TAMGA_ERR_PRODUCT_MISMATCH);
 }
 
+TT_TEST(the_pair_helper_always_requires_the_machines_ids) {
+    TamgaVerifyOptions options = options_at(NOW);
+
+    TT_ASSERT_EQ_INT(
+        pair("lic_encrypted.lic", "mach_no_ids.mach", FINGERPRINT, &options, NULL, NULL),
+        TAMGA_ERR_INVALID_JSON);
+}
+
 TT_TEST(the_pair_helper_requires_both_files_encrypted_when_asked) {
     TamgaVerifyOptions options = options_at(NOW);
 
@@ -572,12 +639,15 @@ int main(void) {
     TT_RUN(a_file_issued_in_the_future_is_the_clock_rollback_signal);
     TT_RUN(a_files_own_exp_still_returns_the_verified_file);
     TT_RUN(a_licence_without_the_signed_ids_is_a_payload_error_here_only);
+    TT_RUN(product_and_policy_come_before_time_and_state);
+    TT_RUN(required_entitlements_are_matched_case_sensitively);
     TT_RUN(the_checks_run_in_the_documented_order);
     TT_RUN(options_are_versioned_by_struct_size);
     TT_RUN(the_older_entry_points_gain_the_key_and_fingerprint_comparisons);
     TT_RUN(a_plain_machine_file_is_bound_to_its_machine);
     TT_RUN(machine_file_options_apply);
     TT_RUN(the_pair_helper_binds_a_machine_to_its_licence);
+    TT_RUN(the_pair_helper_always_requires_the_machines_ids);
     TT_RUN(the_pair_helper_requires_both_files_encrypted_when_asked);
     TT_RUN(the_pair_helper_hands_back_a_suspended_licence_but_no_machine);
     return TT_SUMMARY();

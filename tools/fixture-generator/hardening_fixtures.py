@@ -176,6 +176,23 @@ licence_plain(
 licence_plain(
     "lic_suspended_no_exp.lic", licence_payload(attrs={"suspended": True}, meta={"exp": ...})
 )
+licence_plain(
+    "lic_other_product_suspended.lic",
+    licence_payload(attrs={"product_id": OTHER_PRODUCT, "suspended": True}),
+)
+licence_plain(
+    "lic_other_product_licence_expired.lic",
+    licence_payload(attrs={"product_id": OTHER_PRODUCT, "expiry": "2025-11-29T00:00:00Z"}),
+)
+licence_plain(
+    "lic_other_product_file_expired.lic",
+    licence_payload(attrs={"product_id": OTHER_PRODUCT}, meta={"exp": IAT + 1000}),
+)
+licence_plain(
+    "lic_other_policy_suspended.lic",
+    licence_payload(attrs={"policy_id": OTHER_POLICY, "suspended": True}),
+)
+licence_plain("lic_entitlement_pro.lic", licence_payload(attrs={"entitlements": ["pro"]}))
 licence_plain("lic_no_exp.lic", licence_payload(meta={"exp": ...}))
 licence_plain("lic_future_iat.lic", licence_payload(meta={"iat": IAT + 7200}))
 licence_plain("lic_file_expired.lic", licence_payload(meta={"exp": IAT + 1000}))

@@ -489,13 +489,11 @@ bool tamga_license_file_expires_at(const struct TamgaLicenseFile *handle, int64_
 
 /* --- machine file ------------------------------------------------------- */
 
-static TamgaErrorCode tamga_machine_verify_entry(const char *pem, uintptr_t pem_len,
-                                                 uint32_t scheme, const uint8_t *pubkey,
-                                                 uintptr_t pubkey_len,
-                                                 const struct TamgaSigningKeySet *keys,
-                                                 const char *license_key, const char *fingerprint,
-                                                 bool strict, const TamgaVerifyOptions *options,
-                                                 struct TamgaMachineFile **out_handle) {
+static TamgaErrorCode tamga_machine_verify_entry(
+    const char *pem, uintptr_t pem_len, uint32_t scheme, const uint8_t *pubkey,
+    uintptr_t pubkey_len, const struct TamgaSigningKeySet *keys, const char *license_key,
+    const char *fingerprint, bool extended, bool strict, const TamgaVerifyOptions *options,
+    struct TamgaMachineFile **out_handle) {
     TamgaErrorCode status;
     TamgaVerifyOptions resolved;
     TamgaJson *payload = NULL;
@@ -525,13 +523,17 @@ static TamgaErrorCode tamga_machine_verify_entry(const char *pem, uintptr_t pem_
     /* `scheme` arrives as a raw uint32_t rather than the enum type on
      * purpose: a C enum has no validity range at the ABI level, so a stale
      * header or a buggy binding can pass anything. It is validated inside. */
-    verdict = tamga_machine_file_verify_full(pem, (size_t)pem_len, scheme, pubkey,
-                                             (size_t)pubkey_len, keys, license_key, fingerprint,
-                                             strict, &resolved, &payload, &claims);
+    /* The signed ids are demanded when something is going to be compared with
+     * them, and by the pair helper; a stand-alone verify with no expectations
+     * may still open a file that predates them. */
+    verdict = tamga_machine_file_verify_full(
+        pem, (size_t)pem_len, scheme, pubkey, (size_t)pubkey_len, keys, license_key, fingerprint,
+        strict || resolved.expected_license_id != NULL || resolved.expected_policy_id_count > 0u,
+        &resolved, &payload, &claims);
     if (verdict == TAMGA_OK) {
         return tamga_machine_handle_new(payload, &claims, out_handle);
     }
-    if (strict && verdict == TAMGA_ERR_EXPIRED && payload != NULL) {
+    if (extended && verdict == TAMGA_ERR_EXPIRED && payload != NULL) {
         char saved[256];
 
         (void)snprintf(saved, sizeof(saved), "%s", tamga_last_error_message());
@@ -553,7 +555,7 @@ TamgaErrorCode tamga_machine_file_verify(const char *pem, uintptr_t pem_len, uin
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "pubkey must not be null");
     }
     return tamga_machine_verify_entry(pem, pem_len, scheme, pubkey, pubkey_len, NULL, license_key,
-                                      fingerprint, false, NULL, out_handle);
+                                      fingerprint, false, false, NULL, out_handle);
 }
 
 TamgaErrorCode tamga_machine_file_verify_with_key_set(
@@ -564,7 +566,7 @@ TamgaErrorCode tamga_machine_file_verify_with_key_set(
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "keys must not be null");
     }
     return tamga_machine_verify_entry(pem, pem_len, scheme, NULL, 0u, keys, license_key,
-                                      fingerprint, false, NULL, out_handle);
+                                      fingerprint, false, false, NULL, out_handle);
 }
 
 TamgaErrorCode tamga_machine_file_verify_ex(const char *pem, uintptr_t pem_len, uint32_t scheme,
@@ -579,7 +581,7 @@ TamgaErrorCode tamga_machine_file_verify_ex(const char *pem, uintptr_t pem_len, 
                                "exactly one of pubkey and keys must be given");
     }
     return tamga_machine_verify_entry(pem, pem_len, scheme, pubkey, pubkey_len, keys, license_key,
-                                      fingerprint, true, options, out_handle);
+                                      fingerprint, true, false, options, out_handle);
 }
 
 TamgaErrorCode tamga_machine_file_get_json(const struct TamgaMachineFile *handle, char **out_ptr,
@@ -712,9 +714,9 @@ TamgaErrorCode tamga_verify_license_and_machine(const char *license_pem, uintptr
     }
     machine_options.expected_license_id = licence_id;
 
-    status = tamga_machine_verify_entry(machine_pem, machine_pem_len,
-                                        (uint32_t)TAMGA_SCHEME_ED25519_SIGN, NULL, 0u, keys,
-                                        license_key, fingerprint, true, &machine_options, &machine);
+    status = tamga_machine_verify_entry(
+        machine_pem, machine_pem_len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, NULL, 0u, keys,
+        license_key, fingerprint, true, true, &machine_options, &machine);
     if (status != TAMGA_OK) {
         tamga_machine_file_free(machine);
         tamga_license_file_free(licence);

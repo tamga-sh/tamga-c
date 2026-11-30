@@ -332,19 +332,28 @@ static bool tamga_ids_equal(const char *a, const char *b) {
 
 void tamga_response_apply_scope_assertion(TamgaResponse *response, const char *want_product,
                                           const char *want_policy) {
-    const TamgaJson *attributes;
+    const TamgaJson *attributes = NULL;
     const char *product;
     const char *policy;
 
-    if (response == NULL || response->json == NULL) {
+    if (response == NULL) {
         return;
     }
-    attributes = tamga_json_object_get(tamga_json_object_get(response->json, "data"), "attributes");
+    if (response->json != NULL) {
+        attributes =
+            tamga_json_object_get(tamga_json_object_get(response->json, "data"), "attributes");
+    }
     product = tamga_json_as_string(tamga_json_object_get(attributes, "product_id"), NULL);
     policy = tamga_json_as_string(tamga_json_object_get(attributes, "policy_id"), NULL);
-    if (want_product != NULL && product != NULL && !tamga_ids_equal(product, want_product)) {
+    /*
+     * Fail-closed: a reply that does not NAME the product (or policy) the scope
+     * asked for is as wrong as one that names another. A server that dropped
+     * the scope and a relay that stripped the licence resource both look like
+     * a missing `product_id`, and neither may be read as "valid".
+     */
+    if (want_product != NULL && (product == NULL || !tamga_ids_equal(product, want_product))) {
         response->verdict_override = "PRODUCT_SCOPE_MISMATCH";
-    } else if (want_policy != NULL && policy != NULL && !tamga_ids_equal(policy, want_policy)) {
+    } else if (want_policy != NULL && (policy == NULL || !tamga_ids_equal(policy, want_policy))) {
         response->verdict_override = "POLICY_SCOPE_MISMATCH";
     }
 }
@@ -1459,22 +1468,28 @@ TamgaErrorCode tamga_client_send_scoped(TamgaClient *client, TamgaPathScope scop
         }
 
         /* A successful validation answer is only believed once its signature
-         * checks out; an error status carries nothing to forge a licence with
-         * and is reported as the error it is. */
-        if (wants_signature && http.status >= 200 && http.status < 300) {
+         * checks out. `require` applies to 2xx replies only -- the server
+         * guarantees a signature there and nowhere else -- but a non-2xx reply
+         * that DOES carry signature headers is verified too, and a bad one is
+         * refused rather than waved through as an ordinary error. */
+        if (wants_signature) {
+            const bool success = http.status >= 200 && http.status < 300;
             TamgaSignedRequest signed_request;
             TamgaSignedResponse signed_response;
 
             signed_request.method = method;
             signed_request.url = url;
             signed_request.nonce = nonce;
+            signed_request.body = body;
+            signed_request.body_len = request.body_len;
             signed_response.status = http.status;
             signed_response.body = http.body;
             signed_response.body_len = http.body_len;
             signed_response.content_digest = tamga_http_response_header(&http, "Content-Digest");
             signed_response.signature_input = tamga_http_response_header(&http, "Signature-Input");
             signed_response.signature = tamga_http_response_header(&http, "Signature");
-            status = tamga_response_signature_verify(client->signing_keys, client->signing_required,
+            status = tamga_response_signature_verify(client->signing_keys,
+                                                     client->signing_required && success,
                                                      &signed_request, &signed_response);
             if (status != TAMGA_OK) {
                 tamga_http_response_free(&http);

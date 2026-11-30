@@ -173,8 +173,11 @@ typedef enum TamgaPathScope {
  *
  * An old server silently DROPS a `scope` member it does not know (validate-key
  * had none), so without this a licence for another product comes back `valid`.
- * A response that carries no `product_id` (quick-validate's flat body) cannot
- * be checked and is left alone. Either argument may be NULL.
+ * Fail-closed: a reply whose `product_id` / `policy_id` is ABSENT counts as a
+ * mismatch just like a different one. Applied to 2xx validate-key / validate /
+ * activate replies only; quick-validate's flat reply carries no `data` at all,
+ * so it is never asserted (a client that needs the check uses validate by id).
+ * Either argument may be NULL.
  */
 void tamga_response_apply_scope_assertion(TamgaResponse *response, const char *want_product,
                                           const char *want_policy);

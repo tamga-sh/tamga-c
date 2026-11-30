@@ -151,7 +151,7 @@ TT_TEST(offline_proof_v2_binds_the_dataset_and_the_machine) {
 
     options.expected_dataset_json = "{\"nonce\":\"another\"}";
     TT_ASSERT_EQ_INT(tamga_offline_proof_v2_verify(str(entry, "proof"), keys, &options, NULL),
-                     TAMGA_ERR_DATASET_INVALID);
+                     TAMGA_ERR_PROOF_MISMATCH);
     options.expected_dataset_json = "{ \"nonce\" : \"verifier-nonce-123\" }";
     TT_ASSERT_EQ_INT(tamga_offline_proof_v2_verify(str(entry, "proof"), keys, &options, NULL),
                      TAMGA_OK);
@@ -159,11 +159,11 @@ TT_TEST(offline_proof_v2_binds_the_dataset_and_the_machine) {
 
     options.expected_fingerprint = "another-fingerprint";
     TT_ASSERT_EQ_INT(tamga_offline_proof_v2_verify(str(entry, "proof"), keys, &options, NULL),
-                     TAMGA_ERR_FINGERPRINT_MISMATCH);
+                     TAMGA_ERR_PROOF_MISMATCH);
     options.expected_fingerprint = str(expected, "fingerprint");
     options.expected_machine_id = "01936f3e-0000-7000-8000-000000000999";
     TT_ASSERT_EQ_INT(tamga_offline_proof_v2_verify(str(entry, "proof"), keys, &options, NULL),
-                     TAMGA_ERR_LICENSE_MISMATCH);
+                     TAMGA_ERR_PROOF_MISMATCH);
     options.expected_machine_id = str(expected, "machine_id");
     options.expected_license_id = "01936f3e-0000-7000-8000-000000000999";
     TT_ASSERT_EQ_INT(tamga_offline_proof_v2_verify(str(entry, "proof"), keys, &options, NULL),

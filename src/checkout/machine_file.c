@@ -503,9 +503,9 @@ static TamgaErrorCode tamga_machine_finish(TamgaJson *payload, bool strict, cons
      * ttl, and that file genuinely never expires -- unless the caller said it
      * must have one.
      */
-    status = tamga_check_file_times(&claims, options, "machine file");
+    status = tamga_machine_check_scope(payload, options);
     if (status == TAMGA_OK) {
-        status = tamga_machine_check_scope(payload, options);
+        status = tamga_check_file_times(&claims, options, "machine file");
     }
     if (status != TAMGA_OK && status != TAMGA_ERR_EXPIRED) {
         tamga_json_free(payload);

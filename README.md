@@ -209,13 +209,18 @@ is the whole list as one program that compiles with the library.
 3. **Pin the online client to the product** with
    `tamga_client_set_product_id()` (or pass `scope.product` yourself). The
    client then sends it, and also refuses any answer that names another
-   product or policy -- which is what makes `validate_by_key` product-safe
-   against a server that silently drops a scope it does not know.
+   product or policy, or none at all -- which is what makes `validate_by_key`
+   product-safe against a server that silently drops a scope it does not know.
+   A pinned or scoped client validates with `validate_by_key` /
+   `validate_by_id`, **never `quick_validate`**: its flat reply names no
+   product, so nothing can be asserted on it.
 
 4. **Require signed responses.** `tamga_client_set_response_signing(client,
    keys, true)` asks the server to sign every validation answer and verifies
-   it against the same pinned keys: digest, nonce, request path and a
-   `created` time within sixty seconds of the signed `meta.ts`. Without it,
+   it against the same pinned keys: digest, nonce, request path, the digest of
+   the request body this client sent (so a relay cannot strip
+   `scope.fingerprint` and forward the signed answer to the unscoped call) and
+   a `created` time within sixty seconds of the signed `ts`. Without it,
    whatever answers the request can say `valid: true`.
 
 5. **Gate features only on signed data.** Use `required_entitlements` (the

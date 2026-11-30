@@ -68,8 +68,14 @@ bool tamga_signature_nonce_generate(char *out) {
 
 /* --- Signature-Input ------------------------------------------------------- */
 
-static const char TAMGA_SIG_INPUT_PREFIX[] =
+/* Both forms share everything after the component list; they differ only by
+ * the trailing "content-digest";req component the server adds when the request
+ * had a body. */
+static const char TAMGA_SIG_INPUT_PREFIX_4[] =
     "sig1=(\"@status\" \"content-digest\" \"@method\";req \"@path\";req);created=";
+static const char TAMGA_SIG_INPUT_PREFIX_5[] =
+    "sig1=(\"@status\" \"content-digest\" \"@method\";req \"@path\";req "
+    "\"content-digest\";req);created=";
 static const char TAMGA_SIG_INPUT_KEYID[] = ";keyid=\"";
 static const char TAMGA_SIG_INPUT_ALG[] = "\";alg=\"ed25519\";nonce=\"";
 
@@ -94,8 +100,8 @@ static bool tamga_is_nonce_char(char c) {
 }
 
 /*
- * ^sig1=\("@status" "content-digest" "@method";req "@path";req\);
- *   created=(\d{1,12});keyid="([0-9a-f]{16})";alg="ed25519";
+ * ^sig1=\("@status" "content-digest" "@method";req "@path";req
+ *   ["content-digest";req]\);created=(\d{1,12});keyid="([0-9a-f]{16})";alg="ed25519";
  *   nonce="([A-Za-z0-9_-]{16,64})"$
  *
  * Hand-matched rather than built on a regex engine, which C does not have, and
@@ -103,16 +109,20 @@ static bool tamga_is_nonce_char(char c) {
  * byte-for-byte, so any spelling other than the canonical one is not the
  * header the server signed.
  */
-static bool tamga_parse_signature_input(const char *input, TamgaSignatureParams *out) {
+static bool tamga_parse_signature_input(const char *input, bool five_components,
+                                        TamgaSignatureParams *out) {
+    const char *prefix = five_components ? TAMGA_SIG_INPUT_PREFIX_5 : TAMGA_SIG_INPUT_PREFIX_4;
+    const size_t prefix_len = five_components ? sizeof(TAMGA_SIG_INPUT_PREFIX_5) - 1u
+                                              : sizeof(TAMGA_SIG_INPUT_PREFIX_4) - 1u;
     const char *cursor = input;
     size_t digits = 0u;
     size_t i;
     int64_t created = 0;
 
-    if (strncmp(cursor, TAMGA_SIG_INPUT_PREFIX, sizeof(TAMGA_SIG_INPUT_PREFIX) - 1u) != 0) {
+    if (strncmp(cursor, prefix, prefix_len) != 0) {
         return false;
     }
-    cursor += sizeof(TAMGA_SIG_INPUT_PREFIX) - 1u;
+    cursor += prefix_len;
     while (tamga_is_digit(cursor[digits])) {
         digits++;
         if (digits > 12u) {
@@ -187,15 +197,21 @@ static bool tamga_signed_path(const char *url, const char **out_start, size_t *o
 
 /* --- Content-Digest and Signature ------------------------------------------ */
 
-static bool tamga_digest_matches(const TamgaSignedResponse *response) {
-    static const char prefix[] = "sha-256=:";
+/* "sha-256=:<std base64 of SHA-256(bytes)>:" -- the RFC 9530 spelling both the
+ * response's Content-Digest and the request-digest base line use. */
+static void tamga_content_digest_of(const char *bytes, size_t len, char *out, size_t cap) {
     unsigned char digest[TAMGA_SHA256_DIGEST_LEN];
     char encoded[64];
+
+    tamga_sha256((bytes != NULL) ? bytes : "", len, digest);
+    tamga_base64_encode(digest, sizeof(digest), encoded);
+    (void)snprintf(out, cap, "sha-256=:%s:", encoded);
+}
+
+static bool tamga_digest_matches(const TamgaSignedResponse *response) {
     char expected[96];
 
-    tamga_sha256((response->body != NULL) ? response->body : "", response->body_len, digest);
-    tamga_base64_encode(digest, sizeof(digest), encoded);
-    (void)snprintf(expected, sizeof(expected), "%s%s:", prefix, encoded);
+    tamga_content_digest_of(response->body, response->body_len, expected, sizeof(expected));
     return strcmp(expected, response->content_digest) == 0;
 }
 
@@ -221,8 +237,12 @@ static bool tamga_decode_signature_header(const char *header, unsigned char out[
     return ok;
 }
 
-/* `meta.ts` of the body, as Unix seconds. */
-static bool tamga_body_timestamp(const TamgaSignedResponse *response, int64_t *out) {
+/* The signed timestamp of the body, as Unix seconds: `meta.ts` of a validation
+ * resource, or the top-level `ts` of quick-validate's flat reply. Which one is
+ * decided by the request the SDK sent, never by the reply: a body-less request
+ * is quick-validate, and a flat reply must not be able to pass itself off as
+ * the other shape (or the reverse). */
+static bool tamga_body_timestamp(const TamgaSignedResponse *response, bool flat, int64_t *out) {
     const char *error = NULL;
     TamgaJson *document;
     const char *ts;
@@ -233,8 +253,10 @@ static bool tamga_body_timestamp(const TamgaSignedResponse *response, int64_t *o
     if (document == NULL) {
         return false;
     }
-    ts = tamga_json_as_string(tamga_json_object_get(tamga_json_object_get(document, "meta"), "ts"),
-                              NULL);
+    ts = tamga_json_as_string(
+        flat ? tamga_json_object_get(document, "ts")
+             : tamga_json_object_get(tamga_json_object_get(document, "meta"), "ts"),
+        NULL);
     ok = ts != NULL && tamga_rfc3339_parse(ts, out);
     tamga_json_free(document);
     return ok;
@@ -272,6 +294,7 @@ TamgaErrorCode tamga_response_signature_verify(const TamgaSigningKeySet *keys, b
     int64_t timestamp = 0;
     bool verified;
     size_t nonce_len;
+    const bool has_body = request->body != NULL && request->body_len > 0u;
 
     if (response->content_digest == NULL && response->signature_input == NULL &&
         response->signature == NULL) {
@@ -288,8 +311,9 @@ TamgaErrorCode tamga_response_signature_verify(const TamgaSigningKeySet *keys, b
     }
 
     /* 1 */
-    if (!tamga_parse_signature_input(response->signature_input, &params)) {
-        return tamga_signature_invalid("Signature-Input is not the canonical form");
+    if (!tamga_parse_signature_input(response->signature_input, has_body, &params)) {
+        return tamga_signature_invalid(
+            "Signature-Input is not the canonical form for this request");
     }
     /* 2 */
     nonce_len = strlen(request->nonce);
@@ -310,6 +334,14 @@ TamgaErrorCode tamga_response_signature_verify(const TamgaSigningKeySet *keys, b
                          response->status, response->content_digest, request->method);
     tamga_buf_append_str(&base, "\"@path\";req: ");
     tamga_buf_append(&base, path, path_len);
+    if (has_body) {
+        /* Recomputed from what THIS client sent. The reply never carries it. */
+        char request_digest[96];
+
+        tamga_content_digest_of(request->body, request->body_len, request_digest,
+                                sizeof(request_digest));
+        tamga_buf_append_fmt(&base, "\n\"content-digest\";req: %s", request_digest);
+    }
     /* Everything after "sig1=", byte for byte: the signature parameters. */
     tamga_buf_append_fmt(&base, "\n\"@signature-params\": %s",
                          &response->signature_input[sizeof("sig1=") - 1u]);
@@ -326,8 +358,8 @@ TamgaErrorCode tamga_response_signature_verify(const TamgaSigningKeySet *keys, b
         return tamga_signature_invalid("the signature does not verify under any held key");
     }
     /* 6 */
-    if (!tamga_body_timestamp(response, &timestamp)) {
-        return tamga_signature_invalid("the body carries no readable meta.ts");
+    if (!tamga_body_timestamp(response, !has_body, &timestamp)) {
+        return tamga_signature_invalid("the body carries no readable signed timestamp");
     }
     if ((params.created > timestamp ? params.created - timestamp : timestamp - params.created) >
         TAMGA_SIGNATURE_MAX_SKEW_SECONDS) {

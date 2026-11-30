@@ -179,6 +179,8 @@ const char *tamga_error_name(TamgaErrorCode code) {
         return "TAMGA_ERR_PROOF_NOT_YET_VALID";
     case TAMGA_ERR_ACTIVATION_ROLLBACK_FAILED:
         return "TAMGA_ERR_ACTIVATION_ROLLBACK_FAILED";
+    case TAMGA_ERR_PROOF_MISMATCH:
+        return "TAMGA_ERR_PROOF_MISMATCH";
     default:
         return "TAMGA_ERR_UNKNOWN";
     }

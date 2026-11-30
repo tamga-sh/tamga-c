@@ -142,7 +142,7 @@ TT_TEST(the_pin_is_asserted_even_when_the_server_dropped_the_scope) {
     TT_ASSERT_NOT_NULL(strstr(tamga_response_json(response, NULL), "\"valid\":true"));
     tamga_response_free(response);
 
-    /* The same for by-id, quick-validate and the policy member. */
+    /* The same for by-id and the policy member. */
     response = NULL;
     mock_reset(&mock);
     mock_reply(&mock, 200, body);
@@ -151,11 +151,15 @@ TT_TEST(the_pin_is_asserted_even_when_the_server_dropped_the_scope) {
     TT_ASSERT_EQ_STR(tamga_response_validation_code(response), "PRODUCT_SCOPE_MISMATCH");
     tamga_response_free(response);
 
+    /* Quick-validate's reply is flat and names no product, so nothing can be
+     * asserted on it: a pinned client's quick-validate is NOT product-bound,
+     * and says so rather than failing every call (README; tamga.h). */
     response = NULL;
     mock_reset(&mock);
-    mock_reply(&mock, 200, body);
+    mock_reply(&mock, 200,
+               "{\"ts\":\"2025-11-30T00:00:00.000Z\",\"valid\":true,\"code\":\"VALID\"}");
     TT_ASSERT_EQ_INT(tamga_client_quick_validate(client, LICENSE_ID, NULL, &response), TAMGA_OK);
-    TT_ASSERT_FALSE(tamga_response_validation_is_valid(response));
+    TT_ASSERT(tamga_response_validation_is_valid(response));
     tamga_response_free(response);
 
     response = NULL;
@@ -188,6 +192,62 @@ TT_TEST(an_unpinned_client_is_unchanged_on_the_wire) {
     TT_ASSERT(tamga_response_validation_is_valid(response));
     tamga_response_free(response);
     TT_ASSERT_EQ_INT(tamga_client_set_product_id(client, "not-a-uuid"), TAMGA_ERR_NULL_ARGUMENT);
+    tamga_client_free(client);
+}
+
+TT_TEST(a_reply_that_names_no_product_or_policy_fails_closed) {
+    MockTransport mock;
+    TamgaClient *client;
+    TamgaResponse *response = NULL;
+    static const char NO_PRODUCT[] =
+        "{\"data\":{\"type\":\"licenses\",\"attributes\":{\"policy_id\":"
+        "\"01936f3e-0000-7000-8000-00000000c001\",\"status\":\"ACTIVE\"}},"
+        "\"meta\":{\"ts\":\"2025-11-30T00:00:00.000Z\",\"valid\":true,\"code\":\"VALID\"}}";
+    static const char NO_POLICY[] =
+        "{\"data\":{\"type\":\"licenses\",\"attributes\":{\"product_id\":"
+        "\"01936f3e-0000-7000-8000-00000000d001\"}},"
+        "\"meta\":{\"ts\":\"2025-11-30T00:00:00.000Z\",\"valid\":true,\"code\":\"VALID\"}}";
+
+    mock_reset(&mock);
+    mock_reply(&mock, 200, NO_PRODUCT);
+    client = make_client(&mock);
+    TT_ASSERT_NOT_NULL(client);
+    TT_ASSERT_EQ_INT(tamga_client_set_product_id(client, PRODUCT), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_client_validate_by_key(client, "KEY-1", NULL, &response), TAMGA_OK);
+    TT_ASSERT_FALSE(tamga_response_validation_is_valid(response));
+    TT_ASSERT_EQ_STR(tamga_response_validation_code(response), "PRODUCT_SCOPE_MISMATCH");
+    tamga_response_free(response);
+
+    /* A reply with no JSON at all is no better. */
+    response = NULL;
+    mock_reset(&mock);
+    mock_reply(&mock, 200, "<html>proxy</html>");
+    TT_ASSERT_EQ_INT(tamga_client_validate_by_key(client, "KEY-1", NULL, &response), TAMGA_OK);
+    TT_ASSERT_FALSE(tamga_response_validation_is_valid(response));
+    tamga_response_free(response);
+
+    /* The same for an asked-for policy that the reply does not name. */
+    response = NULL;
+    TT_ASSERT_EQ_INT(tamga_client_set_product_id(client, NULL), TAMGA_OK);
+    mock_reset(&mock);
+    mock_reply(&mock, 200, NO_POLICY);
+    TT_ASSERT_EQ_INT(
+        tamga_client_validate_by_id(client, LICENSE_ID,
+                                    "{\"policy\":\"01936f3e-0000-7000-8000-00000000c001\"}", false,
+                                    NULL, &response),
+        TAMGA_OK);
+    TT_ASSERT_EQ_STR(tamga_response_validation_code(response), "POLICY_SCOPE_MISMATCH");
+    tamga_response_free(response);
+
+    /* A non-2xx reply is the usual typed error and is not relabelled. */
+    response = NULL;
+    TT_ASSERT_EQ_INT(tamga_client_set_product_id(client, PRODUCT), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_client_set_max_retries(client, 0u), TAMGA_OK);
+    mock_reset(&mock);
+    mock_reply(&mock, 404, "{\"errors\":[{\"code\":\"NOT_FOUND\"}]}");
+    TT_ASSERT_EQ_INT(tamga_client_validate_by_key(client, "KEY-1", NULL, &response),
+                     TAMGA_ERR_NOT_FOUND);
+    tamga_response_free(response);
     tamga_client_free(client);
 }
 
@@ -253,6 +313,34 @@ TT_TEST(activation_rolls_back_on_suspended_and_expired_verdicts) {
         tamga_response_free(response);
         tamga_client_free(client);
     }
+}
+
+TT_TEST(heartbeat_not_started_keeps_the_fresh_machine) {
+    MockTransport mock;
+    TamgaClient *client;
+    TamgaResponse *response = NULL;
+    char body[1024];
+
+    /* A policy that requires heartbeats answers this on EVERY fresh activation:
+     * a machine created a moment ago cannot have pinged. */
+    body_for(body, sizeof(body), PRODUCT, false, "HEARTBEAT_NOT_STARTED");
+    script_activation(&mock, body, 204);
+    client = make_client(&mock);
+    TT_ASSERT_NOT_NULL(client);
+    TT_ASSERT_EQ_INT(activate(&mock, client, &response), TAMGA_OK);
+    TT_ASSERT_EQ_SIZE(mock.call_count, 2u); /* create + validate, no DELETE */
+    TT_ASSERT_EQ_STR(tamga_response_validation_code(response), "HEARTBEAT_NOT_STARTED");
+    tamga_response_free(response);
+
+    /* Its neighbour, a heartbeat that DIED, does roll back. */
+    response = NULL;
+    body_for(body, sizeof(body), PRODUCT, false, "HEARTBEAT_DEAD");
+    script_activation(&mock, body, 204);
+    TT_ASSERT_EQ_INT(activate(&mock, client, &response), TAMGA_ERR_API);
+    TT_ASSERT_EQ_SIZE(mock.call_count, 3u);
+    TT_ASSERT_EQ_STR(mock.calls[2].method, "DELETE");
+    tamga_response_free(response);
+    tamga_client_free(client);
 }
 
 TT_TEST(a_failed_rollback_is_reported_with_both_failures) {
@@ -430,15 +518,72 @@ static void nonce_of(const char *accept_signature, char *out) {
 
 static char g_vectors[65536];
 
+static const char *nested_str(const TamgaJson *object, const char *a, const char *b) {
+    return tamga_json_as_string(tamga_json_object_get(tamga_json_object_get(object, a), b), NULL);
+}
+
+/* The verdict a case must produce, from its `outcome` object. */
+static bool expects_ok(const TamgaJson *entry) {
+    return strcmp(nested_str(entry, "outcome", "verification"), "OK") == 0;
+}
+
+static char *url_of(const TamgaJson *request) {
+    static char url[512];
+
+    (void)snprintf(url, sizeof(url), "https://api.tamga.sh%s", str(request, "path"));
+    return url;
+}
+
 /*
- * Runs one vector case through a client whose transport answers with the
- * recorded response, and returns the call's status. `pin` is the product the
- * client is pinned to, or NULL.
+ * Level 1: the verifier itself, fed exactly what the vector's request carried
+ * -- including request bodies this SDK would never serialise that way, such as
+ * the by-id body whose keys the server's own encoder ordered differently. The
+ * request digest is recomputed from those bytes; nothing is read off the reply.
  */
-static TamgaErrorCode run_response_case(const TamgaJson *vectors, size_t index, bool require,
-                                        const char *pin, TamgaResponse **out_response,
-                                        MockTransport *mock) {
-    const TamgaJson *entry = tamga_json_array_at(tamga_json_object_get(vectors, "cases"), index);
+static TamgaErrorCode verify_case_directly(const TamgaJson *vectors, const TamgaJson *entry) {
+    const TamgaJson *request = tamga_json_object_get(entry, "request");
+    const TamgaJson *response = tamga_json_object_get(entry, "response");
+    const TamgaJson *headers = tamga_json_object_get(response, "headers");
+    TamgaSigningKeySet *keys = key_set(str(vectors, "public_key_b64"));
+    TamgaSignedRequest signed_request;
+    TamgaSignedResponse signed_response;
+    char nonce[64];
+    const char *body = str(request, "body"); /* NULL for a request with none */
+    int64_t http_status = 0;
+    TamgaErrorCode status;
+
+    if (keys == NULL) {
+        return TAMGA_ERR_UNKNOWN;
+    }
+    nonce_of(nested_str(request, "headers", "Tamga-Accept-Signature"), nonce);
+    if (!tamga_json_as_int(tamga_json_object_get(response, "status"), &http_status)) {
+        http_status = 0;
+    }
+    signed_request.method = str(request, "method");
+    signed_request.url = url_of(request);
+    signed_request.nonce = nonce;
+    signed_request.body = body;
+    signed_request.body_len = (body != NULL) ? strlen(body) : 0u;
+    signed_response.status = (int)http_status;
+    signed_response.body = str(response, "body");
+    signed_response.body_len = strlen(signed_response.body);
+    signed_response.content_digest = str(headers, "Content-Digest");
+    signed_response.signature_input = str(headers, "Signature-Input");
+    signed_response.signature = str(headers, "Signature");
+    status = tamga_response_signature_verify(keys, true, &signed_request, &signed_response);
+    tamga_signing_key_set_free(keys);
+    return status;
+}
+
+/*
+ * Level 2: the whole client, for the cases whose request this SDK produces
+ * byte for byte (validate-key with a scope, and body-less quick-validate). The
+ * transport answers with the recorded reply, and what the SDK actually put on
+ * the wire is compared with the vector's request body.
+ */
+static TamgaErrorCode run_case_through_the_client(const TamgaJson *vectors, const TamgaJson *entry,
+                                                  bool pin, TamgaResponse **out_response,
+                                                  MockTransport *mock, bool *out_wire_matches) {
     const TamgaJson *request = tamga_json_object_get(entry, "request");
     const TamgaJson *response = tamga_json_object_get(entry, "response");
     const TamgaJson *headers = tamga_json_object_get(response, "headers");
@@ -446,6 +591,7 @@ static TamgaErrorCode run_response_case(const TamgaJson *vectors, size_t index, 
     TamgaClient *client = make_client(mock);
     TamgaErrorCode status;
     int64_t http_status = 0;
+    const char *body = str(request, "body");
 
     if (client == NULL || keys == NULL) {
         tamga_client_free(client);
@@ -455,7 +601,7 @@ static TamgaErrorCode run_response_case(const TamgaJson *vectors, size_t index, 
     if (!tamga_json_as_int(tamga_json_object_get(response, "status"), &http_status)) {
         http_status = 0;
     }
-    nonce_of(str(request, "tamga_accept_signature"), g_nonce);
+    nonce_of(nested_str(request, "headers", "Tamga-Accept-Signature"), g_nonce);
 
     mock_reset(mock);
     mock_reply_with_header(mock, (int)http_status, str(response, "body"), "Content-Digest",
@@ -463,20 +609,26 @@ static TamgaErrorCode run_response_case(const TamgaJson *vectors, size_t index, 
     mock_reply_add_header(mock, "Signature-Input", str(headers, "Signature-Input"));
     mock_reply_add_header(mock, "Signature", str(headers, "Signature"));
 
-    status = tamga_client_set_response_signing(client, keys, require);
+    status = tamga_client_set_response_signing(client, keys, true);
     tamga_signing_key_set_free(keys); /* the client keeps its own copy */
-    if (status == TAMGA_OK && pin != NULL) {
-        status = tamga_client_set_product_id(client, pin);
+    if (status == TAMGA_OK && pin) {
+        status = tamga_client_set_product_id(client, str(vectors, "expected_product_id"));
     }
     tamga_client_set_nonce_source_for_test(client, fixed_nonce);
     if (status == TAMGA_OK) {
-        if (strstr(str(request, "path"), "/actions/validate-key") != NULL) {
-            status = tamga_client_validate_by_key(client, "KEY-1", NULL, out_response);
+        if (body == NULL) {
+            status = tamga_client_quick_validate(client, LICENSE_ID, NULL, out_response);
         } else {
-            status =
-                tamga_client_validate_by_id(client, LICENSE_ID, NULL, false, NULL, out_response);
+            status = tamga_client_validate_by_key_scoped(
+                client, "TAMGA-VECTOR-KEY-0001",
+                "{\"product\":\"01936f3e-0000-7000-8000-00000000d001\",\"fingerprint\":"
+                "\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\"}",
+                NULL, out_response);
         }
     }
+    *out_wire_matches = mock->call_count == 1u &&
+                        strcmp(mock->calls[0].body, (body != NULL) ? body : "") == 0 &&
+                        strcmp(mock->calls[0].method, str(request, "method")) == 0;
     tamga_client_free(client);
     return status;
 }
@@ -486,38 +638,85 @@ TT_TEST(response_signature_vectors) {
     size_t len = tt_read_fixture("vectors/response-signature.json", (unsigned char *)g_vectors,
                                  sizeof(g_vectors) - 1u);
     TamgaJson *vectors = (len == (size_t)-1) ? NULL : tamga_json_parse(g_vectors, len, &error);
-    MockTransport mock;
-    TamgaResponse *response = NULL;
+    const TamgaJson *cases;
+    int64_t version = 0;
+    size_t i;
+    size_t through_client = 0u;
 
     TT_ASSERT_NOT_NULL(vectors);
-    TT_ASSERT_EQ_SIZE(tamga_json_array_len(tamga_json_object_get(vectors, "cases")), 6u);
+    TT_ASSERT(tamga_json_as_int(tamga_json_object_get(vectors, "version"), &version));
+    TT_ASSERT_EQ_INT(version, 2);
+    cases = tamga_json_object_get(vectors, "cases");
+    TT_ASSERT_EQ_SIZE(tamga_json_array_len(cases), 11u);
 
-    /* 0: the good one. The client sent exactly the header the vector shows. */
-    TT_ASSERT_EQ_INT(
-        run_response_case(vectors, 0u, true, str(vectors, "expected_product_id"), &response, &mock),
-        TAMGA_OK);
-    TT_ASSERT_EQ_STR(mock_last_header(&mock, "Tamga-Accept-Signature"),
-                     "algorithm=\"ed25519\"; nonce=\"q3JpX0dLm9wT2fV8aZcE1uYbN4sRhK7d\"");
-    TT_ASSERT(tamga_response_validation_is_valid(response));
-    tamga_response_free(response);
+    for (i = 0u; i < tamga_json_array_len(cases); i++) {
+        const TamgaJson *entry = tamga_json_array_at(cases, i);
+        const char *name = str(entry, "name");
+        const char *scope = nested_str(entry, "outcome", "client_scope_assertion");
+        TamgaErrorCode direct = verify_case_directly(vectors, entry);
 
-    /* 1-4: tampered body, replayed nonce, replayed path, skewed created. */
-    for (size_t i = 1u; i <= 4u; i++) {
-        response = NULL;
-        TT_ASSERT_EQ_INT(run_response_case(vectors, i, true, NULL, &response, &mock),
-                         TAMGA_ERR_RESPONSE_SIGNATURE_INVALID);
-        TT_ASSERT_NULL(response); /* a response that fails is never returned */
+        if (expects_ok(entry)) {
+            if (direct != TAMGA_OK) {
+                TT_FAIL_("vector %s: expected the signature to verify, got %s", name,
+                         tamga_error_name(direct));
+                return;
+            }
+        } else if (direct != TAMGA_ERR_RESPONSE_SIGNATURE_INVALID) {
+            TT_FAIL_("vector %s: expected RESPONSE_SIGNATURE_INVALID, got %s", name,
+                     tamga_error_name(direct));
+            return;
+        }
+
+        /* Only cases this SDK can reproduce on the wire go through the client. */
+        if (str(tamga_json_object_get(entry, "request"), "body") != NULL &&
+            strstr(str(tamga_json_object_get(entry, "request"), "path"), "/actions/validate-key") ==
+                NULL) {
+            continue;
+        }
+        {
+            MockTransport mock;
+            TamgaResponse *response = NULL;
+            bool wire_matches = false;
+            TamgaErrorCode via_client = run_case_through_the_client(
+                vectors, entry, scope != NULL, &response, &mock, &wire_matches);
+
+            through_client++;
+            if (!wire_matches) {
+                TT_FAIL_("vector %s: the SDK did not put the vector's request on the wire", name);
+                return;
+            }
+            if (expects_ok(entry) != (via_client == TAMGA_OK)) {
+                TT_FAIL_("vector %s: through the client got %s", name,
+                         tamga_error_name(via_client));
+                return;
+            }
+            if (!expects_ok(entry) &&
+                (via_client != TAMGA_ERR_RESPONSE_SIGNATURE_INVALID || response != NULL)) {
+                TT_FAIL_("vector %s: a failed response must not be returned", name);
+                return;
+            }
+            if (scope != NULL) {
+                /* The signature holds; the pin is what flips the verdict. */
+                TT_ASSERT_FALSE(tamga_response_validation_is_valid(response));
+                TT_ASSERT_EQ_STR(tamga_response_validation_code(response), scope);
+            } else if (expects_ok(entry)) {
+                TT_ASSERT(tamga_response_validation_is_valid(response));
+            }
+            if (expects_ok(entry)) {
+                /* The client sent exactly the header the vector shows. */
+                TT_ASSERT_EQ_STR(mock_last_header(&mock, "Tamga-Accept-Signature"),
+                                 tamga_json_as_string(
+                                     tamga_json_object_get(
+                                         tamga_json_object_get(
+                                             tamga_json_object_get(entry, "request"), "headers"),
+                                         "Tamga-Accept-Signature"),
+                                     NULL));
+            }
+            tamga_response_free(response);
+        }
     }
-
-    /* 5: a valid signature for the wrong product. The signature holds; the
-     * pin is what flips the verdict. */
-    response = NULL;
-    TT_ASSERT_EQ_INT(
-        run_response_case(vectors, 5u, true, str(vectors, "expected_product_id"), &response, &mock),
-        TAMGA_OK);
-    TT_ASSERT_FALSE(tamga_response_validation_is_valid(response));
-    TT_ASSERT_EQ_STR(tamga_response_validation_code(response), "PRODUCT_SCOPE_MISMATCH");
-    tamga_response_free(response);
+    /* validate-key x7, quick-validate x2 (the by-id cases are direct only). */
+    TT_ASSERT_EQ_SIZE(through_client, 9u);
     tamga_json_free(vectors);
 }
 
@@ -663,8 +862,10 @@ int main(void) {
     TT_RUN(an_explicit_scope_product_wins_over_the_pin);
     TT_RUN(the_pin_is_asserted_even_when_the_server_dropped_the_scope);
     TT_RUN(an_unpinned_client_is_unchanged_on_the_wire);
+    TT_RUN(a_reply_that_names_no_product_or_policy_fails_closed);
     TT_RUN(activation_rolls_back_on_a_product_scope_mismatch_the_server_missed);
     TT_RUN(activation_rolls_back_on_suspended_and_expired_verdicts);
+    TT_RUN(heartbeat_not_started_keeps_the_fresh_machine);
     TT_RUN(a_failed_rollback_is_reported_with_both_failures);
     TT_RUN(a_valid_verdict_keeps_the_machine_and_a_failed_validation_deletes_nothing);
     TT_RUN(an_over_limit_verdict_keeps_its_documented_shape_but_a_failed_delete_is_reported);

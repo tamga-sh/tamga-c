@@ -335,6 +335,12 @@ static TamgaErrorCode tamga_license_finish(TamgaJson *payload, bool encrypted,
     if (status == TAMGA_OK && !encrypted) {
         status = tamga_license_check_key(payload, license_key);
     }
+    /* Product and policy BEFORE time and state, so that an expired or suspended
+     * file of ANOTHER product is refused as that, and never reaches a handler
+     * written to keep reading a grace period's signed limits. */
+    if (status == TAMGA_OK) {
+        status = tamga_license_check_scope(payload, options);
+    }
     if (status != TAMGA_OK) {
         tamga_json_free(payload);
         return status;
@@ -344,7 +350,8 @@ static TamgaErrorCode tamga_license_finish(TamgaJson *payload, bool encrypted,
      * The signature proves the file is authentic. It does not prove it is
      * still valid -- that is what these checks are, and skipping them is
      * exactly what made v1 files permanent. The machine-file path runs the
-     * same helper, so the two grace periods cannot drift apart.
+     * same helper, so the two grace periods cannot drift apart. Only from here
+     * on may an error hand the verified licence back.
      */
     status = tamga_check_file_times(&claims, options, "licence file");
     if (status == TAMGA_ERR_EXPIRED) {
@@ -353,9 +360,6 @@ static TamgaErrorCode tamga_license_finish(TamgaJson *payload, bool encrypted,
             *out_claims = claims;
         }
         return status;
-    }
-    if (status == TAMGA_OK) {
-        status = tamga_license_check_scope(payload, options);
     }
     if (status == TAMGA_OK) {
         status = tamga_license_check_state(payload, options);
