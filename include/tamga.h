@@ -284,13 +284,15 @@ typedef enum TamgaErrorCode {
      * ⚠️ This is NOT a forgery, and reporting it as one is the whole defect
      * these codes exist to end. It is what an authentic file checked out
      * before the account rotated its signing key produces against a key set
-     * that has not caught up -- a stale cache, or an application shipped with
-     * a single pinned key. A tampered file whose `kid` IS known fails as
-     * `TAMGA_ERR_SIGNATURE_INVALID` instead, and separating the two is the
+     * that has not caught up -- an application shipped before the rotation,
+     * holding a single pinned key. A tampered file whose `kid` IS known fails
+     * as `TAMGA_ERR_SIGNATURE_INVALID` instead, and separating the two is the
      * point of verifying through a key set at all: the first calls for
-     * refetching the keys or shipping an update, the second for refusing the
-     * file. Told apart wrongly, a paying customer holding a perfectly good
-     * licence is locked out and support is sent to look for tampering.
+     * shipping an update that carries the new public key (a client application
+     * must not merge a fetched key set into its trusted keys -- see "Signing
+     * keys and key rotation"), the second for refusing the file. Told apart wrongly, a paying
+     * customer holding a perfectly good licence is locked out and support is sent to look for
+     * tampering.
      *
      * The claimed `kid` and the number of keys held are in
      * tamga_last_error_message().
@@ -626,9 +628,19 @@ TAMGA_API enum TamgaErrorCode tamga_hkdf_derive_license_file_key(const char *lic
  * Signing keys and key rotation
  *
  * Everything here is offline. A key set is built from keys the caller already
- * trusts -- pinned in its own binary, or read from a `GET /signing-keys`
- * document it obtained however it likes -- and never from the file being
- * verified.
+ * trusts, and never from the file being verified.
+ *
+ * ⚠️ TRUST ANCHOR RULE. A key set fetched from `GET /signing-keys` at runtime
+ * is only trustworthy in a backend the vendor controls. An application
+ * installed on a customer's machine or site must verify ONLY against keys
+ * compiled into its build (tamga_signing_key_set_add_public_key()), and must
+ * never merge fetched keys into that set: doing so lets a rogue host, a
+ * TLS-intercepting proxy or an edited configuration inject the attacker's own
+ * key and sign any licence. Rotation is handled by shipping the new public key
+ * in a release BEFORE the account rotates, and by keeping retired keys in the
+ * set. "Pinned in the binary" and "fetched from the server" are not two
+ * equivalent options for a client application; the second is for vendor
+ * tooling.
  *
  * ⚠️ A licence-key credential CANNOT call `GET /signing-keys`: the route needs
  * the `account.read` permission and `Role::LicenseToken` does not carry it, so
@@ -743,14 +755,26 @@ TAMGA_API enum TamgaErrorCode tamga_signing_key_set_add_public_key(struct TamgaS
 
 /**
  * Adds every usable key in a `GET /signing-keys` document -- the account's
- * whole key history, retired keys included, which is exactly what makes a
- * rotation survivable.
+ * whole key history, retired keys included.
  *
- * Takes the document's bytes rather than a client or a response so that it
- * works for a caller who cannot make the call: a licence-key credential is
- * refused by the route, so the JSON commonly arrives out of band, cached on
- * disk or shipped with the application. Pass tamga_response_json()'s buffer
- * when you did fetch it yourself.
+ * ⚠️ TRUST ANCHOR RULE: do not call this from an application that runs on a
+ * customer's machine or site with a document it fetched, read from disk or
+ * received over the network at runtime. Whatever supplies these bytes decides
+ * which keys count as the account's, so a rogue host, a TLS-intercepting proxy
+ * or an edited config can inject the attacker's own key and sign any licence.
+ * A key set fetched at runtime is only trustworthy in a backend the vendor
+ * controls (a licence server, a build or provisioning step). A client
+ * application verifies only against keys compiled into its build -- see
+ * tamga_signing_key_set_add_public_key() -- and never merges fetched keys into
+ * that set. A rotation is handled by shipping the new public key in a release
+ * before rotating, and by keeping retired keys in the set: a
+ * `TAMGA_ERR_UNKNOWN_SIGNING_KEY` in the field means "this build is older than
+ * the rotation", and the answer is an update, not a refetch. The function
+ * itself is unchanged -- vendor tooling uses it.
+ *
+ * Takes the document's bytes rather than a client or a response because a
+ * licence-key credential is refused by the route (it needs `account.read`); a
+ * vendor backend passes tamga_response_json()'s buffer.
  *
  * Lenient where tamga_signing_key_set_add_public_key() is strict, and for the
  * opposite reason: this input is the server's whole history, and one unusable
@@ -830,9 +854,18 @@ TAMGA_API uintptr_t tamga_signing_key_set_count(const struct TamgaSigningKeySet 
  * - `pem` / `pem_len`: the raw `.lic` file bytes, PEM markers included. Need
  *   not be NUL-terminated; `pem_len` is authoritative.
  * - `ed25519_pubkey`: the account's 32-byte Ed25519 public key.
- * - `license_key`: NUL-terminated C string, or null. Required (non-null) only
- *   when the file's `alg` is `"aes-256-gcm+ed25519+v2"` (encrypted); ignored
- *   for `"base64+ed25519+v2"` (plain) files.
+ * - `license_key`: NUL-terminated C string, or null. Required (non-null) to
+ *   decrypt a file whose `alg` is `"aes-256-gcm+ed25519+v2"` (encrypted). For
+ *   a plain (`"base64+ed25519+v2"`) file it is compared, in constant time,
+ *   with the signed `key` when you pass one: `TAMGA_ERR_LICENSE_KEY_MISMATCH`.
+ *   Pass null to skip that comparison.
+ *
+ * ⚠️ This call checks the signature, the format, the file's own `exp` and
+ * `iat`, the licence key above, and the licence's signed state
+ * (`TAMGA_ERR_LICENSE_SUSPENDED`, `TAMGA_ERR_LICENSE_EXPIRED`). It cannot say
+ * which PRODUCT, policy or machine the file is for, and an account has one
+ * signing key for all of its products: use tamga_license_file_verify_ex() with
+ * `expected_product_id` (and tamga_verify_license_and_machine()) for that.
  * - `out_handle`: on `TAMGA_OK`, receives an owned handle; free it with
  *   tamga_license_file_free() exactly once.
  */
@@ -855,10 +888,12 @@ TAMGA_API enum TamgaErrorCode tamga_license_file_verify(const char *pem, uintptr
  * still verify successfully under a different held key, which reports
  * `TAMGA_OK` regardless of what the `kid` names. When no held key verifies:
  *
- *   - the `kid` is not in the set -> `TAMGA_ERR_UNKNOWN_SIGNING_KEY`. Refetch
- *     the key set or ship an update, then try again.
+ *   - the `kid` is not in the set -> `TAMGA_ERR_UNKNOWN_SIGNING_KEY`. This
+ *     build predates the rotation: ship an update with the new public key. A
+ *     VENDOR backend may refresh its own key set; an application on a
+ *     customer's machine must not (see "Signing keys and key rotation").
  *   - the `kid` is `TAMGA_UNPUBLISHED_KEY_ID` ->
- *     `TAMGA_ERR_SIGNING_KEY_NOT_PUBLISHED`. Refetching will never help; this
+ *     `TAMGA_ERR_SIGNING_KEY_NOT_PUBLISHED`. No key set can ever match; this
  *     server published no key at all.
  *   - the `kid` is in the set -> `TAMGA_ERR_SIGNATURE_INVALID`. A held key
  *     did not produce this signature either, so refuse the file.
@@ -942,8 +977,11 @@ TAMGA_API void tamga_license_file_free(struct TamgaLicenseFile *handle);
  *   encoding the Tamga server uses or the SubjectPublicKeyInfo encoding
  *   OpenSSL-based tooling produces -- both are accepted. ECDSA P-256: a
  *   65-byte uncompressed point, or a SubjectPublicKeyInfo.
- * - `license_key` / `fingerprint`: required only to decrypt an encrypted
- *   (`aes-256-gcm`) machine file; ignored for plain files. An encrypted
+ * - `license_key` / `fingerprint`: required to decrypt an encrypted
+ *   (`aes-256-gcm`) machine file. `fingerprint`, when given, is ALSO compared
+ *   with the signed `attributes.fingerprint` -- plain files included -- and a
+ *   mismatch is `TAMGA_ERR_FINGERPRINT_MISMATCH`: a plain file used to ignore
+ *   it, so one file worked on every machine it was copied to. An encrypted
  *   machine file's payload is `"<nonce_b64>.<ciphertext_b64>"` -- two halves,
  *   each base64-encoded separately -- unlike the licence file's single
  *   `base64(nonce||ciphertext||tag)` blob.
@@ -2166,9 +2204,22 @@ TAMGA_API TamgaErrorCode tamga_client_get_policy(TamgaClient *client, const char
  * `GET /licenses/{id}/actions/check-out` -- the raw `.lic` PEM.
  *
  * Not idempotent: a fresh identifier backs each call, so two calls yield two
- * different certificates. Pass the body to tamga_license_file_verify().
+ * different certificates. Pass the body to tamga_license_file_verify_ex().
  *
- * `ttl_seconds` of zero or less requests no ttl.
+ * `encrypt` has no default here: pass `true`. A licence-key credential, or a
+ * policy with `encrypted` set, is refused a plain file with
+ * `422 ENCRYPTION_REQUIRED`, reported as `TAMGA_ERR_ENCRYPTION_REQUIRED`. An
+ * older server may return a plain file anyway; refuse it on your side with
+ * `TamgaVerifyOptions::require_encrypted`.
+ *
+ * `ttl_seconds` of zero or less requests no ttl. The file's `exp` is capped at
+ * the licence's own expiry and the server applies no default ttl, for any
+ * bearer: with a ttl it is `min(now + ttl, licence expiry)`, without one it is
+ * the licence's expiry, and only a licence with no expiry yields a file with
+ * no `exp` at all. Pass a ttl for a bounded offline period, and set
+ * `TamgaVerifyOptions::require_expiry` to refuse a file without one.
+ * `422 LICENSE_SUSPENDED` and `422 LICENSE_EXPIRED` (a policy with
+ * `REVOKE_ACCESS`) refuse the checkout itself.
  */
 TAMGA_API TamgaErrorCode tamga_client_check_out_license(TamgaClient *client, const char *license_id,
                                                         bool encrypt, int64_t ttl_seconds,
@@ -2790,22 +2841,27 @@ TAMGA_API TamgaErrorCode tamga_client_reset_entitlement_usage(TamgaClient *clien
  *
  * Retired keys are the point. A `.lic` or machine file checked out before a
  * rotation names the key that signed it, and without that key it fails
- * verification with the same error a forged file produces. Feed the response
- * body to tamga_signing_key_set_add_json() and verify through
- * tamga_license_file_verify_with_key_set().
+ * verification with the same error a forged file produces.
  *
- * One call, cacheable for the life of the process: the set only changes when
- * the account rotates, and a rotation does not invalidate what is already
- * cached -- it adds to it.
+ * ⚠️ TRUST ANCHOR RULE. This call is for a backend the vendor controls. A key
+ * set fetched at runtime is only trustworthy there. An application installed
+ * on a customer's machine or site verifies only against keys compiled into its
+ * build and must never merge what this returns into them: that lets a rogue
+ * host, a TLS-intercepting proxy or an edited config inject the attacker's own
+ * key and sign any licence. Ship a new public key in a release BEFORE the
+ * account rotates, and keep retired keys in the set -- do not "fetch the set
+ * again" when a file names an unknown key. In a vendor backend, feed the
+ * response body to tamga_signing_key_set_add_json() and verify through
+ * tamga_license_file_verify_with_key_set(); the set only changes when the
+ * account rotates, and a rotation adds to it, so it can be cached.
  *
  * ⚠️ Closed to a licence key, and unlike `GET /policies/{id}` there is no
  * second route to the same resource. This one needs the `account.read`
  * permission, which `Role::LicenseToken` does not carry, so a
  * `TAMGA_AUTH_LICENSE` or `TAMGA_AUTH_BASIC_LICENSE` credential gets `403`
  * here whatever the policy says. An embedded client therefore cannot fetch its
- * own account's key set: obtain the document with a token-authenticated caller
- * and ship or cache it, or pin the keys with
- * tamga_signing_key_set_add_public_key().
+ * own account's key set, and must not try to get one another way: pin the keys
+ * in the build with tamga_signing_key_set_add_public_key().
  *
  * ⚠️ `{"data": []}` is the ordinary answer for an account that has never
  * rotated -- see tamga_response_signing_key_count().

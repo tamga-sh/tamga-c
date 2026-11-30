@@ -20,3 +20,6 @@ tamga_add_example(verify_offline_proof verify_offline_proof.c)
 tamga_add_example(validate_license     validate_license.c)
 tamga_add_example(activate_machine     activate_machine.c)
 tamga_add_example(checkout_and_verify  checkout_and_verify.c)
+
+# The README's "Secure integration checklist", as one program.
+tamga_add_example(secure_integration   secure_integration.c)

@@ -2,11 +2,17 @@
  * verify_license.c
  *
  * Minimal end-to-end example: read a `.lic` file from disk, verify it with
- * tamga_license_file_verify, print the decoded LicenseResource JSON, then
- * free the handle. Pass an optional third argument as the license key to
- * verify an encrypted (`aes-256-gcm+ed25519`) file.
+ * tamga_license_file_verify_ex, print the decoded LicenseResource JSON, then
+ * free the handle.
  *
- * Usage: verify_license <path-to-.lic-file> <ed25519-pubkey-hex> [license-key]
+ * A valid signature is not enough. An account has one signing key for every
+ * product it sells, so a licence file of another product verifies here too
+ * unless the application says which product it is -- which is what
+ * expected_product_id is for. The options below also refuse a plain file and a
+ * file that never expires, and the licence's own signed suspension or expiry
+ * is enforced by default.
+ *
+ * Usage: verify_license <path-to-.lic-file> <ed25519-pubkey-hex> <product-id> [license-key]
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -30,8 +36,9 @@ static int hex_to_bytes(const char *hex, uint8_t *out, size_t out_len) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 3) {
-        fprintf(stderr, "usage: %s <path-to-.lic-file> <ed25519-pubkey-hex> [license-key]\n",
+    if (argc < 4) {
+        fprintf(stderr,
+                "usage: %s <path-to-.lic-file> <ed25519-pubkey-hex> <product-id> [license-key]\n",
                 argv[0]);
         return 1;
     }
@@ -65,13 +72,29 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    const char *license_key = argc >= 4 ? argv[3] : NULL;
+    const char *license_key = argc >= 5 ? argv[4] : NULL;
+
+    TamgaVerifyOptions options;
+    tamga_verify_options_init(&options);
+    options.expected_product_id = argv[3];
+    options.require_encrypted = true;
+    options.require_expiry = true;
+    /* options.now_unix = <a trusted time>;  zero is the system clock, which the
+       user of an installed application controls. */
 
     TamgaLicenseFile *handle = NULL;
-    TamgaErrorCode code =
-        tamga_license_file_verify(pem, (size_t)size, pubkey, license_key, &handle);
+    TamgaErrorCode code = tamga_license_file_verify_ex(pem, (uintptr_t)size, pubkey, NULL,
+                                                       license_key, &options, &handle);
     free(pem);
 
+    if (code == TAMGA_ERR_LICENSE_EXPIRED || code == TAMGA_ERR_LICENSE_SUSPENDED ||
+        code == TAMGA_ERR_EXPIRED) {
+        /* Authentic, but not usable as-is. The verified file still comes back:
+           an application with a grace period can keep reading its signed limits. */
+        fprintf(stderr, "verify_license: %s\n", tamga_last_error_message());
+        tamga_license_file_free(handle);
+        return 1;
+    }
     if (code != TAMGA_OK) {
         const char *err = tamga_last_error_message();
         fprintf(stderr, "verify_license: verification failed (code=%d): %s\n", (int)code,

@@ -437,7 +437,12 @@ unsigned char *tamga_base64url_decode_alloc_why(const char *in, size_t in_len, s
             tamga_free(standard);
             return NULL;
         }
-        standard[i] = (c == '-') ? '+' : ((c == '_') ? '/' : c);
+        if (c == '-') {
+            c = '+';
+        } else if (c == '_') {
+            c = '/';
+        }
+        standard[i] = c;
     }
     standard[in_len] = '\0';
     decoded = tamga_base64_decode_alloc_why(standard, in_len, out_len, out_failure);

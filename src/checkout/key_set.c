@@ -204,8 +204,10 @@ TamgaErrorCode tamga_key_set_clone(const TamgaSigningKeySet *set, TamgaSigningKe
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "set and out_set are required");
     }
     status = tamga_key_set_create(&copy);
-    if (status != TAMGA_OK) {
-        return status;
+    if (status != TAMGA_OK || copy == NULL) {
+        return (status != TAMGA_OK)
+                   ? status
+                   : tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not allocate the key set");
     }
     for (i = 0u; i < set->count; i++) {
         status = tamga_key_set_append(copy, set->entries[i].key_id, set->entries[i].public_key);

@@ -41,3 +41,4 @@ tamga_add_whitebox_test(test_unit_alloc_failure alloc_failure_test.c
     DEPS ${TAMGA_ALLOC_FAILURE_SOURCES} ${CMAKE_SOURCE_DIR}/tests/support/failing_alloc.c)
 tamga_configure_http(test_unit_alloc_failure)
 tamga_add_test(test_unit_api     api_test.c)
+tamga_add_test(test_unit_docs    docs_test.c)

@@ -207,8 +207,13 @@ static TamgaErrorCode tamga_effective_scope(const TamgaClient *client, const cha
 
     product = tamga_json_as_string(tamga_json_object_get(scope, "product"), NULL);
     policy = tamga_json_as_string(tamga_json_object_get(scope, "policy"), NULL);
-    if ((product != NULL && (*out_product = tamga_strdup(product)) == NULL) ||
-        (policy != NULL && (*out_policy = tamga_strdup(policy)) == NULL)) {
+    if (product != NULL) {
+        *out_product = tamga_strdup(product);
+    }
+    if (policy != NULL) {
+        *out_policy = tamga_strdup(policy);
+    }
+    if ((product != NULL && *out_product == NULL) || (policy != NULL && *out_policy == NULL)) {
         tamga_string_free(*out_product);
         tamga_string_free(*out_policy);
         *out_product = NULL;

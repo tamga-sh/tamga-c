@@ -105,9 +105,9 @@ TT_TEST(offline_proof_v2_vectors) {
                      TAMGA_ERR_LICENSE_SUSPENDED);
     TT_ASSERT_EQ_INT(run_proof_case(vectors, "signed_by_unknown_key", CREATED + 3600, 86400),
                      TAMGA_ERR_SIGNATURE_INVALID);
-    TT_ASSERT_EQ_INT(run_proof_case(vectors, "payload_swapped_signature_kept", CREATED + 3600,
-                                    86400),
-                     TAMGA_ERR_SIGNATURE_INVALID);
+    TT_ASSERT_EQ_INT(
+        run_proof_case(vectors, "payload_swapped_signature_kept", CREATED + 3600, 86400),
+        TAMGA_ERR_SIGNATURE_INVALID);
 
     /* The tolerance and the age bound sit exactly where the contract says. */
     TT_ASSERT_EQ_INT(run_proof_case(vectors, "issued_in_future", CREATED + 600 - 60, 86400),
@@ -115,9 +115,9 @@ TT_TEST(offline_proof_v2_vectors) {
     TT_ASSERT_EQ_INT(run_proof_case(vectors, "valid", CREATED + 86400, 86400), TAMGA_OK);
     TT_ASSERT_EQ_INT(run_proof_case(vectors, "valid", CREATED + 86401, 86400),
                      TAMGA_ERR_PROOF_TOO_OLD);
-    TT_ASSERT_EQ_INT(run_proof_case(vectors, "valid", CREATED + 10 * 86400,
-                                    TAMGA_PROOF_MAX_AGE_UNLIMITED),
-                     TAMGA_OK);
+    TT_ASSERT_EQ_INT(
+        run_proof_case(vectors, "valid", CREATED + 10 * 86400, TAMGA_PROOF_MAX_AGE_UNLIMITED),
+        TAMGA_OK);
     tamga_json_free(vectors);
 }
 

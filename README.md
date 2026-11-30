@@ -97,10 +97,16 @@ tamga_client_new("<account-id>", "api.tamga.sh", &client);
 /* Licence-key auth needs the policy's authentication_strategy set to LICENSE
    or MIXED -- the default TOKEN answers 401 LICENSE_NOT_ALLOWED. */
 tamga_client_set_auth(client, TAMGA_AUTH_LICENSE, "<licence-key>", NULL);
+/* Say which product this build is. Without it, a licence key of ANY product
+   the account sells validates here. */
+tamga_client_set_product_id(client, "<product-id>");
 
 if (tamga_client_validate_by_key(client, "<licence-key>", NULL, &response) == TAMGA_OK) {
     if (tamga_response_validation_is_valid(response)) {
-        /* good to go */
+        /* Valid FOR THIS PRODUCT: the call above sent scope.product, and the
+           client refuses an answer naming another one on its own. Valid is
+           still only the start -- read the checklist below before you trust
+           it with anything that matters. */
     } else {
         printf("not valid: %s\n", tamga_response_validation_code(response));
     }
@@ -118,25 +124,146 @@ Verify a licence file with no network access:
 
 ```c
 TamgaLicenseFile *file = NULL;
+TamgaVerifyOptions options;
+
+tamga_verify_options_init(&options);
+options.expected_product_id = "<product-id>";   /* the file must be for THIS product */
+options.require_encrypted = true;
+options.require_expiry = true;
 
 /* pubkey is your account's 32-byte Ed25519 public key, embedded in your
-   binary. licence_key is needed only for an encrypted file. */
-TamgaErrorCode code = tamga_license_file_verify(pem, pem_len, pubkey, licence_key, &file);
+   binary. licence_key decrypts the file. */
+TamgaErrorCode code =
+    tamga_license_file_verify_ex(pem, pem_len, pubkey, NULL, licence_key, &options, &file);
 
 if (code == TAMGA_OK) {
-    char *json = NULL;
-    uintptr_t len = 0;
-    tamga_license_file_get_json(file, &json, &len);
-    puts(json);
-    tamga_string_free(json);
-} else if (code == TAMGA_ERR_EXPIRED) {
-    /* Authentic, but out of time. Distinct from a forgery on purpose. */
+    const char *product = tamga_license_file_product_id(file);
+    (void)product; /* the typed accessors and the raw payload are on the handle */
+} else if (code == TAMGA_ERR_EXPIRED || code == TAMGA_ERR_LICENSE_EXPIRED ||
+           code == TAMGA_ERR_LICENSE_SUSPENDED) {
+    /* Authentic, but not usable as-is -- distinct from a forgery on purpose.
+       `file` still holds the verified licence, for an application that keeps
+       a grace period; free it either way. */
 }
 
 tamga_license_file_free(file);
 ```
 
+The older `tamga_license_file_verify()` and `tamga_machine_file_verify()` keep
+their signatures and still work, but they cannot pin a product, a policy or a
+licence; see the checklist.
+
 More in [`examples/`](examples/), including the full activation flow.
+
+---
+
+## Secure integration checklist
+
+A signature proves a file came from your account's signing key. It does not
+prove the file is for *this product*, *this machine* or *this moment*, and an
+account has **one** signing-key set and one credential namespace for every
+product it sells. Work through these in order; `examples/secure_integration.c`
+is the whole list as one program that compiles with the library.
+
+1. **Embed the public keys. Never fetch them at runtime.** Compile your
+   account's Ed25519 public keys into the build and add them with
+   `tamga_signing_key_set_add_public_key()`. A licence key cannot call
+   `GET /signing-keys` anyway (it needs `account.read`).
+
+   **Trust anchor rule.** A key set fetched at runtime is only trustworthy in a
+   backend the vendor controls. An application installed on a customer's
+   machine or site must verify only against keys compiled into its build and
+   must never merge fetched keys into that set: doing so lets a rogue host, a
+   TLS-intercepting proxy or an edited config inject the attacker's own key and
+   sign any licence. Handle rotation by shipping the new public key in a
+   release *before* the account rotates, and keep retired keys in the set. Do
+   not treat "pinned in the binary" and "fetched from `/signing-keys`" as two
+   equivalent options, and do not answer `TAMGA_ERR_UNKNOWN_SIGNING_KEY` by
+   fetching the set again -- that advice is for vendor backends only. (The
+   fetch functions themselves are unchanged; vendor tooling uses them.)
+
+2. **Verify the licence and its machine file together**, pinned to your
+   product, refusing plain files and files that never expire, against a clock
+   you trust:
+
+   ```c
+   TamgaVerifyOptions options;
+   tamga_verify_options_init(&options);
+   options.expected_product_id = "<product-id>";
+   options.require_encrypted = true;
+   options.require_expiry = true;
+   options.now_unix = trusted_unix_time(); /* zero is the user's system clock */
+
+   TamgaLicenseFile *licence = NULL;
+   TamgaMachineFile *machine = NULL;
+   TamgaErrorCode code = tamga_verify_license_and_machine(
+       lic_pem, lic_len, mach_pem, mach_len, licence_key, fingerprint, keys,
+       &options, &licence, &machine);
+   ```
+
+   This also requires the machine file to belong to that licence and policy and
+   to be issued for *this* fingerprint. A plain machine file used to ignore the
+   fingerprint, so one file worked on every machine it was copied to; that
+   comparison is now always on.
+
+3. **Pin the online client to the product** with
+   `tamga_client_set_product_id()` (or pass `scope.product` yourself). The
+   client then sends it, and also refuses any answer that names another
+   product or policy -- which is what makes `validate_by_key` product-safe
+   against a server that silently drops a scope it does not know.
+
+4. **Require signed responses.** `tamga_client_set_response_signing(client,
+   keys, true)` asks the server to sign every validation answer and verifies
+   it against the same pinned keys: digest, nonce, request path and a
+   `created` time within sixty seconds of the signed `meta.ts`. Without it,
+   whatever answers the request can say `valid: true`.
+
+5. **Gate features only on signed data.** Use `required_entitlements` (the
+   signed `entitlements` list in the file) or the signed `metadata`. Never the
+   `included` entitlement resources of an online response: they are not
+   signed.
+
+6. **Offline proofs: use v2, with a nonce and a maximum age.** Put a fresh
+   verifier nonce in the `dataset` when you request the proof and require it
+   back, and pass an explicit age:
+
+   ```c
+   TamgaProofV2Options proof;
+   tamga_proof_v2_options_init(&proof);
+   proof.expected_account_id = account_id;
+   proof.expected_machine_id = machine_id;
+   proof.expected_fingerprint = fingerprint;
+   proof.expected_dataset_json = "{\"nonce\":\"<the nonce you asked for>\"}";
+   proof.max_age_seconds = 24 * 60 * 60; /* or TAMGA_PROOF_MAX_AGE_UNLIMITED, said out loud */
+   TamgaErrorCode code = tamga_offline_proof_v2_verify(proof_v2, keys, &proof, NULL);
+   ```
+
+   The `v1x0.` proof has no time or licence binding and is deprecated.
+
+### What a file's expiry means
+
+`meta.exp` is capped at the licence's own expiry. There is no server default
+ttl: a checkout with a `ttl` expires at `min(now + ttl, licence expiry)`, one
+without a `ttl` expires with the licence, and only a licence that has no expiry
+checked out without a `ttl` yields a file that never expires. That last case is
+deliberate -- an on-premises site that cannot reach Tamga keeps its licence for
+the whole term. If you want a bounded offline period, pass a `ttl` to
+`tamga_client_check_out_license()` and set `require_expiry`.
+
+### Things this library cannot do for you
+
+- **`http://` hosts.** `tamga_client_new()` keeps an explicit `http://` rather
+  than upgrading it, so a client pointed at one sends the licence key in the
+  clear. It is there for a local mock server. Production is always `https://`.
+- **The clock.** Every expiry check uses `now_unix`, and zero means the system
+  clock, which is the user's. The `iat` check refuses a file issued more than
+  sixty seconds ahead of it, which catches the clock being rolled back behind
+  a file's issue date -- not a clock rolled back inside its validity window.
+  For a real grace policy, keep a server-supplied timestamp and pass it.
+- **Key retirement.** A key in your set is trusted forever. When an account
+  retires a key, ship a release without it once no supported file is signed
+  with it; until then it stays, because dropping it locks out every file it
+  signed.
 
 ---
 
@@ -250,9 +377,14 @@ contains a licence key, token or password.
 expiry, enforced with sixty seconds of clock skew and reported as
 `TAMGA_ERR_EXPIRED` rather than as a signature failure — a caller that cannot
 tell "expired" from "forged" either accuses the user of tampering when their
-trial ends, or treats a forgery as a renewal prompt. A file checked out with
-no `ttl` never expires; the server omits the claim entirely, and its absence
-is not an error.
+trial ends, or treats a forgery as a renewal prompt. A file's `exp` is
+capped at the licence's own expiry (see "What a file's expiry means" above);
+only a perpetual licence checked out without a `ttl` has no `exp`, and its
+absence is not an error unless you set `require_expiry`. Licence files also
+enforce the licence's own signed `suspended` and `expiry`, as
+`TAMGA_ERR_LICENSE_SUSPENDED` and `TAMGA_ERR_LICENSE_EXPIRED`; the verified
+file still comes back with those, and with `TAMGA_ERR_EXPIRED`, from the
+`_ex` entry points.
 
 **Offline files are format v2 only.** Both formats' `alg` must end in `+v2`,
 and a v1 file is rejected with `TAMGA_ERR_UNSUPPORTED_SCHEME` and no fallback.
@@ -284,12 +416,13 @@ switch (tamga_license_file_verify_with_key_set(pem, pem_len, keys, NULL, &file))
 case TAMGA_OK:
     break;
 case TAMGA_ERR_UNKNOWN_SIGNING_KEY:
-    /* Not a forgery. The key set has not caught up with a rotation --
-       refresh it, or ship an update. */
+    /* Not a forgery. This build predates a rotation: tell the user to
+       update. Do not fetch a key set to "fix" it -- see the trust anchor
+       rule in the checklist above. */
     break;
 case TAMGA_ERR_SIGNING_KEY_NOT_PUBLISHED:
     /* This account never published an Ed25519 public key, so no key set can
-       ever match. Refetching will not help. */
+       ever match. */
     break;
 case TAMGA_ERR_SIGNATURE_INVALID:
     /* The kid resolved and the signature still failed. Refuse the file. */
@@ -301,14 +434,15 @@ default:
 
 A `kid` is `SHA-256` of the public key's **base64 string** — not of the 32
 bytes it decodes to — truncated to eight bytes and hex-encoded.
-`tamga_signing_key_id()` computes it, but you rarely need to: a key set fetched
-with `tamga_client_list_signing_keys()` is already indexed by `kid`, because on
-that route the resource `id` *is* the `kid`.
+`tamga_signing_key_id()` computes it, and `tamga_signing_key_set_add_public_key()`
+does so for you. (A vendor backend's key set fetched with
+`tamga_client_list_signing_keys()` is indexed by the served `kid` instead; that
+is for backends the vendor controls, not for an installed application.)
 
 ⚠️ Two limits, both the server's. `GET /signing-keys` needs `account.read`,
 which a licence key does not carry, and there is no second route to the same
-resource — so an embedded client must be *given* the key set rather than fetch
-it. And a machine file signed under an RSA or ECDSA scheme cannot be matched by
+resource — so an embedded client cannot fetch the key set at all, and should
+not want to (see the trust anchor rule). And a machine file signed under an RSA or ECDSA scheme cannot be matched by
 `kid` at all: the server computes that claim from the account's Ed25519 key
 whatever scheme signed the file. Those get
 `TAMGA_ERR_KEY_ID_NOT_APPLICABLE`; verify them with
@@ -321,7 +455,9 @@ since the API patch every account publishes a key from creation and the
 startup sweep backfills older ones, so an empty set now means the fetch or the
 pinned list is wrong.
 
-**Machine files need the fingerprint.** An encrypted machine file's key is
+**Machine files are bound to a machine.** When you pass a fingerprint it is
+compared with the signed one for plain and encrypted files alike
+(`TAMGA_ERR_FINGERPRINT_MISMATCH`). An encrypted machine file's key is
 derived from the licence key *and* the machine's fingerprint, so a file issued
 for one machine cannot be decrypted on another even by someone holding the
 licence key. Its payload is framed differently from a licence file's, too:
