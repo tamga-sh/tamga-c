@@ -242,6 +242,39 @@ static unsigned int vector_count(void) {
 }
 
 /*
+ * A public key of -G makes G + Q the point at infinity, so the double-scalar
+ * multiplication adds the point at infinity to its accumulator. That path
+ * used to copy the accumulator onto itself with memcpy(), which is undefined
+ * behaviour for identical source and destination and aborts under
+ * AddressSanitizer. The signature here is arbitrary -- what matters is that
+ * its two scalars share set bits, so the sum is actually added -- and it
+ * must simply be rejected.
+ */
+TT_TEST(a_key_that_cancels_the_generator_is_rejected_without_overlapping_copies) {
+    static const unsigned char negated_generator[65] = {
+        0x04u, 0x6bu, 0x17u, 0xd1u, 0xf2u, 0xe1u, 0x2cu, 0x42u, 0x47u, 0xf8u, 0xbcu, 0xe6u, 0xe5u,
+        0x63u, 0xa4u, 0x40u, 0xf2u, 0x77u, 0x03u, 0x7du, 0x81u, 0x2du, 0xebu, 0x33u, 0xa0u, 0xf4u,
+        0xa1u, 0x39u, 0x45u, 0xd8u, 0x98u, 0xc2u, 0x96u, 0xb0u, 0x1cu, 0xbdu, 0x1cu, 0x01u, 0xe5u,
+        0x80u, 0x65u, 0x71u, 0x18u, 0x14u, 0xb5u, 0x83u, 0xf0u, 0x61u, 0xe9u, 0xd4u, 0x31u, 0xccu,
+        0xa9u, 0x94u, 0xceu, 0xa1u, 0x31u, 0x34u, 0x49u, 0xbfu, 0x97u, 0xc8u, 0x40u, 0xaeu, 0x0au};
+    unsigned char signature[2u + 2u + 32u + 2u + 32u] = {0x30u, 0x44u, 0x02u, 0x20u};
+    static const unsigned char message[] = {'a', 'b', 'c'};
+    size_t i;
+
+    for (i = 4u; i < 36u; i++) {
+        signature[i] = 0x7fu;
+    }
+    signature[36] = 0x02u;
+    signature[37] = 0x20u;
+    for (i = 38u; i < sizeof(signature); i++) {
+        signature[i] = 0x7fu;
+    }
+
+    TT_ASSERT_FALSE(tamga_ecdsa_p256_verify(negated_generator, sizeof(negated_generator), message,
+                                            sizeof(message), signature, sizeof(signature)));
+}
+
+/*
  * The vector set, not the single signature above.
  *
  * One key and one message per scheme is exactly the weakness NIST's CAVP
@@ -309,6 +342,7 @@ int main(void) {
     TT_RUN(rejects_out_of_range_scalars);
     TT_RUN(rejects_a_key_declaring_the_wrong_curve);
     TT_RUN(rejects_malformed_key_encodings);
+    TT_RUN(a_key_that_cancels_the_generator_is_rejected_without_overlapping_copies);
     TT_RUN(verifies_every_committed_vector);
     return TT_SUMMARY();
 }
