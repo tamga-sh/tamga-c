@@ -17,6 +17,7 @@ set(TAMGA_SOURCES
     src/util/hex.c
     src/util/uuid.c
     src/util/rfc3339.c
+    src/util/numeric.c
     src/util/json.c
     src/util/json_parse.c
     src/util/json_write.c

@@ -17,6 +17,7 @@
 #include "tamga.h"
 #include "tamga_mem.h"
 #include "util/buf.h"
+#include "util/numeric.h"
 
 /* Longest numeric token accepted. A double needs at most ~325 characters to
  * write out in full; past that the token cannot be meaningful. */
@@ -373,11 +374,8 @@ static TamgaJson *tamga_json_parse_number(TamgaJsonParser *p) {
     }
 
     {
-        char *end = NULL;
         double parsed;
-        errno = 0;
-        parsed = strtod(token, &end);
-        if (end == NULL || *end != '\0') {
+        if (!tamga_numeric_parse_double(token, &parsed)) {
             tamga_json_fail(p, "malformed number");
             return NULL;
         }
@@ -484,7 +482,7 @@ static TamgaJson *tamga_json_parse_object(TamgaJsonParser *p) {
             tamga_json_free(object);
             return NULL;
         }
-        if (!tamga_json_object_set(object, key, item)) {
+        if (!tamga_json_object_append_unchecked(object, key, item)) {
             tamga_json_fail(p, TAMGA_JSON_ERROR_OUT_OF_MEMORY);
             tamga_string_free(key);
             tamga_json_free(object);
@@ -500,6 +498,11 @@ static TamgaJson *tamga_json_parse_object(TamgaJsonParser *p) {
         }
         if (tamga_json_peek(p) == '}') {
             p->pos++;
+            if (!tamga_json_object_dedupe(object)) {
+                tamga_json_fail(p, TAMGA_JSON_ERROR_OUT_OF_MEMORY);
+                tamga_json_free(object);
+                return NULL;
+            }
             return object;
         }
         tamga_json_fail(p, "expected a comma or a closing brace in object");

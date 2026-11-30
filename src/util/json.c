@@ -194,8 +194,7 @@ bool tamga_json_array_append(TamgaJson *array, TamgaJson *item) {
     return true;
 }
 
-bool tamga_json_object_set(TamgaJson *object, const char *key, TamgaJson *item) {
-    size_t i;
+bool tamga_json_object_append_unchecked(TamgaJson *object, const char *key, TamgaJson *item) {
     size_t key_len;
     char *key_copy;
 
@@ -204,16 +203,6 @@ bool tamga_json_object_set(TamgaJson *object, const char *key, TamgaJson *item) 
         return false;
     }
     key_len = strlen(key);
-
-    for (i = 0u; i < object->as.object.count; i++) {
-        if (object->as.object.members[i].key_len == key_len &&
-            memcmp(object->as.object.members[i].key, key, key_len) == 0) {
-            tamga_json_free(object->as.object.members[i].value);
-            object->as.object.members[i].value = item;
-            return true;
-        }
-    }
-
     if (!tamga_json_grow((void **)&object->as.object.members, &object->as.object.cap,
                          object->as.object.count, sizeof(TamgaJsonMember))) {
         tamga_json_free(item);
@@ -229,6 +218,207 @@ bool tamga_json_object_set(TamgaJson *object, const char *key, TamgaJson *item) 
     object->as.object.members[object->as.object.count].value = item;
     object->as.object.count++;
     return true;
+}
+
+bool tamga_json_object_set(TamgaJson *object, const char *key, TamgaJson *item) {
+    size_t i;
+    size_t key_len;
+
+    if (object == NULL || object->type != TAMGA_JSON_OBJECT || key == NULL || item == NULL) {
+        tamga_json_free(item);
+        return false;
+    }
+    key_len = strlen(key);
+
+    for (i = 0u; i < object->as.object.count; i++) {
+        if (object->as.object.members[i].key_len == key_len &&
+            memcmp(object->as.object.members[i].key, key, key_len) == 0) {
+            tamga_json_free(object->as.object.members[i].value);
+            object->as.object.members[i].value = item;
+            return true;
+        }
+    }
+    return tamga_json_object_append_unchecked(object, key, item);
+}
+
+/* --- duplicate keys, without the quadratic scan ------------------------ */
+
+/* Unsigned byte order, a key that is a prefix of another sorting first. memcmp
+ * is specified to compare as unsigned char, so no signed-char platform can
+ * order the high bytes differently. */
+static int tamga_json_member_cmp(const TamgaJsonMember *a, const TamgaJsonMember *b) {
+    size_t common = (a->key_len < b->key_len) ? a->key_len : b->key_len;
+    int order = memcmp(a->key, b->key, common);
+
+    if (order != 0) {
+        return order;
+    }
+    if (a->key_len == b->key_len) {
+        return 0;
+    }
+    return (a->key_len < b->key_len) ? -1 : 1;
+}
+
+bool tamga_json_object_sorted_order(const TamgaJson *object, size_t **out_order) {
+    const TamgaJsonMember *members;
+    size_t count;
+    size_t *order;
+    size_t *scratch;
+    size_t width;
+    size_t i;
+
+    if (object == NULL || object->type != TAMGA_JSON_OBJECT || out_order == NULL) {
+        return false;
+    }
+    members = object->as.object.members;
+    count = object->as.object.count;
+
+    order = (size_t *)tamga_calloc(count, sizeof(size_t));
+    if (order == NULL) {
+        return false;
+    }
+    scratch = (size_t *)tamga_calloc(count, sizeof(size_t));
+    if (scratch == NULL) {
+        tamga_free(order);
+        return false;
+    }
+    for (i = 0u; i < count; i++) {
+        order[i] = i;
+    }
+
+    /* Bottom-up and stable: equal keys keep their original relative order,
+     * which is what lets the duplicate pass below find the first and the last
+     * occurrence of a key at the two ends of its run. */
+    for (width = 1u; width < count; width *= 2u) {
+        size_t start;
+        for (start = 0u; start < count; start += (width * 2u)) {
+            size_t mid = start + width;
+            size_t end = start + (width * 2u);
+            size_t left = start;
+            size_t right;
+            size_t at = start;
+
+            if (mid > count) {
+                mid = count;
+            }
+            if (end > count) {
+                end = count;
+            }
+            /* Assigned after the clamp, not before it: the unclamped mid can
+             * exceed count on the final, partial run. */
+            right = mid;
+            while (left < mid || right < end) {
+                bool take_left;
+                if (left >= mid) {
+                    take_left = false;
+                } else if (right >= end) {
+                    take_left = true;
+                } else {
+                    take_left =
+                        (tamga_json_member_cmp(&members[order[left]], &members[order[right]]) <= 0);
+                }
+                scratch[at] = take_left ? order[left++] : order[right++];
+                at++;
+            }
+        }
+        for (i = 0u; i < count; i++) {
+            order[i] = scratch[i];
+        }
+    }
+
+    tamga_free(scratch);
+    *out_order = order;
+    return true;
+}
+
+/* Up to this many members a pairwise scan is cheaper than sorting, and needs
+ * no allocation. */
+#define TAMGA_JSON_DEDUPE_PAIRWISE_MAX 32u
+
+static bool tamga_json_members_equal(const TamgaJsonMember *a, const TamgaJsonMember *b) {
+    return a->key_len == b->key_len && memcmp(a->key, b->key, a->key_len) == 0;
+}
+
+/* Gives the member at `from` up to the one at `into`: `into` keeps its
+ * position and takes `from`'s value, and `from`'s key is erased. */
+static void tamga_json_member_absorb(TamgaJsonMember *into, TamgaJsonMember *from) {
+    tamga_json_free(into->value);
+    into->value = from->value;
+    from->value = NULL;
+    tamga_secure_free(from->key, from->key_len);
+    from->key = NULL;
+}
+
+static void tamga_json_dedupe_pairwise(TamgaJson *object) {
+    TamgaJsonMember *members = object->as.object.members;
+    size_t count = object->as.object.count;
+    size_t kept = 0u;
+    size_t i;
+
+    for (i = 0u; i < count; i++) {
+        size_t j;
+        for (j = 0u; j < kept; j++) {
+            if (tamga_json_members_equal(&members[j], &members[i])) {
+                break;
+            }
+        }
+        if (j < kept) {
+            tamga_json_member_absorb(&members[j], &members[i]);
+        } else {
+            members[kept] = members[i];
+            kept++;
+        }
+    }
+    object->as.object.count = kept;
+}
+
+static bool tamga_json_dedupe_sorted(TamgaJson *object) {
+    TamgaJsonMember *members = object->as.object.members;
+    size_t count = object->as.object.count;
+    size_t *order = NULL;
+    size_t run = 0u;
+    size_t kept = 0u;
+    size_t i;
+
+    if (!tamga_json_object_sorted_order(object, &order)) {
+        return false;
+    }
+    while (run < count) {
+        size_t end = run + 1u;
+        while (end < count &&
+               tamga_json_members_equal(&members[order[run]], &members[order[end]])) {
+            end++;
+        }
+        /* Stable order: order[run] is the first occurrence in the document. */
+        for (i = run + 1u; i < end; i++) {
+            tamga_json_member_absorb(&members[order[run]], &members[order[i]]);
+        }
+        run = end;
+    }
+    tamga_free(order);
+
+    for (i = 0u; i < count; i++) {
+        if (members[i].key != NULL) {
+            members[kept] = members[i];
+            kept++;
+        }
+    }
+    object->as.object.count = kept;
+    return true;
+}
+
+bool tamga_json_object_dedupe(TamgaJson *object) {
+    if (object == NULL || object->type != TAMGA_JSON_OBJECT) {
+        return false;
+    }
+    if (object->as.object.count < 2u) {
+        return true;
+    }
+    if (object->as.object.count <= TAMGA_JSON_DEDUPE_PAIRWISE_MAX) {
+        tamga_json_dedupe_pairwise(object);
+        return true;
+    }
+    return tamga_json_dedupe_sorted(object);
 }
 
 TamgaJson *tamga_json_clone(const TamgaJson *value) {
@@ -266,10 +456,12 @@ TamgaJson *tamga_json_clone(const TamgaJson *value) {
         if (copy == NULL) {
             return NULL;
         }
+        /* The source's keys are already unique, so nothing is looked up --
+         * set() per member would make cloning a large object quadratic. */
         for (i = 0u; i < value->as.object.count; i++) {
             TamgaJson *child = tamga_json_clone(value->as.object.members[i].value);
             if (child == NULL ||
-                !tamga_json_object_set(copy, value->as.object.members[i].key, child)) {
+                !tamga_json_object_append_unchecked(copy, value->as.object.members[i].key, child)) {
                 tamga_json_free(copy);
                 return NULL;
             }

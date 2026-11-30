@@ -28,6 +28,7 @@
 
 #include "tamga_mem.h"
 #include "util/buf.h"
+#include "util/numeric.h"
 
 static void tamga_json_write_value(const TamgaJson *value, TamgaBuf *out, bool canonical);
 
@@ -116,12 +117,12 @@ static void tamga_json_write_double(double value, TamgaBuf *out) {
     }
 
     for (precision = 0; precision <= 17; precision++) {
-        int written = snprintf(scratch, sizeof(scratch), "%.*e", precision, value);
-        if (written < 0 || (size_t)written >= sizeof(scratch)) {
+        double reparsed = 0.0;
+        if (tamga_numeric_format_exp(scratch, sizeof(scratch), precision, value) < 0) {
             tamga_buf_append(out, "null", 4u);
             return;
         }
-        if (strtod(scratch, NULL) == value) {
+        if (tamga_numeric_parse_double(scratch, &reparsed) && reparsed == value) {
             break;
         }
     }
@@ -210,97 +211,6 @@ static void tamga_json_write_double(double value, TamgaBuf *out) {
     tamga_buf_append_fmt(out, "e%+d", kk - 1);
 }
 
-/*
- * Unsigned byte-lexicographic comparison, with the shorter string ordering
- * first when one is a prefix of the other -- exactly Rust's Ord for String,
- * which is what the server's BTreeMap uses.
- *
- * memcmp on char* would be signed-char-dependent on some platforms, so the
- * comparison is done on unsigned char explicitly.
- */
-static int tamga_json_key_cmp(const char *a, const char *b) {
-    const unsigned char *ua = (const unsigned char *)a;
-    const unsigned char *ub = (const unsigned char *)b;
-    size_t i = 0u;
-
-    while (ua[i] != 0u && ub[i] != 0u) {
-        if (ua[i] != ub[i]) {
-            return (ua[i] < ub[i]) ? -1 : 1;
-        }
-        i++;
-    }
-    if (ua[i] == ub[i]) {
-        return 0;
-    }
-    return (ua[i] == 0u) ? -1 : 1;
-}
-
-/* Bottom-up merge sort over an index array. Merge sort rather than an
- * insertion sort because a caller-supplied `dataset` object has no bounded
- * size, and rather than qsort because qsort's comparator cannot portably
- * carry the object it is sorting against. */
-static bool tamga_json_sort_keys(const TamgaJson *object, size_t count, size_t **out_order) {
-    size_t *order;
-    size_t *scratch;
-    size_t width;
-    size_t i;
-
-    order = (size_t *)tamga_calloc(count, sizeof(size_t));
-    if (order == NULL) {
-        return false;
-    }
-    scratch = (size_t *)tamga_calloc(count, sizeof(size_t));
-    if (scratch == NULL) {
-        tamga_free(order);
-        return false;
-    }
-    for (i = 0u; i < count; i++) {
-        order[i] = i;
-    }
-
-    for (width = 1u; width < count; width *= 2u) {
-        size_t start;
-        for (start = 0u; start < count; start += (width * 2u)) {
-            size_t mid = start + width;
-            size_t end = start + (width * 2u);
-            size_t left = start;
-            size_t right;
-            size_t at = start;
-
-            if (mid > count) {
-                mid = count;
-            }
-            if (end > count) {
-                end = count;
-            }
-            /* Assigned after the clamp, not before it: the unclamped mid can
-             * exceed count on the final, partial run. */
-            right = mid;
-            while (left < mid || right < end) {
-                bool take_left;
-                if (left >= mid) {
-                    take_left = false;
-                } else if (right >= end) {
-                    take_left = true;
-                } else {
-                    const char *lk = tamga_json_object_key_at(object, order[left]);
-                    const char *rk = tamga_json_object_key_at(object, order[right]);
-                    take_left = (tamga_json_key_cmp(lk, rk) <= 0);
-                }
-                scratch[at] = take_left ? order[left++] : order[right++];
-                at++;
-            }
-        }
-        for (i = 0u; i < count; i++) {
-            order[i] = scratch[i];
-        }
-    }
-
-    tamga_free(scratch);
-    *out_order = order;
-    return true;
-}
-
 static void tamga_json_write_object(const TamgaJson *value, TamgaBuf *out, bool canonical) {
     size_t count = tamga_json_object_len(value);
     size_t *order = NULL;
@@ -308,7 +218,7 @@ static void tamga_json_write_object(const TamgaJson *value, TamgaBuf *out, bool 
 
     tamga_buf_append_byte(out, '{');
     if (canonical && count > 1u) {
-        if (!tamga_json_sort_keys(value, count, &order)) {
+        if (!tamga_json_object_sorted_order(value, &order)) {
             /* Marking the buffer failed is what makes this safe: the detach
              * helpers refuse a failed buffer, so no caller can receive
              * unsorted -- that is, unsignable -- output. */

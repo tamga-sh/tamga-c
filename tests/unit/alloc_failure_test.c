@@ -271,6 +271,47 @@ static void walk_allocations(const char *label, AllocOp op, TamgaErrorCode expec
     tamga_test_alloc_reset();
 }
 
+/*
+ * An object wide enough (more than 32 members, with repeats) that duplicate
+ * keys are collapsed by the sorted pass, which allocates -- the pairwise pass
+ * used for ordinary documents does not.
+ */
+static TamgaErrorCode parse_wide_object(void) {
+    char text[1024];
+    size_t len = 0u;
+    size_t i;
+    const char *error = NULL;
+    TamgaJson *value;
+    TamgaJson *copy;
+    char *canonical;
+    TamgaErrorCode status = TAMGA_OK;
+
+    text[len++] = '{';
+    for (i = 0u; i < 60u; i++) {
+        len += (size_t)snprintf(&text[len], sizeof(text) - len, "%s\"k%zu\":%zu",
+                                (i > 0u) ? "," : "", i % 40u, i);
+    }
+    text[len++] = '}';
+
+    value = tamga_json_parse(text, len, &error);
+    if (value == NULL) {
+        return tamga_json_error_is_out_of_memory(error) ? TAMGA_ERR_OUT_OF_MEMORY
+                                                        : TAMGA_ERR_INVALID_JSON;
+    }
+    if (tamga_json_object_len(value) != 40u) {
+        status = TAMGA_ERR_INVALID_JSON;
+    }
+    copy = tamga_json_clone(value);
+    canonical = tamga_json_write_canonical(value, NULL);
+    if (copy == NULL || canonical == NULL) {
+        status = TAMGA_ERR_OUT_OF_MEMORY;
+    }
+    tamga_json_free(copy);
+    tamga_string_free(canonical);
+    tamga_json_free(value);
+    return status;
+}
+
 TT_TEST(licence_file_verification_survives_every_allocation_failure) {
     g_pem_len = tt_read_fixture("offline/license_plain.lic", (unsigned char *)g_pem, sizeof(g_pem));
     TT_ASSERT(g_pem_len != (size_t)-1);
@@ -372,6 +413,10 @@ TT_TEST(fingerprint_canonicalisation_survives_every_allocation_failure) {
     walk_allocations("tamga_fingerprint_compute", compute_fingerprint, TAMGA_OK);
     walk_allocations("tamga_fingerprint_compute (duplicate label)", reject_duplicate_label,
                      TAMGA_ERR_INVALID_FINGERPRINT_COMPONENT);
+}
+
+TT_TEST(wide_object_parsing_survives_every_allocation_failure) {
+    walk_allocations("tamga_json_parse (wide object)", parse_wide_object, TAMGA_OK);
 }
 
 TT_TEST(key_set_construction_survives_every_allocation_failure) {
@@ -927,6 +972,7 @@ int main(void) {
     TT_RUN(licence_file_verification_survives_every_allocation_failure);
     TT_RUN(machine_file_verification_survives_every_allocation_failure);
     TT_RUN(offline_proof_verification_survives_every_allocation_failure);
+    TT_RUN(wide_object_parsing_survives_every_allocation_failure);
     TT_RUN(key_set_construction_survives_every_allocation_failure);
     TT_RUN(key_set_verification_survives_every_allocation_failure);
     TT_RUN(fingerprint_canonicalisation_survives_every_allocation_failure);
