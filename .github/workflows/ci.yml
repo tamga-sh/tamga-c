@@ -68,7 +68,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-14, windows-latest]
+        os: [ubuntu-latest, macos-15, windows-latest]
     steps:
       - uses: actions/checkout@v7
 
@@ -165,6 +165,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
+      # tests/unit/json_test.c only exercises its locale-independence check
+      # when a comma-decimal locale is installed, and the runner image ships
+      # none. Without this step that test prints a note and proves nothing on
+      # Linux.
+      - name: Install a comma-decimal locale
+        run: |
+          sudo locale-gen de_DE.UTF-8
+          locale -a | grep -i '^de_DE'
       - name: Configure
         run: >
           cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug

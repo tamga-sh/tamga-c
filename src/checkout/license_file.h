@@ -69,4 +69,21 @@ TAMGA_NODISCARD TamgaErrorCode tamga_license_file_verify_at_with_key_set(
     const char *pem, size_t pem_len, const TamgaSigningKeySet *keys, const char *license_key,
     int64_t now_unix, TamgaJson **out_resource, TamgaFileClaims *out_claims);
 
+/**
+ * The full verification, with the caller's options (already resolved with
+ * tamga_verify_options_resolve()). Exactly one of `ed25519_pubkey` and `keys`
+ * is non-NULL.
+ *
+ * On success `*out_payload` owns the WHOLE signed document, `{data, meta}`, and
+ * is released with tamga_json_free(). It is ALSO filled -- alongside the error
+ * -- for TAMGA_ERR_EXPIRED, TAMGA_ERR_LICENSE_EXPIRED and
+ * TAMGA_ERR_LICENSE_SUSPENDED, which are verdicts about a file that did verify;
+ * every other failure leaves it NULL. `strict` additionally requires the
+ * signed `policy_id` and `product_id`.
+ */
+TAMGA_NODISCARD TamgaErrorCode tamga_license_file_verify_full(
+    const char *pem, size_t pem_len, const unsigned char *ed25519_pubkey,
+    const TamgaSigningKeySet *keys, const char *license_key, bool strict,
+    const TamgaVerifyOptions *options, TamgaJson **out_payload, TamgaFileClaims *out_claims);
+
 #endif /* TAMGA_CHECKOUT_LICENSE_FILE_H */

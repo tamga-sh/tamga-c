@@ -6,7 +6,15 @@ One directory per target, named after the target's suffix
 Every file here is a real artefact from `tests/fixtures/` — server-format
 licence and machine files, the DER public keys, the proof payloads, and the
 base64 bodies lifted out of two certificates. Nothing here was minted by a
-fuzzer.
+fuzzer. The one exception is `json/wide_object_with_duplicates.json`, written by
+hand: objects of more than 32 members take a different duplicate-key code path
+from every real fixture, and without a seed that is wide enough the fuzzer has
+to discover that threshold on its own.
+
+The `*_ex` and `proof_v2` directories hold the hardening fixtures
+(`tests/fixtures/hardening/`) and the golden vectors' proofs. The `*_ex`
+seeds start with one extra byte, a bitmask the harness reads to choose which
+options are on, then the file; the proofs are the bare strings.
 
 **Why seeds matter enough to commit.** Starting from an empty input, a target
 has to rediscover the PEM envelope, then base64, then the certificate JSON,

@@ -38,6 +38,17 @@ can set. That shapes several decisions that would be wrong in another context:
   primitive could not reuse any of it, which is one reason there is no signing
   primitive.
 
+## What a valid signature does not tell you
+
+A signature proves a file came from the account's signing key. It does not say
+the file is for this product, this machine or this moment, and an account has
+one key set for every product it sells -- so verify with the options the
+README's "Secure integration checklist" lists. The key set itself is the trust
+anchor: an application installed on a customer's machine must verify only
+against keys compiled into its build and must never merge keys it fetched at
+runtime, or whoever can answer that request (a rogue host, a TLS-intercepting
+proxy, an edited config) can add their own key and sign any licence.
+
 ## Why the cryptography is implemented here
 
 Every primitive this library uses is implemented in this repository. That is a

@@ -83,7 +83,7 @@ fn licence_payload(exp: Option<i64>) -> String {
                 "name": "Acme Pro",
                 "key": "MUP7-2TQK-7FBF-4Q6H-Y7ZR-9C3V",
                 "status": "ACTIVE",
-                "expiry": "2027-01-01T00:00:00Z",
+                "expiry": "2099-01-01T00:00:00Z",
                 "suspended": false,
                 "protected": true,
                 "uses": 3,

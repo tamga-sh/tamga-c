@@ -37,12 +37,13 @@
 #define FIXTURE_DIR "server-machine-files"
 
 /*
- * A clock reading before every possible expiry, so the expiry check cannot
- * fire. It is how the signed claims are harvested out of every fixture --
- * including the ones issued already expired, whose signature is perfectly
- * good and whose `exp` is the thing under test.
+ * The instant every fixture was issued (their shared `iat`). A clock earlier
+ * than `iat - 60` is refused as FILE_NOT_YET_VALID, so this is the earliest
+ * reading at which the signed claims can be harvested -- including from the
+ * fixtures issued already expired, which then report TAMGA_ERR_EXPIRED while
+ * still handing their claims back. Their `exp` is the thing under test.
  */
-#define BEFORE_ANY_EXPIRY 0
+#define BEFORE_ANY_EXPIRY 1787279069
 
 static const char MACHINE_PEM_BEGIN[] = "-----BEGIN MACHINE FILE-----";
 static const char MACHINE_PEM_END[] = "-----END MACHINE FILE-----";
@@ -436,13 +437,22 @@ static void run_fixture(const Fixture *fixture, const char *public_key_b64) {
     status = tamga_machine_file_verify_at(pem, pem_len, fixture->scheme, pubkey, pubkey_len,
                                           fixture->license_key, fixture->fingerprint,
                                           BEFORE_ANY_EXPIRY, &resource, &claims);
-    if (status != TAMGA_OK) {
+    /* An already-expired fixture is authentic and refused as EXPIRED, with its
+     * claims still read; every other outcome is a failure. */
+    if (status == TAMGA_ERR_EXPIRED && fixture->expired) {
+        if (claims.issued_at <= 0 || !claims.has_expiry) {
+            fail(fixture, "an expired file did not hand back its signed claims");
+            return;
+        }
+    } else if (status != TAMGA_OK) {
         fail(fixture, "the file the server signed did not verify");
         return;
     }
-    type = tamga_json_as_string(tamga_json_object_get(resource, "type"), NULL);
-    if (type == NULL || strcmp(type, "machines") != 0) {
-        fail(fixture, "the payload did not decode to a machine resource");
+    if (status == TAMGA_OK) {
+        type = tamga_json_as_string(tamga_json_object_get(resource, "type"), NULL);
+        if (type == NULL || strcmp(type, "machines") != 0) {
+            fail(fixture, "the payload did not decode to a machine resource");
+        }
     }
     tamga_json_free(resource);
 
@@ -465,19 +475,28 @@ static void run_fixture(const Fixture *fixture, const char *public_key_b64) {
 
         /* 4. The tolerance is 60 seconds, and it is the same 60 seconds the
          *    licence-file path uses -- both run through
-         *    tamga_claims_are_expired(). */
-        expect(fixture, "at exp",
-               verify(pem, pem_len, fixture->scheme, pubkey, pubkey_len, fixture->license_key,
-                      fixture->fingerprint, claims.expiry),
-               TAMGA_OK);
-        expect(fixture, "at exp + tolerance",
-               verify(pem, pem_len, fixture->scheme, pubkey, pubkey_len, fixture->license_key,
-                      fixture->fingerprint, claims.expiry + TAMGA_CLOCK_SKEW_TOLERANCE_SECONDS),
-               TAMGA_OK);
-        expect(fixture, "one second past the tolerance",
-               verify(pem, pem_len, fixture->scheme, pubkey, pubkey_len, fixture->license_key,
-                      fixture->fingerprint, claims.expiry + TAMGA_CLOCK_SKEW_TOLERANCE_SECONDS + 1),
-               TAMGA_ERR_EXPIRED);
+         *    tamga_claims_are_expired().
+         *
+         *    Only for the files that are valid when issued. The expired
+         *    fixtures carry an `exp` an hour BEFORE their own `iat`, so a
+         *    clock set around it is refused as FILE_NOT_YET_VALID before the
+         *    expiry is ever looked at; the issuance-time check above is the
+         *    whole of what they can say about it. */
+        if (!fixture->expired) {
+            expect(fixture, "at exp",
+                   verify(pem, pem_len, fixture->scheme, pubkey, pubkey_len, fixture->license_key,
+                          fixture->fingerprint, claims.expiry),
+                   TAMGA_OK);
+            expect(fixture, "at exp + tolerance",
+                   verify(pem, pem_len, fixture->scheme, pubkey, pubkey_len, fixture->license_key,
+                          fixture->fingerprint, claims.expiry + TAMGA_CLOCK_SKEW_TOLERANCE_SECONDS),
+                   TAMGA_OK);
+            expect(fixture, "one second past the tolerance",
+                   verify(pem, pem_len, fixture->scheme, pubkey, pubkey_len, fixture->license_key,
+                          fixture->fingerprint,
+                          claims.expiry + TAMGA_CLOCK_SKEW_TOLERANCE_SECONDS + 1),
+                   TAMGA_ERR_EXPIRED);
+        }
     } else if (fixture->expired) {
         fail(fixture, "the manifest marks this expired but the payload carries no exp");
     }

@@ -17,6 +17,7 @@ set(TAMGA_SOURCES
     src/util/hex.c
     src/util/uuid.c
     src/util/rfc3339.c
+    src/util/numeric.c
     src/util/json.c
     src/util/json_parse.c
     src/util/json_write.c
@@ -50,6 +51,7 @@ set(TAMGA_SOURCES
     src/checkout/pem.c
     src/checkout/cert.c
     src/checkout/claims.c
+    src/checkout/verify_options.c
     src/checkout/key_set.c
     src/checkout/license_file.c
     src/checkout/machine_file.c
@@ -58,6 +60,7 @@ set(TAMGA_SOURCES
     # --- HTTP (transport-agnostic; backends are added by CMake) ----------
     src/http/transport.c
     src/http/client.c
+    src/http/response_signature.c
     src/models/validation.c
     src/http/endpoints.c
 )

@@ -6,6 +6,8 @@
 #include "checkout/claims.h"
 #include "checkout/key_set.h"
 #include "checkout/pem.h"
+#include "checkout/verify_options.h"
+#include "crypto/ct.h"
 #include "crypto/ecdsa.h"
 #include "crypto/ed25519.h"
 #include "crypto/gcm.h"
@@ -401,65 +403,140 @@ static TamgaErrorCode tamga_machine_parse_payload(const unsigned char *plaintext
                            (parse_error != NULL) ? parse_error : "unknown");
 }
 
-/* Everything after the signature has verified. Consumes `payload` on every
- * path. */
-static TamgaErrorCode tamga_machine_finish(TamgaJson *payload, int64_t now_unix,
-                                           TamgaJson **out_resource, TamgaFileClaims *out_claims) {
+/* The signed payload must be {data: {attributes: {...}}, meta: {...}}. `strict`
+ * adds the two ids the server signs: the older entry points do not demand them,
+ * so a file from before they existed still opens there. */
+static TamgaErrorCode tamga_machine_check_shape(const TamgaJson *payload, bool strict) {
+    const TamgaJson *data = tamga_json_object_get(payload, "data");
+
+    if (data == NULL || tamga_json_type(data) != TAMGA_JSON_OBJECT) {
+        return tamga_error_set(TAMGA_ERR_INVALID_JSON, "the machine payload has no data object");
+    }
+    if (strict) {
+        int64_t issued = 0;
+
+        if (!tamga_json_as_int(tamga_json_object_get(tamga_json_object_get(payload, "meta"), "iat"),
+                               &issued)) {
+            return tamga_error_set(TAMGA_ERR_INVALID_JSON,
+                                   "the machine payload carries no integer iat");
+        }
+        if (tamga_payload_attributes(payload) == NULL) {
+            return tamga_error_set(TAMGA_ERR_INVALID_JSON,
+                                   "the machine payload has no attributes object");
+        }
+        if (tamga_payload_attribute_string(payload, "license_id") == NULL ||
+            tamga_payload_attribute_string(payload, "policy_id") == NULL) {
+            return tamga_error_set(TAMGA_ERR_INVALID_JSON,
+                                   "the machine payload does not carry license_id and policy_id");
+        }
+    }
+    return TAMGA_OK;
+}
+
+/*
+ * The fingerprint the file was issued for, against the one the caller is on.
+ *
+ * Always on whenever the caller supplies one. For an encrypted file the
+ * decryption already bound it; for a PLAIN file nothing did, which is how a
+ * plain machine file used to work unchanged on every machine it was copied
+ * to. A payload with no fingerprint cannot be confirmed to be anyone's, so it
+ * fails the same way rather than passing.
+ */
+static TamgaErrorCode tamga_machine_check_fingerprint(const TamgaJson *payload,
+                                                      const char *fingerprint) {
+    const char *signed_fingerprint;
+    size_t signed_len = 0u;
+    size_t given_len;
+
+    if (fingerprint == NULL) {
+        return TAMGA_OK;
+    }
+    signed_fingerprint = tamga_json_as_string(
+        tamga_json_object_get(tamga_payload_attributes(payload), "fingerprint"), &signed_len);
+    given_len = strlen(fingerprint);
+    if (signed_fingerprint == NULL || given_len != signed_len ||
+        !tamga_ct_memeq(fingerprint, signed_fingerprint, given_len)) {
+        return tamga_error_set(TAMGA_ERR_FINGERPRINT_MISMATCH,
+                               "the machine file was issued for a different machine "
+                               "fingerprint");
+    }
+    return TAMGA_OK;
+}
+
+static TamgaErrorCode tamga_machine_check_scope(const TamgaJson *payload,
+                                                const TamgaVerifyOptions *options) {
+    const TamgaJson *license_id = tamga_payload_attribute(payload, "license_id");
+    const TamgaJson *policy_id = tamga_payload_attribute(payload, "policy_id");
+
+    if (options->expected_license_id != NULL &&
+        !tamga_json_string_is(license_id, options->expected_license_id)) {
+        return tamga_error_set(TAMGA_ERR_LICENSE_MISMATCH,
+                               "the machine file belongs to a different licence");
+    }
+    if (options->expected_policy_id_count > 0u &&
+        !tamga_json_string_in_set(policy_id, options->expected_policy_ids,
+                                  options->expected_policy_id_count)) {
+        return tamga_error_set(TAMGA_ERR_POLICY_MISMATCH,
+                               "the machine file's policy is not one this build accepts");
+    }
+    return TAMGA_OK;
+}
+
+/* Everything after the signature has verified. Owns `payload`: handed back
+ * through `*out_payload` on success and for TAMGA_ERR_EXPIRED -- a verdict
+ * about a file that did verify -- and freed on every other failure. */
+static TamgaErrorCode tamga_machine_finish(TamgaJson *payload, bool strict, const char *fingerprint,
+                                           const TamgaVerifyOptions *options,
+                                           TamgaJson **out_payload, TamgaFileClaims *out_claims) {
     TamgaFileClaims claims;
-    const TamgaJson *data;
     TamgaErrorCode status;
 
     status = tamga_claims_read(tamga_json_object_get(payload, "meta"), &claims);
+    if (status == TAMGA_OK) {
+        status = tamga_machine_check_shape(payload, strict);
+    }
+    if (status == TAMGA_OK) {
+        status = tamga_machine_check_fingerprint(payload, fingerprint);
+    }
     if (status != TAMGA_OK) {
         tamga_json_free(payload);
         return status;
     }
 
     /*
-     * A machine file now carries the same signed claims a licence file does,
-     * and its `exp` is enforced through the same helper and the same skew
-     * tolerance. Before this, a machine file verified forever: the signature
-     * proves it is authentic, never that it is still current.
-     *
-     * `exp` is legitimately absent when the checkout asked for no ttl, and
-     * that file genuinely never expires -- absence is not an error.
+     * A machine file carries the same signed claims a licence file does, and
+     * its `exp` is enforced through the same helper and the same skew
+     * tolerance. `exp` is legitimately absent when the checkout asked for no
+     * ttl, and that file genuinely never expires -- unless the caller said it
+     * must have one.
      */
-    if (tamga_claims_are_expired(&claims, now_unix)) {
+    status = tamga_machine_check_scope(payload, options);
+    if (status == TAMGA_OK) {
+        status = tamga_check_file_times(&claims, options, "machine file");
+    }
+    if (status != TAMGA_OK && status != TAMGA_ERR_EXPIRED) {
         tamga_json_free(payload);
-        return tamga_error_set(TAMGA_ERR_EXPIRED,
-                               "the machine file is authentic but expired; check out a fresh one");
+        return status;
     }
-
-    data = tamga_json_object_get(payload, "data");
-    if (data == NULL || tamga_json_type(data) != TAMGA_JSON_OBJECT) {
-        tamga_json_free(payload);
-        return tamga_error_set(TAMGA_ERR_INVALID_JSON, "the machine payload has no data object");
-    }
-
-    *out_resource = tamga_json_clone(data);
-    tamga_json_free(payload);
-    if (*out_resource == NULL) {
-        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not copy the machine resource");
-    }
+    *out_payload = payload;
     if (out_claims != NULL) {
         *out_claims = claims;
     }
-    return TAMGA_OK;
+    return status;
 }
 
 /*
- * The shared body of both entry points. Exactly one of `pubkey` and `keys` is
+ * The shared body of every entry point. Exactly one of `pubkey` and `keys` is
  * non-NULL, and on BOTH the signature is checked before a byte of `enc` is
  * decoded -- see license_file.c's core, which makes the same trade for the
  * same reason. The key-set path only ever gets here for
  * TAMGA_SCHEME_ED25519_SIGN (the wrapper below refuses the rest by name).
  */
-static TamgaErrorCode
-tamga_machine_file_verify_core(const char *pem, size_t pem_len, uint32_t scheme,
-                               const unsigned char *pubkey, size_t pubkey_len,
-                               const TamgaSigningKeySet *keys, const char *license_key,
-                               const char *fingerprint, int64_t now_unix, TamgaJson **out_resource,
-                               TamgaFileClaims *out_claims) {
+static TamgaErrorCode tamga_machine_file_verify_core(
+    const char *pem, size_t pem_len, uint32_t scheme, const unsigned char *pubkey,
+    size_t pubkey_len, const TamgaSigningKeySet *keys, const char *license_key,
+    const char *fingerprint, bool strict, const TamgaVerifyOptions *options,
+    TamgaJson **out_payload, TamgaFileClaims *out_claims) {
     TamgaErrorCode status;
     TamgaCert cert;
     bool encrypted = false;
@@ -472,10 +549,10 @@ tamga_machine_file_verify_core(const char *pem, size_t pem_len, uint32_t scheme,
     TamgaBase64Failure why;
     bool verified;
 
-    if (pem == NULL || out_resource == NULL || (pubkey == NULL && keys == NULL)) {
+    if (pem == NULL || out_payload == NULL || (pubkey == NULL && keys == NULL)) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "a required argument was null");
     }
-    *out_resource = NULL;
+    *out_payload = NULL;
 
     if (keys == NULL && (pubkey_len == 0u || pubkey_len > TAMGA_MAX_REASONABLE_LEN)) {
         return tamga_error_set(TAMGA_ERR_LENGTH_INVALID,
@@ -513,6 +590,12 @@ tamga_machine_file_verify_core(const char *pem, size_t pem_len, uint32_t scheme,
         return tamga_error_set(TAMGA_ERR_SIGNATURE_INVALID,
                                "machine-file signature did not verify");
     }
+    if (verified && options->require_encrypted && !encrypted) {
+        tamga_cert_free(&cert);
+        return tamga_error_set(TAMGA_ERR_ENCRYPTION_REQUIRED,
+                               "this machine file is not encrypted, and the caller requires "
+                               "an encrypted one");
+    }
 
     status = tamga_machine_decode_payload(&cert, encrypted, license_key, fingerprint, &plaintext,
                                           &plaintext_len, &plaintext_capacity);
@@ -531,7 +614,38 @@ tamga_machine_file_verify_core(const char *pem, size_t pem_len, uint32_t scheme,
         tamga_json_free(payload);
         return status;
     }
-    return tamga_machine_finish(payload, now_unix, out_resource, out_claims);
+    return tamga_machine_finish(payload, strict, fingerprint, options, out_payload, out_claims);
+}
+
+/* The older entry points hand back the `data` resource alone. */
+static TamgaErrorCode
+tamga_machine_file_resource_only(const char *pem, size_t pem_len, uint32_t scheme,
+                                 const unsigned char *pubkey, size_t pubkey_len,
+                                 const TamgaSigningKeySet *keys, const char *license_key,
+                                 const char *fingerprint, int64_t now_unix,
+                                 TamgaJson **out_resource, TamgaFileClaims *out_claims) {
+    TamgaVerifyOptions options;
+    TamgaJson *payload = NULL;
+    TamgaErrorCode status;
+
+    if (out_resource == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "a required argument was null");
+    }
+    *out_resource = NULL;
+    tamga_verify_options_defaults(&options, now_unix);
+    status =
+        tamga_machine_file_verify_core(pem, pem_len, scheme, pubkey, pubkey_len, keys, license_key,
+                                       fingerprint, false, &options, &payload, out_claims);
+    if (status != TAMGA_OK) {
+        tamga_json_free(payload);
+        return status;
+    }
+    *out_resource = tamga_json_clone(tamga_json_object_get(payload, "data"));
+    tamga_json_free(payload);
+    if (*out_resource == NULL) {
+        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not copy the machine resource");
+    }
+    return TAMGA_OK;
 }
 
 TamgaErrorCode tamga_machine_file_verify_at(const char *pem, size_t pem_len, uint32_t scheme,
@@ -542,9 +656,36 @@ TamgaErrorCode tamga_machine_file_verify_at(const char *pem, size_t pem_len, uin
     if (pubkey == NULL) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "a required argument was null");
     }
-    return tamga_machine_file_verify_core(pem, pem_len, scheme, pubkey, pubkey_len, NULL,
-                                          license_key, fingerprint, now_unix, out_resource,
-                                          out_claims);
+    return tamga_machine_file_resource_only(pem, pem_len, scheme, pubkey, pubkey_len, NULL,
+                                            license_key, fingerprint, now_unix, out_resource,
+                                            out_claims);
+}
+
+/*
+ * Ed25519 only, and the refusal is deliberately not TAMGA_ERR_UNSUPPORTED_
+ * SCHEME: RSA and ECDSA are perfectly good machine-file schemes, and
+ * tamga_machine_file_verify() takes them. What cannot be done is SELECTING
+ * their key by `kid`, because the server computes that claim from
+ * `account.ed25519_public_key` whatever scheme actually signed the bytes --
+ * so for those files the claim names a key that had no part in the
+ * signature. Saying so precisely is the difference between a caller reaching
+ * for the right entry point and a caller believing its file is unsupported.
+ */
+static TamgaErrorCode tamga_machine_key_set_scheme_check(uint32_t scheme) {
+    if (scheme == (uint32_t)TAMGA_SCHEME_ED25519_SIGN) {
+        return TAMGA_OK;
+    }
+    /* A scheme this library refuses outright stays refused the same way on
+     * both paths -- NONE and JWT_RS256 are not "a kid problem". */
+    if (tamga_machine_alg_suffix(scheme) == NULL) {
+        return tamga_error_set(TAMGA_ERR_UNSUPPORTED_SCHEME,
+                               "this signing scheme is not valid for a machine file");
+    }
+    return tamga_error_set(TAMGA_ERR_KEY_ID_NOT_APPLICABLE,
+                           "a machine file's kid names the account's Ed25519 key whatever "
+                           "scheme signed the file, so it cannot select an RSA or ECDSA "
+                           "key; verify this one with the account's own key for its "
+                           "algorithm");
 }
 
 TamgaErrorCode
@@ -552,33 +693,39 @@ tamga_machine_file_verify_at_with_key_set(const char *pem, size_t pem_len, uint3
                                           const TamgaSigningKeySet *keys, const char *license_key,
                                           const char *fingerprint, int64_t now_unix,
                                           TamgaJson **out_resource, TamgaFileClaims *out_claims) {
+    TamgaErrorCode status;
+
     if (keys == NULL) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "a key set is required");
     }
-    /*
-     * Ed25519 only, and the refusal is deliberately not TAMGA_ERR_UNSUPPORTED_
-     * SCHEME: RSA and ECDSA are perfectly good machine-file schemes, and
-     * tamga_machine_file_verify() takes them. What cannot be done is SELECTING
-     * their key by `kid`, because the server computes that claim from
-     * `account.ed25519_public_key` whatever scheme actually signed the bytes --
-     * so for those files the claim names a key that had no part in the
-     * signature. Saying so precisely is the difference between a caller
-     * reaching for the right entry point and a caller believing its file is
-     * unsupported.
-     */
-    if (scheme != (uint32_t)TAMGA_SCHEME_ED25519_SIGN) {
-        /* A scheme this library refuses outright stays refused the same way on
-         * both paths -- NONE and JWT_RS256 are not "a kid problem". */
-        if (tamga_machine_alg_suffix(scheme) == NULL) {
-            return tamga_error_set(TAMGA_ERR_UNSUPPORTED_SCHEME,
-                                   "this signing scheme is not valid for a machine file");
-        }
-        return tamga_error_set(TAMGA_ERR_KEY_ID_NOT_APPLICABLE,
-                               "a machine file's kid names the account's Ed25519 key whatever "
-                               "scheme signed the file, so it cannot select an RSA or ECDSA "
-                               "key; verify this one with the account's own key for its "
-                               "algorithm");
+    status = tamga_machine_key_set_scheme_check(scheme);
+    if (status != TAMGA_OK) {
+        return status;
     }
-    return tamga_machine_file_verify_core(pem, pem_len, scheme, NULL, 0u, keys, license_key,
-                                          fingerprint, now_unix, out_resource, out_claims);
+    return tamga_machine_file_resource_only(pem, pem_len, scheme, NULL, 0u, keys, license_key,
+                                            fingerprint, now_unix, out_resource, out_claims);
+}
+
+TamgaErrorCode tamga_machine_file_verify_full(const char *pem, size_t pem_len, uint32_t scheme,
+                                              const unsigned char *pubkey, size_t pubkey_len,
+                                              const TamgaSigningKeySet *keys,
+                                              const char *license_key, const char *fingerprint,
+                                              bool strict, const TamgaVerifyOptions *options,
+                                              TamgaJson **out_payload,
+                                              TamgaFileClaims *out_claims) {
+    TamgaErrorCode status;
+
+    if ((pubkey == NULL) == (keys == NULL) || options == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT,
+                               "exactly one of a public key and a key set is required");
+    }
+    if (keys != NULL) {
+        status = tamga_machine_key_set_scheme_check(scheme);
+        if (status != TAMGA_OK) {
+            return status;
+        }
+    }
+    return tamga_machine_file_verify_core(pem, pem_len, scheme, pubkey, pubkey_len, keys,
+                                          license_key, fingerprint, strict, options, out_payload,
+                                          out_claims);
 }

@@ -696,6 +696,60 @@ would fail if it drifted.
 especially -- makes every expiry check pass and returns `TAMGA_OK`. An earlier
 version returned 0 while its own comment claimed to fail closed.
 
+### A valid signature is not a verdict about THIS product, machine or moment
+
+An account has one signing-key set for every product it sells, so a `.lic` of
+product A verifies in product B unless the caller says which product it is.
+The 2026-11 hardening added the way to say so, and the checks below are
+**always on** in the older entry points too, because defaults that leave them
+off are how the gap shipped:
+
+- a plain `.lic`'s signed `key` is compared (constant time) with the licence
+  key the caller passes -- `TAMGA_ERR_LICENSE_KEY_MISMATCH`;
+- a machine file's signed `fingerprint` is compared with the caller's for
+  plain AND encrypted files -- `TAMGA_ERR_FINGERPRINT_MISMATCH`. A signed
+  payload with none fails the same way;
+- `meta.iat` more than 60 s ahead of the clock is `TAMGA_ERR_FILE_NOT_YET_VALID`.
+  It is why test clocks must sit at or after a fixture's `iat - 60`: the old
+  "a clock before every expiry" (0) now fails, by design;
+- the `_ex` checks run in a fixed order -- signature, encryption, decode,
+  shape, key, **product / policy**, then iat/exp, licence state, entitlements --
+  and only the later ones hand the licence back, so an expired file of another
+  product is `PRODUCT_MISMATCH`, never a grace-period candidate;
+- a licence's signed `suspended` / `expiry` are enforced (`..._LICENSE_SUSPENDED`,
+  `..._LICENSE_EXPIRED`). Those two and `TAMGA_ERR_EXPIRED` return the verified
+  file ONLY from the `_ex` entry points; the older ones promise a NULL handle on
+  every failure and `tests/c/` pins that.
+
+`policy_id` / `product_id` (licence) are required by the licence `_ex` entry
+point; `license_id` / `policy_id` (machine) by the pair helper and by the machine
+`_ex` entry point whenever `expected_license_id` / `expected_policy_ids` is set
+(TODO-MACH-IDS: every verified `.mach`, once the server fixtures are
+regenerated). None are required by the older entry points: the real server fixtures in `tests/fixtures/server-machine-files/` carry
+none of them, and the older entry points still have to open them.
+
+**The trust anchor rule.** A key set fetched at runtime is only trustworthy in
+a backend the vendor controls; an installed application verifies against keys
+compiled into its build and never merges fetched keys into them. The README
+and the doc comments of `tamga_signing_key_set_add_json()` and
+`tamga_client_list_signing_keys()` say so and `tests/unit/docs_test.c` fails if
+they stop. Do not write "fetch the set again" as advice for a client.
+
+**Signed validation responses** (`response_signature.c`) are checked against
+`tests/fixtures/vectors/response-signature.json` (version 2, 11 cases), copied
+from the contract's generator; so is the v2 offline proof. Never edit those
+files here. The reply is bound to the REQUEST body: a request with a body gets
+the five-component `Signature-Input` and a sixth base line, recomputed from the
+exact bytes this client sent (never read from the reply); one without gets the
+four-component form; the other form either way is `RESPONSE_SIGNATURE_INVALID`.
+
+**`activate_machine` does not fail open.** Any verdict that is not VALID (except
+`HEARTBEAT_NOT_STARTED`, which keeps the fresh machine) deletes
+the machine it just created and returns a typed error; a failed delete is
+`TAMGA_ERR_ACTIVATION_ROLLBACK_FAILED`. The five over-limit verdicts keep their
+documented older shape (`TAMGA_OK` with the verdict, deleted only on
+`auto_delete_on_overage`).
+
 ## Conventions
 
 **The ABI is frozen.** Every signature in `include/tamga.h` that shipped in a

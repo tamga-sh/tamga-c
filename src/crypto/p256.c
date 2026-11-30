@@ -330,12 +330,16 @@ static void p256_point_add(const P256Mod *fp, P256Point *r, const P256Point *p,
     uint32_t v[P256_LIMBS];
     uint32_t t0[P256_LIMBS];
 
+    /* memmove, not memcpy: callers pass the accumulator as both `r` and `p`,
+     * and with Q = -G the precomputed sum is the point at infinity, so the
+     * second branch copies a point onto itself. memcpy of identical ranges
+     * is undefined behaviour. */
     if (p256_point_is_infinity(p)) {
-        memcpy(r, q, sizeof(*r));
+        memmove(r, q, sizeof(*r));
         return;
     }
     if (p256_point_is_infinity(q)) {
-        memcpy(r, p, sizeof(*r));
+        memmove(r, p, sizeof(*r));
         return;
     }
 

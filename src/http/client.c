@@ -19,6 +19,7 @@
 #endif
 
 #include "http/client.h"
+#include "http/response_signature.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,10 +32,12 @@
 #include <unistd.h>
 #endif
 
+#include "checkout/key_set.h"
 #include "tamga_error.h"
 #include "tamga_mem.h"
 #include "util/base64.h"
 #include "util/buf.h"
+#include "util/uuid.h"
 
 /* --- small platform helpers --------------------------------------------- */
 
@@ -96,6 +99,31 @@ bool tamga_header_value_is_safe(const char *value) {
         }
     }
     return true;
+}
+
+/*
+ * The three routes the server signs: validate-key, validate by id and
+ * quick-validate. Matched by the path's tail like the retry list below, so a
+ * path built against a different prefix still counts.
+ */
+#define TAMGA_ACCEPT_SIGNATURE_PREFIX "algorithm=\"ed25519\"; nonce=\""
+
+static bool tamga_request_is_validation(const char *method, const char *path) {
+    static const char by_id[] = "/actions/validate";
+    static const char by_key[] = "/licenses/actions/validate-key";
+    size_t path_len;
+
+    if (method == NULL || path == NULL) {
+        return false;
+    }
+    path_len = strlen(path);
+    if (strcmp(method, "POST") == 0 && path_len >= sizeof(by_key) - 1u &&
+        strcmp(&path[path_len - (sizeof(by_key) - 1u)], by_key) == 0) {
+        return true;
+    }
+    return (strcmp(method, "POST") == 0 || strcmp(method, "GET") == 0) &&
+           path_len >= sizeof(by_id) - 1u &&
+           strcmp(&path[path_len - (sizeof(by_id) - 1u)], by_id) == 0;
 }
 
 bool tamga_request_is_retryable(const char *method, const char *path) {
@@ -260,11 +288,81 @@ static const TamgaJson *tamga_response_meta_field(const TamgaResponse *response,
 }
 
 bool tamga_response_validation_is_valid(const TamgaResponse *response) {
+    if (response != NULL && response->verdict_override != NULL) {
+        return false;
+    }
     return tamga_json_bool_or(tamga_response_meta_field(response, "valid"), false);
 }
 
 const char *tamga_response_validation_code(const TamgaResponse *response) {
+    if (response != NULL && response->verdict_override != NULL) {
+        return response->verdict_override;
+    }
     return tamga_json_as_string(tamga_response_meta_field(response, "code"), NULL);
+}
+
+const char *tamga_response_offline_proof(const TamgaResponse *response) {
+    if (response == NULL || response->json == NULL) {
+        return NULL;
+    }
+    return tamga_json_as_string(
+        tamga_json_object_get(tamga_json_object_get(response->json, "meta"), "proof"), NULL);
+}
+
+const char *tamga_response_offline_proof_v2(const TamgaResponse *response) {
+    if (response == NULL || response->json == NULL) {
+        return NULL;
+    }
+    /* Absent from a server that predates v2, and null where it declined to
+     * mint one: both read as "no v2 proof". */
+    return tamga_json_as_string(
+        tamga_json_object_get(tamga_json_object_get(response->json, "meta"), "proof_v2"), NULL);
+}
+
+/* Compares two UUID spellings by value, and anything else by bytes. */
+static bool tamga_ids_equal(const char *a, const char *b) {
+    char left[TAMGA_UUID_STRING_SIZE];
+    char right[TAMGA_UUID_STRING_SIZE];
+
+    if (tamga_uuid_normalize(a, left) && tamga_uuid_normalize(b, right)) {
+        return strcmp(left, right) == 0;
+    }
+    return strcmp(a, b) == 0;
+}
+
+void tamga_response_apply_scope_assertion(TamgaResponse *response, const char *want_product,
+                                          const char *want_policy) {
+    const TamgaJson *attributes = NULL;
+    const char *product;
+    const char *policy;
+
+    if (response == NULL) {
+        return;
+    }
+    if (response->json != NULL) {
+        attributes =
+            tamga_json_object_get(tamga_json_object_get(response->json, "data"), "attributes");
+    }
+    product = tamga_json_as_string(tamga_json_object_get(attributes, "product_id"), NULL);
+    policy = tamga_json_as_string(tamga_json_object_get(attributes, "policy_id"), NULL);
+    /*
+     * Fail-closed: a reply that does not NAME the product (or policy) the scope
+     * asked for is as wrong as one that names another. A server that dropped
+     * the scope and a relay that stripped the licence resource both look like
+     * a missing `product_id`, and neither may be read as "valid".
+     */
+    if (want_product != NULL && (product == NULL || !tamga_ids_equal(product, want_product))) {
+        response->verdict_override = "PRODUCT_SCOPE_MISMATCH";
+    } else if (want_policy != NULL && (policy == NULL || !tamga_ids_equal(policy, want_policy))) {
+        response->verdict_override = "POLICY_SCOPE_MISMATCH";
+    }
+}
+
+static const char *tamga_response_validation_detail_text(const TamgaResponse *response) {
+    if (response != NULL && response->verdict_override != NULL) {
+        return "the licence belongs to a different product or policy than the scope asked for";
+    }
+    return tamga_json_as_string(tamga_response_meta_field(response, "detail"), NULL);
 }
 
 const char *tamga_response_next_cursor(const TamgaResponse *response, uint32_t limit) {
@@ -295,7 +393,7 @@ const char *tamga_response_next_cursor(const TamgaResponse *response, uint32_t l
 }
 
 const char *tamga_response_validation_detail(const TamgaResponse *response) {
-    return tamga_json_as_string(tamga_response_meta_field(response, "detail"), NULL);
+    return tamga_response_validation_detail_text(response);
 }
 
 bool tamga_response_page(const TamgaResponse *response, int64_t *out_number, int64_t *out_size,
@@ -1111,6 +1209,12 @@ static TamgaErrorCode tamga_map_api_error(TamgaResponse *response) {
         if (strcmp(code, "LICENSE_EXPIRED") == 0) {
             return TAMGA_ERR_LICENSE_EXPIRED;
         }
+        /* 422 on a checkout that asked for a plain file when the credential
+         * or the policy demands an encrypted one. The same code the offline
+         * require_encrypted check reports, because it means the same thing. */
+        if (strcmp(code, "ENCRYPTION_REQUIRED") == 0) {
+            return TAMGA_ERR_ENCRYPTION_REQUIRED;
+        }
         if (strcmp(code, "LICENSE_NOT_ALLOWED") == 0) {
             return TAMGA_ERR_LICENSE_NOT_ALLOWED;
         }
@@ -1212,6 +1316,13 @@ TamgaErrorCode tamga_client_send_scoped(TamgaClient *client, TamgaPathScope scop
     char *version = NULL;
     TamgaErrorCode status = TAMGA_ERR_UNKNOWN;
     unsigned int attempt = 0u;
+    /* Whether this request asks for a signed response, and the nonce that
+     * request carries. Fresh per attempt: a retry is a new request. */
+    const bool wants_signature =
+        client != NULL && client->signing_keys != NULL && tamga_request_is_validation(method, path);
+    char nonce[TAMGA_SIGNATURE_NONCE_CHARS + 1u];
+    char accept_signature[sizeof(TAMGA_ACCEPT_SIGNATURE_PREFIX) + TAMGA_SIGNATURE_NONCE_CHARS + 1u];
+    size_t signature_header_index = 0u;
 
     if (client == NULL || out_response == NULL) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "a required argument was null");
@@ -1271,11 +1382,40 @@ TamgaErrorCode tamga_client_send_scoped(TamgaClient *client, TamgaPathScope scop
         headers[header_count].value = otp;
         header_count++;
     }
+    if (wants_signature) {
+        signature_header_index = header_count;
+        headers[header_count].name = "Tamga-Accept-Signature";
+        headers[header_count].value = accept_signature;
+        header_count++;
+    }
 
     for (;;) {
         TamgaHttpRequest request;
         TamgaHttpResponse http;
         TamgaResponse *response;
+
+        if (wants_signature) {
+            bool generated = (client->nonce_source != NULL) ? client->nonce_source(nonce)
+                                                            : tamga_signature_nonce_generate(nonce);
+            if (!generated) {
+                /* An unpredictable nonce is the replay protection. Sending
+                 * without one would quietly drop it, so nothing is sent. */
+                status = tamga_error_set(TAMGA_ERR_UNKNOWN,
+                                         "no operating-system entropy was available for the "
+                                         "response-signature nonce");
+                goto cleanup;
+            }
+            /* Built by hand: this file asks for a POSIX feature level that
+             * hides snprintf on some libcs, and the pieces are fixed-size. */
+            memcpy(accept_signature, TAMGA_ACCEPT_SIGNATURE_PREFIX,
+                   sizeof(TAMGA_ACCEPT_SIGNATURE_PREFIX) - 1u);
+            memcpy(&accept_signature[sizeof(TAMGA_ACCEPT_SIGNATURE_PREFIX) - 1u], nonce,
+                   TAMGA_SIGNATURE_NONCE_CHARS);
+            memcpy(&accept_signature[sizeof(TAMGA_ACCEPT_SIGNATURE_PREFIX) - 1u +
+                                     TAMGA_SIGNATURE_NONCE_CHARS],
+                   "\"", 2u);
+            headers[signature_header_index].value = accept_signature;
+        }
 
         request.method = method;
         request.url = url;
@@ -1325,6 +1465,36 @@ TamgaErrorCode tamga_client_send_scoped(TamgaClient *client, TamgaPathScope scop
             tamga_sleep_ms(tamga_retry_delay_ms(attempt, seconds));
             attempt++;
             continue;
+        }
+
+        /* A successful validation answer is only believed once its signature
+         * checks out. `require` applies to 2xx replies only -- the server
+         * guarantees a signature there and nowhere else -- but a non-2xx reply
+         * that DOES carry signature headers is verified too, and a bad one is
+         * refused rather than waved through as an ordinary error. */
+        if (wants_signature) {
+            const bool success = http.status >= 200 && http.status < 300;
+            TamgaSignedRequest signed_request;
+            TamgaSignedResponse signed_response;
+
+            signed_request.method = method;
+            signed_request.url = url;
+            signed_request.nonce = nonce;
+            signed_request.body = body;
+            signed_request.body_len = request.body_len;
+            signed_response.status = http.status;
+            signed_response.body = http.body;
+            signed_response.body_len = http.body_len;
+            signed_response.content_digest = tamga_http_response_header(&http, "Content-Digest");
+            signed_response.signature_input = tamga_http_response_header(&http, "Signature-Input");
+            signed_response.signature = tamga_http_response_header(&http, "Signature");
+            status = tamga_response_signature_verify(client->signing_keys,
+                                                     client->signing_required && success,
+                                                     &signed_request, &signed_response);
+            if (status != TAMGA_OK) {
+                tamga_http_response_free(&http);
+                goto cleanup;
+            }
         }
 
         response = tamga_response_from_http(&http);
@@ -1476,6 +1646,8 @@ void tamga_client_free(TamgaClient *client) {
     /* Credentials, so erased rather than merely released. */
     tamga_string_free(client->auth_primary);
     tamga_string_free(client->auth_secondary);
+    tamga_string_free(client->product_id);
+    tamga_key_set_destroy(client->signing_keys);
     tamga_http_transport_destroy(client->transport);
     tamga_secure_free(client, sizeof(*client));
 }
@@ -1579,6 +1751,61 @@ TamgaErrorCode tamga_client_set_max_retries(TamgaClient *client, unsigned int ma
     }
     client->max_retries = max_retries;
     return TAMGA_OK;
+}
+
+TamgaErrorCode tamga_client_set_product_id(TamgaClient *client, const char *product_id) {
+    char canonical[TAMGA_UUID_STRING_SIZE];
+    char *copy = NULL;
+
+    tamga_error_clear();
+    if (client == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "client is required");
+    }
+    if (product_id != NULL) {
+        if (!tamga_uuid_normalize(product_id, canonical)) {
+            return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "product_id must be a UUID");
+        }
+        copy = tamga_strdup(canonical);
+        if (copy == NULL) {
+            return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not store the product id");
+        }
+    }
+    tamga_string_free(client->product_id);
+    client->product_id = copy;
+    return TAMGA_OK;
+}
+
+TamgaErrorCode tamga_client_set_response_signing(TamgaClient *client,
+                                                 const TamgaSigningKeySet *keys, bool require) {
+    TamgaSigningKeySet *copy = NULL;
+    TamgaErrorCode status;
+
+    tamga_error_clear();
+    if (client == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "client is required");
+    }
+    if (keys == NULL) {
+        if (require) {
+            return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT,
+                                   "signed responses cannot be required without a key set to "
+                                   "verify them with");
+        }
+    } else {
+        status = tamga_key_set_clone(keys, &copy);
+        if (status != TAMGA_OK) {
+            return status;
+        }
+    }
+    tamga_key_set_destroy(client->signing_keys);
+    client->signing_keys = copy;
+    client->signing_required = require && copy != NULL;
+    return TAMGA_OK;
+}
+
+void tamga_client_set_nonce_source_for_test(TamgaClient *client, bool (*source)(char *out_nonce)) {
+    if (client != NULL) {
+        client->nonce_source = source;
+    }
 }
 
 bool tamga_has_builtin_transport(void) {

@@ -84,4 +84,20 @@ TAMGA_NODISCARD TamgaErrorCode tamga_machine_file_verify_at_with_key_set(
     const char *license_key, const char *fingerprint, int64_t now_unix, TamgaJson **out_resource,
     TamgaFileClaims *out_claims);
 
+/**
+ * The full verification, with the caller's options (already resolved with
+ * tamga_verify_options_resolve()). Exactly one of `pubkey` and `keys` is
+ * non-NULL; `keys` is for Ed25519 only.
+ *
+ * On success `*out_payload` owns the WHOLE signed document, `{data, meta}`
+ * (tamga_json_free()). It is also filled alongside TAMGA_ERR_EXPIRED, a
+ * verdict about a file that did verify; every other failure leaves it NULL.
+ * `strict` additionally requires the signed `license_id` and `policy_id`.
+ */
+TAMGA_NODISCARD TamgaErrorCode tamga_machine_file_verify_full(
+    const char *pem, size_t pem_len, uint32_t scheme, const unsigned char *pubkey,
+    size_t pubkey_len, const TamgaSigningKeySet *keys, const char *license_key,
+    const char *fingerprint, bool strict, const TamgaVerifyOptions *options,
+    TamgaJson **out_payload, TamgaFileClaims *out_claims);
+
 #endif /* TAMGA_CHECKOUT_MACHINE_FILE_H */

@@ -36,11 +36,14 @@ typedef struct MockCall {
     unsigned int timeout_ms;
 } MockCall;
 
+#define MOCK_MAX_REPLY_HEADERS 4
+
 typedef struct MockReply {
     int status;
     const char *body;
-    const char *header_name;
-    const char *header_value;
+    const char *header_names[MOCK_MAX_REPLY_HEADERS];
+    const char *header_values[MOCK_MAX_REPLY_HEADERS];
+    size_t header_count;
 } MockReply;
 
 typedef struct MockTransport {
@@ -67,8 +70,21 @@ MOCK_MAYBE_UNUSED static void mock_reply_with_header(MockTransport *mock, int st
                                                      const char *body, const char *name,
                                                      const char *value) {
     mock_reply(mock, status, body);
-    mock->replies[mock->reply_count - 1u].header_name = name;
-    mock->replies[mock->reply_count - 1u].header_value = value;
+    mock->replies[mock->reply_count - 1u].header_names[0] = name;
+    mock->replies[mock->reply_count - 1u].header_values[0] = value;
+    mock->replies[mock->reply_count - 1u].header_count = 1u;
+}
+
+/* Adds one more response header to the reply scripted last. */
+MOCK_MAYBE_UNUSED static void mock_reply_add_header(MockTransport *mock, const char *name,
+                                                    const char *value) {
+    MockReply *reply = &mock->replies[mock->reply_count - 1u];
+
+    if (reply->header_count < MOCK_MAX_REPLY_HEADERS) {
+        reply->header_names[reply->header_count] = name;
+        reply->header_values[reply->header_count] = value;
+        reply->header_count++;
+    }
 }
 
 MOCK_MAYBE_UNUSED static bool mock_perform(void *user_data, const char *method, const char *url,
@@ -120,8 +136,8 @@ MOCK_MAYBE_UNUSED static bool mock_perform(void *user_data, const char *method, 
     } else {
         (void)tamga_http_result_set_body(result, "", 0u);
     }
-    if (reply->header_name != NULL) {
-        (void)tamga_http_result_add_header(result, reply->header_name, reply->header_value);
+    for (i = 0u; i < reply->header_count; i++) {
+        (void)tamga_http_result_add_header(result, reply->header_names[i], reply->header_values[i]);
     }
     return true;
 }

@@ -1,6 +1,10 @@
 #include "tamga_test.h"
 
+#include <locale.h>
+#include <time.h>
+
 #include "tamga_mem.h"
+#include "util/buf.h"
 #include "util/json.h"
 
 /* Parses `text`, canonicalises it, and compares against `expected`. */
@@ -404,6 +408,153 @@ TT_TEST(failed_inserts_still_consume_their_argument) {
     tamga_json_free(array);
 }
 
+/*
+ * Every member used to be checked against every earlier one, so an object of
+ * n distinct keys cost n^2/2 comparisons: 80,000 keys (870 KB) took twenty
+ * seconds, and the 16 MiB input cap allowed hours. The bodies this parser
+ * reads include unauthenticated ones -- a licence payload opened only to label
+ * a failed signature -- so the cost has to be bounded by the input size.
+ *
+ * 100,000 keys is a few hundredths of a second now and half a minute before;
+ * the ten-second bound is a long way from both.
+ */
+#define MANY_KEYS 100000u
+#define MANY_KEYS_BUDGET_SECONDS 10.0
+
+static char *object_with_distinct_keys(size_t count, size_t *out_len) {
+    TamgaBuf buf;
+    size_t i;
+
+    tamga_buf_init(&buf);
+    tamga_buf_append_byte(&buf, '{');
+    for (i = 0u; i < count; i++) {
+        tamga_buf_append_fmt(&buf, "%s\"k%zu\":%zu", (i > 0u) ? "," : "", i, i);
+    }
+    tamga_buf_append_byte(&buf, '}');
+    return tamga_buf_detach_string(&buf, out_len);
+}
+
+TT_TEST(an_object_with_many_distinct_keys_parses_in_bounded_time) {
+    size_t len = 0u;
+    char *text = object_with_distinct_keys(MANY_KEYS, &len);
+    const char *error = NULL;
+    clock_t started;
+    double elapsed;
+    TamgaJson *value;
+    TamgaJson *copy;
+    int64_t last = 0;
+
+    TT_ASSERT_NOT_NULL(text);
+    started = clock();
+    value = tamga_json_parse(text, len, &error);
+    elapsed = (double)(clock() - started) / (double)CLOCKS_PER_SEC;
+    tamga_free(text);
+
+    TT_ASSERT_NOT_NULL(value);
+    TT_ASSERT_EQ_SIZE(tamga_json_object_len(value), (size_t)MANY_KEYS);
+    TT_ASSERT(elapsed < MANY_KEYS_BUDGET_SECONDS);
+    TT_ASSERT(tamga_json_as_int(tamga_json_object_get(value, "k99999"), &last));
+    TT_ASSERT_EQ_INT(last, 99999);
+
+    /* A clone is the other way a large object gets rebuilt member by member. */
+    started = clock();
+    copy = tamga_json_clone(value);
+    elapsed = (double)(clock() - started) / (double)CLOCKS_PER_SEC;
+    TT_ASSERT_NOT_NULL(copy);
+    TT_ASSERT_EQ_SIZE(tamga_json_object_len(copy), (size_t)MANY_KEYS);
+    TT_ASSERT(elapsed < MANY_KEYS_BUDGET_SECONDS);
+    tamga_json_free(copy);
+    tamga_json_free(value);
+}
+
+/* Duplicates collapse to the FIRST key's position carrying the LAST value --
+ * what repeated tamga_json_object_set() calls produce, and what serde_json's
+ * map does -- whether the object is small enough to compare pairwise or large
+ * enough to be sorted. */
+TT_TEST(duplicate_keys_collapse_identically_in_small_and_large_objects) {
+    TamgaBuf buf;
+    char *text;
+    size_t len = 0u;
+    size_t i;
+    TamgaJson *value;
+    const char *error = NULL;
+    int64_t number = 0;
+
+    tamga_buf_init(&buf);
+    tamga_buf_append_byte(&buf, '{');
+    for (i = 0u; i < 200u; i++) {
+        tamga_buf_append_fmt(&buf, "%s\"k%zu\":%zu", (i > 0u) ? "," : "", i % 70u, i);
+    }
+    tamga_buf_append_byte(&buf, '}');
+    text = tamga_buf_detach_string(&buf, &len);
+    TT_ASSERT_NOT_NULL(text);
+    value = tamga_json_parse(text, len, &error);
+    tamga_free(text);
+
+    TT_ASSERT_NOT_NULL(value);
+    TT_ASSERT_EQ_SIZE(tamga_json_object_len(value), 70u);
+    for (i = 0u; i < 70u; i++) {
+        char key[16];
+        (void)snprintf(key, sizeof(key), "k%zu", i);
+        /* Position: the first occurrence. Value: the last occurrence. */
+        TT_ASSERT_EQ_STR(tamga_json_object_key_at(value, i), key);
+        TT_ASSERT(tamga_json_as_int(tamga_json_object_value_at(value, i), &number));
+        TT_ASSERT_EQ_INT(number, (long long)(i + (70u * ((199u - i) / 70u))));
+    }
+    tamga_json_free(value);
+
+    canonical_is("{\"b\":1,\"a\":2,\"b\":3,\"a\":4}", "{\"a\":4,\"b\":3}");
+}
+
+/*
+ * strtod() and printf("%e") both honour LC_NUMERIC. A host application that
+ * called setlocale(LC_ALL, "") under a comma-decimal locale (de_DE, fr_FR,
+ * tr_TR) used to have every non-integer number in a server response rejected
+ * as malformed -- and every non-integer written into a canonical payload
+ * come out with a comma, which no JSON parser accepts and no signature
+ * matches.
+ *
+ * Which locales exist is a property of the machine, so the candidates are
+ * tried in turn. When none is installed the test says so on stderr rather
+ * than passing silently: CI generates one for exactly this reason.
+ */
+static bool use_comma_decimal_locale(void) {
+    static const char *const candidates[] = {"de_DE.UTF-8", "de_DE.utf8",         "de_DE",
+                                             "fr_FR.UTF-8", "fr_FR.utf8",         "fr_FR",
+                                             "tr_TR.UTF-8", "German_Germany.1252"};
+    size_t i;
+
+    for (i = 0u; i < (sizeof(candidates) / sizeof(candidates[0])); i++) {
+        if (setlocale(LC_NUMERIC, candidates[i]) != NULL && localeconv()->decimal_point[0] == ',') {
+            return true;
+        }
+    }
+    return false;
+}
+
+TT_TEST(numbers_are_parsed_and_written_independent_of_the_locale) {
+    if (!use_comma_decimal_locale()) {
+        (void)fprintf(stderr, "NOTE %s: no comma-decimal locale installed; not exercised here\n",
+                      tt_current_);
+        return;
+    }
+    canonical_is("1.5", "1.5");
+    canonical_is("-0.015", "-0.015");
+    canonical_is("1.5e3", "1500.0");
+    canonical_is("2.5E-7", "2.5e-7");
+    canonical_is("[0.1,{\"a\":12.75}]", "[0.1,{\"a\":12.75}]");
+    {
+        /* The writer on its own, with no parser in front of it. */
+        TamgaJson *value = tamga_json_new_double(1234.5625);
+        char *out = (value != NULL) ? tamga_json_write_canonical(value, NULL) : NULL;
+        TT_ASSERT_NOT_NULL(out);
+        TT_ASSERT_EQ_STR(out, "1234.5625");
+        tamga_free(out);
+        tamga_json_free(value);
+    }
+    (void)setlocale(LC_NUMERIC, "C");
+}
+
 int main(void) {
     TT_RUN(scalars_round_trip);
     TT_RUN(integers_and_floats_keep_their_form);
@@ -425,5 +576,8 @@ int main(void) {
     TT_RUN(the_compact_writer_preserves_insertion_order);
     TT_RUN(clone_is_independent_of_its_source);
     TT_RUN(failed_inserts_still_consume_their_argument);
+    TT_RUN(an_object_with_many_distinct_keys_parses_in_bounded_time);
+    TT_RUN(duplicate_keys_collapse_identically_in_small_and_large_objects);
+    TT_RUN(numbers_are_parsed_and_written_independent_of_the_locale);
     return TT_SUMMARY();
 }

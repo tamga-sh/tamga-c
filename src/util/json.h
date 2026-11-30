@@ -126,6 +126,31 @@ TAMGA_NODISCARD bool tamga_json_array_append(TamgaJson *array, TamgaJson *item);
  */
 TAMGA_NODISCARD bool tamga_json_object_set(TamgaJson *object, const char *key, TamgaJson *item);
 
+/**
+ * Appends a member without looking for an existing one, taking ownership of
+ * `item` in all cases. For builders that already know their keys are unique
+ * and for the parser, which collapses duplicates once per object with
+ * tamga_json_object_dedupe() instead of scanning on every insert -- that scan
+ * made an object of n distinct keys cost n^2/2 comparisons.
+ */
+TAMGA_NODISCARD bool tamga_json_object_append_unchecked(TamgaJson *object, const char *key,
+                                                        TamgaJson *item);
+
+/**
+ * Collapses repeated keys after a run of unchecked appends, with the result
+ * tamga_json_object_set() would have produced: the first occurrence's
+ * position and the last occurrence's value. O(n log n). False only on
+ * allocation failure, in which case the object is left as it was.
+ */
+TAMGA_NODISCARD bool tamga_json_object_dedupe(TamgaJson *object);
+
+/**
+ * Member indices in unsigned byte order of their keys, a prefix sorting before
+ * its extension, equal keys in insertion order. The array is allocated with
+ * tamga_calloc and owned by the caller. False on allocation failure.
+ */
+TAMGA_NODISCARD bool tamga_json_object_sorted_order(const TamgaJson *object, size_t **out_order);
+
 /* --- serialization ---------------------------------------------------- */
 
 /**

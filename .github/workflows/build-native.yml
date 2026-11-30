@@ -42,7 +42,7 @@ jobs:
           # what a macOS consumer actually wants to link, and lipo is right
           # here.
           - name: macos-universal
-            os: macos-14
+            os: macos-15
             # Quoted, because this string is pasted into a shell command and a
             # bare semicolon splits it there. Unquoted, the Configure step ran
             # `cmake ... -DCMAKE_OSX_ARCHITECTURES=x86_64` and then tried to
