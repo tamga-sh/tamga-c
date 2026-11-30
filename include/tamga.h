@@ -405,7 +405,61 @@ typedef enum TamgaErrorCode {
      * `errors[0].meta.machineId` on `FINGERPRINT_TAKEN`. Not retryable with
      * the same arguments: the cap will not change on its own.
      */
-    TAMGA_ERR_METER_LIMIT_EXCEEDED = 43
+    TAMGA_ERR_METER_LIMIT_EXCEEDED = 43,
+
+    /*
+     * Added in the 2026-11 hardening release. Every code from here down is a
+     * CLIENT-side verdict, reached by comparing something a verified file or a
+     * signed response says against something the caller expects -- except
+     * where a comment says a server answer maps here as well. Appended, never
+     * interleaved: tests/c/abi_surface_test.c pins the first and last value.
+     */
+
+    /** The verified file's `product_id` is not the caller's expected product,
+     *  or an offline proof v2 names a different product. */
+    TAMGA_ERR_PRODUCT_MISMATCH = 44,
+    /** The verified file's `policy_id` is not in the caller's expected set, or
+     *  a machine file's policy differs from its licence's. */
+    TAMGA_ERR_POLICY_MISMATCH = 45,
+    /** A machine file's `license_id` is not the licence file's id (or not the
+     *  expected licence), or a proof v2 names another licence or account. */
+    TAMGA_ERR_LICENSE_MISMATCH = 46,
+    /** A machine file or proof is signed for another machine's fingerprint. */
+    TAMGA_ERR_FINGERPRINT_MISMATCH = 47,
+    /** A plain licence file's signed `key` is not the licence key the caller
+     *  passed. Checked in constant time. */
+    TAMGA_ERR_LICENSE_KEY_MISMATCH = 48,
+    /** The caller required an encrypted file and this one is plain -- or the
+     *  server refused a plain checkout with `422 ENCRYPTION_REQUIRED`. */
+    TAMGA_ERR_ENCRYPTION_REQUIRED = 49,
+    /** The caller required an expiry and the file's signed `meta.exp` is
+     *  absent. */
+    TAMGA_ERR_EXPIRY_REQUIRED = 50,
+    /** The file's signed `iat` is more than 60 s in the future: the clock was
+     *  rolled back, or the file was not issued yet. */
+    TAMGA_ERR_FILE_NOT_YET_VALID = 51,
+    /** A required entitlement code is not among the file's signed
+     *  entitlements. */
+    TAMGA_ERR_ENTITLEMENTS_MISSING = 52,
+    /** Entitlements were required but the file carries none: it came from a
+     *  server that does not sign them. Fails closed. */
+    TAMGA_ERR_ENTITLEMENTS_UNAVAILABLE = 53,
+    /** A validation response's signature headers are present but wrong. */
+    TAMGA_ERR_RESPONSE_SIGNATURE_INVALID = 54,
+    /** Response signing is required and the response carried no signature. */
+    TAMGA_ERR_RESPONSE_SIGNATURE_MISSING = 55,
+    /** An offline proof v2 is older than the caller's `max_age`. */
+    TAMGA_ERR_PROOF_TOO_OLD = 56,
+    /** An offline proof v2 was issued more than 60 s in the future. */
+    TAMGA_ERR_PROOF_NOT_YET_VALID = 57,
+    /**
+     * tamga_client_activate_machine() created a machine, the validation that
+     * followed was not VALID, and deleting the machine again failed too. The
+     * machine may still hold a seat. The last-error message names both
+     * failures; the validation response is still returned through
+     * `out_response`.
+     */
+    TAMGA_ERR_ACTIVATION_ROLLBACK_FAILED = 58
 } TamgaErrorCode;
 
 /* ======================================================================
@@ -956,6 +1010,242 @@ TAMGA_API enum TamgaErrorCode tamga_machine_file_get_json(const struct TamgaMach
  * tamga_license_file_free().
  */
 TAMGA_API void tamga_machine_file_free(struct TamgaMachineFile *handle);
+
+/* ======================================================================
+ * Verification options, typed accessors and the licence + machine pair
+ * ====================================================================== */
+
+/**
+ * What a caller expects of a verified file, and how strict to be.
+ *
+ * A signature proves a file came from the account's signing key. It does not
+ * prove the file is for THIS product, THIS machine or THIS moment: an account
+ * has one key set for every product it sells, so a licence file of product A
+ * verifies in product B unless the application says which product it is.
+ * These options are how it says so.
+ *
+ * Versioned for growth: set `struct_size` to `sizeof(TamgaVerifyOptions)` as
+ * your code was compiled -- tamga_verify_options_init() does -- and the
+ * library reads only the fields that fit inside it, defaulting any later
+ * ones. A zero-filled struct with `struct_size` set is the default policy.
+ * A NULL `options` pointer means the same.
+ *
+ * Strings and arrays are borrowed for the duration of the call.
+ */
+typedef struct TamgaVerifyOptions {
+    /** `sizeof(TamgaVerifyOptions)` in the caller's build. */
+    size_t struct_size;
+
+    /** Licence files: the product this build is licensed for. A signed
+     *  `product_id` that differs gives `TAMGA_ERR_PRODUCT_MISMATCH`. Ignored
+     *  for a machine file on its own, which carries no `product_id`; the pair
+     *  helper applies it to the licence. NULL: not checked -- and then a file
+     *  issued for any of the account's other products verifies. */
+    const char *expected_product_id;
+
+    /** Machine files: the licence this machine file must belong to. A signed
+     *  `license_id` that differs gives `TAMGA_ERR_LICENSE_MISMATCH`. */
+    const char *expected_license_id;
+
+    /** Both file kinds: the policies this build accepts. A signed `policy_id`
+     *  outside the set gives `TAMGA_ERR_POLICY_MISMATCH`. NULL or a count of
+     *  zero: not checked. */
+    const char *const *expected_policy_ids;
+    size_t expected_policy_id_count;
+
+    /** Licence files: entitlement CODES that must appear in the signed
+     *  `entitlements` list. A missing code gives
+     *  `TAMGA_ERR_ENTITLEMENTS_MISSING`; a file with no list at all gives
+     *  `TAMGA_ERR_ENTITLEMENTS_UNAVAILABLE` (fails closed -- an older server
+     *  does not sign them). Matched exactly. Only the signed list counts; the
+     *  `included` entitlement resources of an online response are unsigned. */
+    const char *const *required_entitlements;
+    size_t required_entitlement_count;
+
+    /** The time every check uses, as Unix seconds. Zero means the system
+     *  clock -- which the user of an installed application controls. Pass a
+     *  trusted time (a server-supplied timestamp, a monotonic anchor) when you
+     *  have one. */
+    int64_t now_unix;
+
+    /** Refuse a plain (`base64+...`) file: `TAMGA_ERR_ENCRYPTION_REQUIRED`.
+     *  Set this. A plain file is readable by anyone who holds it, and a
+     *  server that never encrypts for licence-key callers makes plain the
+     *  easy path to an unauthenticated file. */
+    bool require_encrypted;
+
+    /** Refuse a file with no signed `exp`: `TAMGA_ERR_EXPIRY_REQUIRED`. A file
+     *  without one never expires. Set this. */
+    bool require_expiry;
+
+    /** Licence files only. The default (false) enforces the licence's own
+     *  signed state: `suspended` gives `TAMGA_ERR_LICENSE_SUSPENDED` and an
+     *  `expiry` more than 60 s in the past gives `TAMGA_ERR_LICENSE_EXPIRED`.
+     *  Set this to true to read the file anyway -- most applications want the
+     *  default and a grace-period policy of their own on top of the error. */
+    bool skip_license_state;
+} TamgaVerifyOptions;
+
+/**
+ * Fills `options` with the default policy and `struct_size`. Safe to call on
+ * uninitialised memory. Fields are then set individually.
+ */
+TAMGA_API void tamga_verify_options_init(TamgaVerifyOptions *options);
+
+/**
+ * As tamga_license_file_verify() and tamga_license_file_verify_with_key_set(),
+ * with the options above. Exactly one of `ed25519_pubkey` and `keys` must be
+ * non-NULL.
+ *
+ * Checked in this order, the first failure being the answer:
+ *   1. the signature (through `keys`, every held key is tried);
+ *   2. `require_encrypted`;
+ *   3. decrypt / decode;
+ *   4. the payload's shape -- unlike the two older entry points, `policy_id`
+ *      and `product_id` MUST be present, because the server signs them, and
+ *      their absence is `TAMGA_ERR_INVALID_JSON`;
+ *   5. for a PLAIN file, `license_key` against the signed `attributes.key`,
+ *      in constant time: `TAMGA_ERR_LICENSE_KEY_MISMATCH` (an encrypted file
+ *      already bound the key by decrypting);
+ *   6. `meta.iat` more than 60 s ahead of the clock:
+ *      `TAMGA_ERR_FILE_NOT_YET_VALID`; `meta.exp` passed:
+ *      `TAMGA_ERR_EXPIRED`; `require_expiry`;
+ *   7. product, then policy;
+ *   8. the licence's state, unless `skip_license_state`;
+ *   9. entitlements.
+ * Steps 1-5 never expose the payload.
+ *
+ * ⚠️ `TAMGA_ERR_EXPIRED`, `TAMGA_ERR_LICENSE_EXPIRED` and
+ * `TAMGA_ERR_LICENSE_SUSPENDED` still hand back the VERIFIED file: when
+ * `*out_handle` is non-NULL after one of these three, read it (an application
+ * with a grace period keeps honouring the signed limits for a while) and free
+ * it. Every other error leaves `*out_handle` NULL.
+ */
+TAMGA_API enum TamgaErrorCode tamga_license_file_verify_ex(const char *pem, uintptr_t pem_len,
+                                                           const uint8_t *ed25519_pubkey,
+                                                           const struct TamgaSigningKeySet *keys,
+                                                           const char *license_key,
+                                                           const TamgaVerifyOptions *options,
+                                                           struct TamgaLicenseFile **out_handle);
+
+/**
+ * As tamga_machine_file_verify() / tamga_machine_file_verify_with_key_set()
+ * with the options. Exactly one of `pubkey` and `keys` must be non-NULL; with
+ * `keys` the scheme must be `TAMGA_SCHEME_ED25519_SIGN`.
+ *
+ * `fingerprint`, when non-NULL, is compared with the signed
+ * `attributes.fingerprint` for plain AND encrypted files:
+ * `TAMGA_ERR_FINGERPRINT_MISMATCH`. (The older entry points ignored it for a
+ * plain file, so a plain machine file worked on every machine it was copied
+ * to.) A signed payload without a fingerprint cannot be confirmed, and fails
+ * the same way.
+ *
+ * Also checked: `meta.iat`, `meta.exp`, `require_encrypted`, `require_expiry`,
+ * `expected_license_id` and `expected_policy_ids`. `license_id` and
+ * `policy_id` must be present in the signed payload.
+ * `TAMGA_ERR_EXPIRED` hands back the verified file, as above.
+ */
+TAMGA_API enum TamgaErrorCode
+tamga_machine_file_verify_ex(const char *pem, uintptr_t pem_len, uint32_t scheme,
+                             const uint8_t *pubkey, uintptr_t pubkey_len,
+                             const struct TamgaSigningKeySet *keys, const char *license_key,
+                             const char *fingerprint, const TamgaVerifyOptions *options,
+                             struct TamgaMachineFile **out_handle);
+
+/**
+ * The recommended single entry point: verifies a licence file and the machine
+ * file issued for it, together.
+ *
+ * Applies every option to the licence (tamga_license_file_verify_ex()) and the
+ * machine-side ones to the machine (tamga_machine_file_verify_ex(), whose
+ * `expected_license_id` becomes the licence's own id), then requires:
+ *   - the machine's `license_id` equals the licence's id:
+ *     `TAMGA_ERR_LICENSE_MISMATCH`;
+ *   - the machine's `policy_id` equals the licence's:
+ *     `TAMGA_ERR_POLICY_MISMATCH`;
+ *   - the machine's fingerprint equals `fingerprint`
+ *     (`TAMGA_ERR_FINGERPRINT_MISMATCH`), which is required here;
+ *   - with `require_encrypted`, both files are encrypted.
+ *
+ * Both files verify against `keys`, so the machine file must be signed with
+ * the account's Ed25519 key (`ED25519_SIGN` licences). `license_key` decrypts
+ * an encrypted licence file and is compared against a plain one.
+ *
+ * On success both handles are owned by the caller. On
+ * `TAMGA_ERR_EXPIRED` / `TAMGA_ERR_LICENSE_EXPIRED` /
+ * `TAMGA_ERR_LICENSE_SUSPENDED` from the LICENCE file, `*out_license` carries
+ * the verified licence (see tamga_license_file_verify_ex()) and `*out_machine`
+ * is NULL; every other failure leaves both NULL.
+ */
+TAMGA_API enum TamgaErrorCode tamga_verify_license_and_machine(
+    const char *license_pem, uintptr_t license_pem_len, const char *machine_pem,
+    uintptr_t machine_pem_len, const char *license_key, const char *fingerprint,
+    const struct TamgaSigningKeySet *keys, const TamgaVerifyOptions *options,
+    struct TamgaLicenseFile **out_license, struct TamgaMachineFile **out_machine);
+
+/*
+ * Typed accessors. Every string returned is BORROWED from the handle: it stays
+ * valid until the handle is freed, is never to be freed by the caller, and is
+ * NULL when the signed payload has no such field (or it is JSON null).
+ */
+
+/** The licence's id (`data.id`). */
+TAMGA_API const char *tamga_license_file_id(const struct TamgaLicenseFile *handle);
+/** `data.attributes.product_id`. Check it: see TamgaVerifyOptions. */
+TAMGA_API const char *tamga_license_file_product_id(const struct TamgaLicenseFile *handle);
+/** `data.attributes.policy_id`. */
+TAMGA_API const char *tamga_license_file_policy_id(const struct TamgaLicenseFile *handle);
+TAMGA_API const char *tamga_license_file_owner_id(const struct TamgaLicenseFile *handle);
+TAMGA_API const char *tamga_license_file_group_id(const struct TamgaLicenseFile *handle);
+TAMGA_API const char *tamga_license_file_environment_id(const struct TamgaLicenseFile *handle);
+
+/** The signed `max_cores`, `max_memory`, `max_disk` and `max_processes`.
+ *  False (and `*out` untouched) when null, absent or not an integer. */
+TAMGA_API bool tamga_license_file_max_cores(const struct TamgaLicenseFile *handle, int64_t *out);
+TAMGA_API bool tamga_license_file_max_memory(const struct TamgaLicenseFile *handle, int64_t *out);
+TAMGA_API bool tamga_license_file_max_disk(const struct TamgaLicenseFile *handle, int64_t *out);
+TAMGA_API bool tamga_license_file_max_processes(const struct TamgaLicenseFile *handle,
+                                                int64_t *out);
+
+/** Whether the file carries a signed entitlements list at all. False for a
+ *  file from a server that does not sign them; an empty list is true with a
+ *  count of zero. */
+TAMGA_API bool tamga_license_file_entitlements_available(const struct TamgaLicenseFile *handle);
+TAMGA_API uintptr_t tamga_license_file_entitlement_count(const struct TamgaLicenseFile *handle);
+/** The entitlement CODE at `index` (sorted ascending), or NULL out of range. */
+TAMGA_API const char *tamga_license_file_entitlement_at(const struct TamgaLicenseFile *handle,
+                                                        uintptr_t index);
+
+/** The signed claims: `meta.iat`, and `meta.exp` (false when the file has
+ *  none -- it never expires). */
+TAMGA_API bool tamga_license_file_issued_at(const struct TamgaLicenseFile *handle, int64_t *out);
+TAMGA_API bool tamga_license_file_expires_at(const struct TamgaLicenseFile *handle, int64_t *out);
+
+/**
+ * The raw verified payload -- the whole decrypted `{"data": ..., "meta": ...}`
+ * document, compact -- as an owned string (free with tamga_string_free()).
+ * Anything the server signs in future is in here even before this SDK has an
+ * accessor for it.
+ */
+TAMGA_API enum TamgaErrorCode
+tamga_license_file_get_payload_json(const struct TamgaLicenseFile *handle, char **out_ptr,
+                                    uintptr_t *out_len);
+
+/** The machine's id (`data.id`), `license_id` and `policy_id`; NULL when the
+ *  field is absent, as it is in a file from an older server. */
+TAMGA_API const char *tamga_machine_file_id(const struct TamgaMachineFile *handle);
+TAMGA_API const char *tamga_machine_file_license_id(const struct TamgaMachineFile *handle);
+TAMGA_API const char *tamga_machine_file_policy_id(const struct TamgaMachineFile *handle);
+TAMGA_API const char *tamga_machine_file_owner_id(const struct TamgaMachineFile *handle);
+TAMGA_API const char *tamga_machine_file_group_id(const struct TamgaMachineFile *handle);
+TAMGA_API const char *tamga_machine_file_environment_id(const struct TamgaMachineFile *handle);
+TAMGA_API const char *tamga_machine_file_fingerprint(const struct TamgaMachineFile *handle);
+TAMGA_API bool tamga_machine_file_issued_at(const struct TamgaMachineFile *handle, int64_t *out);
+TAMGA_API bool tamga_machine_file_expires_at(const struct TamgaMachineFile *handle, int64_t *out);
+/** The raw verified payload; see tamga_license_file_get_payload_json(). */
+TAMGA_API enum TamgaErrorCode
+tamga_machine_file_get_payload_json(const struct TamgaMachineFile *handle, char **out_ptr,
+                                    uintptr_t *out_len);
 
 /* ======================================================================
  * Machine offline proof

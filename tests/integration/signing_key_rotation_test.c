@@ -37,7 +37,7 @@
 
 /* Before any fixture's exp, and past the skew tolerance so the expiry check is
  * genuinely exercised rather than short-circuited. */
-#define BEFORE_ANY_EXPIRY 1000
+#define BEFORE_ANY_EXPIRY 1787279129
 
 /* The Ed25519 machine fixture, from that directory's manifest.json. */
 static const char ED25519_KEY_B64[] = "AQAg/HkMCKUVnpDfZAVDWheJo2UmA6fiBHTUDgCFC0g=";

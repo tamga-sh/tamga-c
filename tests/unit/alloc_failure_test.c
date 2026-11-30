@@ -39,7 +39,7 @@
  * the fixture itself was issued with a one-hour ttl.
  */
 #define MACHINE_FIXTURE_PUBKEY_B64 "AQAg/HkMCKUVnpDfZAVDWheJo2UmA6fiBHTUDgCFC0g="
-#define MACHINE_FIXTURE_BEFORE_ANY_EXPIRY 0
+#define MACHINE_FIXTURE_BEFORE_ANY_EXPIRY 1787279129
 
 /* An operation to walk. Returns the library's status; out-params are freed
  * by the operation itself so a leak here is the library's, not the test's. */
@@ -163,8 +163,8 @@ static TamgaErrorCode verify_licence_file_with_key_set(void) {
             tamga_signing_key_set_add_json(set, document, (uintptr_t)written, NULL, NULL, NULL);
     }
     if (status == TAMGA_OK) {
-        status = tamga_license_file_verify_at_with_key_set(g_pem, g_pem_len, set, NULL, 0,
-                                                           &resource, NULL);
+        status = tamga_license_file_verify_at_with_key_set(
+            g_pem, g_pem_len, set, NULL, MACHINE_FIXTURE_BEFORE_ANY_EXPIRY, &resource, NULL);
         /*
          * The verdict must never be manufactured by an allocation failure. An
          * UNKNOWN_SIGNING_KEY here would mean a failed copy had been reported

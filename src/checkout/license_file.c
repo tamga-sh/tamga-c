@@ -6,12 +6,15 @@
 #include "checkout/claims.h"
 #include "checkout/key_set.h"
 #include "checkout/pem.h"
+#include "checkout/verify_options.h"
+#include "crypto/ct.h"
 #include "crypto/ed25519.h"
 #include "crypto/gcm.h"
 #include "crypto/hkdf.h"
 #include "tamga_error.h"
 #include "tamga_mem.h"
 #include "util/base64.h"
+#include "util/rfc3339.h"
 
 static const char TAMGA_LICENSE_PEM_BEGIN[] = "-----BEGIN LICENSE FILE-----";
 static const char TAMGA_LICENSE_PEM_END[] = "-----END LICENSE FILE-----";
@@ -184,15 +187,154 @@ static TamgaErrorCode tamga_license_parse_payload(const unsigned char *plaintext
                            (parse_error != NULL) ? parse_error : "unknown");
 }
 
-/* Everything after the signature has verified: the claims, the expiry check
- * and the copy of the resource. Consumes `payload` on every path. */
-static TamgaErrorCode tamga_license_finish(TamgaJson *payload, int64_t now_unix,
-                                           TamgaJson **out_resource, TamgaFileClaims *out_claims) {
+/* The signed payload must be {data: {attributes: {...}}, meta: {...}}. `strict`
+ * adds the two ids the server always signs; the older entry points do not
+ * demand them, so a file from before they existed still opens there. */
+static TamgaErrorCode tamga_license_check_shape(const TamgaJson *payload, bool strict) {
+    const TamgaJson *data = tamga_json_object_get(payload, "data");
+
+    if (data == NULL || tamga_json_type(data) != TAMGA_JSON_OBJECT) {
+        return tamga_error_set(TAMGA_ERR_INVALID_JSON, "the licence payload has no data object");
+    }
+    if (strict) {
+        if (tamga_payload_attributes(payload) == NULL) {
+            return tamga_error_set(TAMGA_ERR_INVALID_JSON,
+                                   "the licence payload has no attributes object");
+        }
+        if (tamga_payload_attribute_string(payload, "policy_id") == NULL ||
+            tamga_payload_attribute_string(payload, "product_id") == NULL) {
+            return tamga_error_set(TAMGA_ERR_INVALID_JSON,
+                                   "the licence payload does not carry policy_id and product_id");
+        }
+    }
+    return TAMGA_OK;
+}
+
+/* A plain file's signed `key` against the key the caller says it holds. An
+ * encrypted file already bound the key by decrypting under it. */
+static TamgaErrorCode tamga_license_check_key(const TamgaJson *payload, const char *license_key) {
+    const char *signed_key;
+    size_t signed_len;
+    size_t given_len;
+
+    signed_key = tamga_json_as_string(
+        tamga_json_object_get(tamga_payload_attributes(payload), "key"), &signed_len);
+    if (license_key == NULL || signed_key == NULL) {
+        return TAMGA_OK;
+    }
+    given_len = strlen(license_key);
+    if (given_len != signed_len || !tamga_ct_memeq(license_key, signed_key, given_len)) {
+        return tamga_error_set(TAMGA_ERR_LICENSE_KEY_MISMATCH,
+                               "the licence key does not match the one this plain licence file "
+                               "was issued for");
+    }
+    return TAMGA_OK;
+}
+
+static TamgaErrorCode tamga_license_check_scope(const TamgaJson *payload,
+                                                const TamgaVerifyOptions *options) {
+    const char *product = tamga_payload_attribute_string(payload, "product_id");
+    const char *policy = tamga_payload_attribute_string(payload, "policy_id");
+
+    if (options->expected_product_id != NULL &&
+        (product == NULL || strcmp(product, options->expected_product_id) != 0)) {
+        return tamga_error_set(TAMGA_ERR_PRODUCT_MISMATCH,
+                               "the licence file was issued for a different product");
+    }
+    if (options->expected_policy_id_count > 0u &&
+        !tamga_string_in_set(policy, options->expected_policy_ids,
+                             options->expected_policy_id_count)) {
+        return tamga_error_set(TAMGA_ERR_POLICY_MISMATCH,
+                               "the licence file's policy is not one this build accepts");
+    }
+    return TAMGA_OK;
+}
+
+/* The licence's own signed state. The file's `exp` says how long the FILE is
+ * good for; this says whether the LICENCE still is. */
+static TamgaErrorCode tamga_license_check_state(const TamgaJson *payload,
+                                                const TamgaVerifyOptions *options) {
+    const TamgaJson *attributes = tamga_payload_attributes(payload);
+    const TamgaJson *suspended = tamga_json_object_get(attributes, "suspended");
+    const TamgaJson *expiry = tamga_json_object_get(attributes, "expiry");
+    int64_t expires = 0;
+
+    if (options->skip_license_state) {
+        return TAMGA_OK;
+    }
+    if (tamga_json_bool_or(suspended, false)) {
+        return tamga_error_set(TAMGA_ERR_LICENSE_SUSPENDED, "the licence is suspended");
+    }
+    if (expiry != NULL && !tamga_json_is_null(expiry)) {
+        const char *text = tamga_json_as_string(expiry, NULL);
+
+        /* An expiry that cannot be read is not "no expiry". */
+        if (text == NULL || !tamga_rfc3339_parse(text, &expires)) {
+            return tamga_error_set(TAMGA_ERR_INVALID_JSON,
+                                   "the licence payload's expiry is not an RFC 3339 timestamp");
+        }
+        if (options->now_unix > expires &&
+            (options->now_unix - expires) > TAMGA_CLOCK_SKEW_TOLERANCE_SECONDS) {
+            return tamga_error_set(TAMGA_ERR_LICENSE_EXPIRED, "the licence has expired");
+        }
+    }
+    return TAMGA_OK;
+}
+
+static TamgaErrorCode tamga_license_check_entitlements(const TamgaJson *payload,
+                                                       const TamgaVerifyOptions *options) {
+    const TamgaJson *list;
+    size_t i;
+    size_t j;
+    size_t count;
+
+    if (options->required_entitlement_count == 0u) {
+        return TAMGA_OK;
+    }
+    list = tamga_json_object_get(tamga_payload_attributes(payload), "entitlements");
+    if (list == NULL || tamga_json_type(list) != TAMGA_JSON_ARRAY) {
+        return tamga_error_set(TAMGA_ERR_ENTITLEMENTS_UNAVAILABLE,
+                               "the licence file carries no signed entitlements, so none can be "
+                               "required of it");
+    }
+    count = tamga_json_array_len(list);
+    for (i = 0u; i < options->required_entitlement_count; i++) {
+        bool held = false;
+        const char *wanted = options->required_entitlements[i];
+
+        for (j = 0u; wanted != NULL && j < count && !held; j++) {
+            const char *code = tamga_json_as_string(tamga_json_array_at(list, j), NULL);
+            held = code != NULL && strcmp(code, wanted) == 0;
+        }
+        if (!held) {
+            return tamga_error_set(TAMGA_ERR_ENTITLEMENTS_MISSING,
+                                   "a required entitlement is not in the licence file");
+        }
+    }
+    return TAMGA_OK;
+}
+
+/*
+ * Everything after the signature has verified, in the order the header
+ * documents. Owns `payload`: it is handed back through `*out_payload` on
+ * success AND for the three verdicts that leave the verified file readable
+ * (TAMGA_ERR_EXPIRED, TAMGA_ERR_LICENSE_EXPIRED, TAMGA_ERR_LICENSE_SUSPENDED),
+ * and freed on every other failure.
+ */
+static TamgaErrorCode tamga_license_finish(TamgaJson *payload, bool encrypted,
+                                           const char *license_key, bool strict,
+                                           const TamgaVerifyOptions *options,
+                                           TamgaJson **out_payload, TamgaFileClaims *out_claims) {
     TamgaFileClaims claims;
-    const TamgaJson *data;
     TamgaErrorCode status;
 
     status = tamga_claims_read(tamga_json_object_get(payload, "meta"), &claims);
+    if (status == TAMGA_OK) {
+        status = tamga_license_check_shape(payload, strict);
+    }
+    if (status == TAMGA_OK && !encrypted) {
+        status = tamga_license_check_key(payload, license_key);
+    }
     if (status != TAMGA_OK) {
         tamga_json_free(payload);
         return status;
@@ -200,27 +342,40 @@ static TamgaErrorCode tamga_license_finish(TamgaJson *payload, int64_t now_unix,
 
     /*
      * The signature proves the file is authentic. It does not prove it is
-     * still valid -- that is this check, and skipping it is exactly what made
-     * v1 files permanent. The machine-file path runs the same check through
-     * the same helper, so the two grace periods cannot drift apart.
+     * still valid -- that is what these checks are, and skipping them is
+     * exactly what made v1 files permanent. The machine-file path runs the
+     * same helper, so the two grace periods cannot drift apart.
      */
-    if (tamga_claims_are_expired(&claims, now_unix)) {
+    status = tamga_check_file_times(&claims, options, "licence file");
+    if (status == TAMGA_ERR_EXPIRED) {
+        *out_payload = payload;
+        if (out_claims != NULL) {
+            *out_claims = claims;
+        }
+        return status;
+    }
+    if (status == TAMGA_OK) {
+        status = tamga_license_check_scope(payload, options);
+    }
+    if (status == TAMGA_OK) {
+        status = tamga_license_check_state(payload, options);
+        if (status == TAMGA_ERR_LICENSE_EXPIRED || status == TAMGA_ERR_LICENSE_SUSPENDED) {
+            *out_payload = payload;
+            if (out_claims != NULL) {
+                *out_claims = claims;
+            }
+            return status;
+        }
+    }
+    if (status == TAMGA_OK) {
+        status = tamga_license_check_entitlements(payload, options);
+    }
+    if (status != TAMGA_OK) {
         tamga_json_free(payload);
-        return tamga_error_set(TAMGA_ERR_EXPIRED,
-                               "the licence file is authentic but expired; check out a fresh one");
+        return status;
     }
 
-    data = tamga_json_object_get(payload, "data");
-    if (data == NULL || tamga_json_type(data) != TAMGA_JSON_OBJECT) {
-        tamga_json_free(payload);
-        return tamga_error_set(TAMGA_ERR_INVALID_JSON, "the licence payload has no data object");
-    }
-
-    *out_resource = tamga_json_clone(data);
-    tamga_json_free(payload);
-    if (*out_resource == NULL) {
-        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not copy the licence resource");
-    }
+    *out_payload = payload;
     if (out_claims != NULL) {
         *out_claims = claims;
     }
@@ -228,7 +383,7 @@ static TamgaErrorCode tamga_license_finish(TamgaJson *payload, int64_t now_unix,
 }
 
 /*
- * The shared body of both entry points. Exactly one of `ed25519_pubkey` and
+ * The shared body of every entry point. Exactly one of `ed25519_pubkey` and
  * `keys` is non-NULL, and on BOTH the signature is checked before a byte of
  * `enc` is decoded.
  *
@@ -241,13 +396,14 @@ static TamgaErrorCode tamga_license_finish(TamgaJson *payload, int64_t now_unix,
  * failed -- and nothing they produce is trusted: the one value read is the
  * `kid`, and it can only choose a LABEL, never a key. That parser is fuzzed,
  * depth-capped and length-capped for the same reason as before.
+ *
+ * `options` is already resolved (see tamga_verify_options_resolve()).
  */
-static TamgaErrorCode tamga_license_file_verify_core(const char *pem, size_t pem_len,
-                                                     const unsigned char *ed25519_pubkey,
-                                                     const TamgaSigningKeySet *keys,
-                                                     const char *license_key, int64_t now_unix,
-                                                     TamgaJson **out_resource,
-                                                     TamgaFileClaims *out_claims) {
+static TamgaErrorCode
+tamga_license_file_verify_core(const char *pem, size_t pem_len, const unsigned char *ed25519_pubkey,
+                               const TamgaSigningKeySet *keys, const char *license_key, bool strict,
+                               const TamgaVerifyOptions *options, TamgaJson **out_payload,
+                               TamgaFileClaims *out_claims) {
     TamgaErrorCode status;
     TamgaCert cert;
     bool encrypted = false;
@@ -258,10 +414,10 @@ static TamgaErrorCode tamga_license_file_verify_core(const char *pem, size_t pem
     TamgaJson *payload = NULL;
     bool verified;
 
-    if (pem == NULL || out_resource == NULL || (ed25519_pubkey == NULL && keys == NULL)) {
+    if (pem == NULL || out_payload == NULL || (ed25519_pubkey == NULL && keys == NULL)) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "a required argument was null");
     }
-    *out_resource = NULL;
+    *out_payload = NULL;
 
     status = tamga_license_open(pem, pem_len, &cert, &encrypted);
     if (status != TAMGA_OK) {
@@ -294,6 +450,14 @@ static TamgaErrorCode tamga_license_file_verify_core(const char *pem, size_t pem
         return tamga_error_set(TAMGA_ERR_SIGNATURE_INVALID,
                                "licence-file signature did not verify");
     }
+    /* After the signature, before a byte of enc is decoded: a plain file the
+     * caller refuses is never opened. */
+    if (verified && options->require_encrypted && !encrypted) {
+        tamga_cert_free(&cert);
+        return tamga_error_set(TAMGA_ERR_ENCRYPTION_REQUIRED,
+                               "this licence file is not encrypted, and the caller requires "
+                               "an encrypted one");
+    }
 
     /* Decoded only now: with the signature behind it, or -- on a key-set
      * failure -- solely so the kid can label the failure. */
@@ -317,7 +481,53 @@ static TamgaErrorCode tamga_license_file_verify_core(const char *pem, size_t pem
         tamga_json_free(payload);
         return status;
     }
-    return tamga_license_finish(payload, now_unix, out_resource, out_claims);
+    return tamga_license_finish(payload, encrypted, license_key, strict, options, out_payload,
+                                out_claims);
+}
+
+TamgaErrorCode
+tamga_license_file_verify_full(const char *pem, size_t pem_len, const unsigned char *ed25519_pubkey,
+                               const TamgaSigningKeySet *keys, const char *license_key, bool strict,
+                               const TamgaVerifyOptions *options, TamgaJson **out_payload,
+                               TamgaFileClaims *out_claims) {
+    if ((ed25519_pubkey == NULL) == (keys == NULL) || options == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT,
+                               "exactly one of a public key and a key set is required");
+    }
+    return tamga_license_file_verify_core(pem, pem_len, ed25519_pubkey, keys, license_key, strict,
+                                          options, out_payload, out_claims);
+}
+
+/* The older entry points hand back the `data` resource alone. */
+static TamgaErrorCode tamga_license_file_resource_only(const char *pem, size_t pem_len,
+                                                       const unsigned char *pubkey,
+                                                       const TamgaSigningKeySet *keys,
+                                                       const char *license_key, int64_t now_unix,
+                                                       TamgaJson **out_resource,
+                                                       TamgaFileClaims *out_claims) {
+    TamgaVerifyOptions options;
+    TamgaJson *payload = NULL;
+    TamgaErrorCode status;
+
+    if (out_resource == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "a required argument was null");
+    }
+    *out_resource = NULL;
+    tamga_verify_options_defaults(&options, now_unix);
+    status = tamga_license_file_verify_core(pem, pem_len, pubkey, keys, license_key, false,
+                                            &options, &payload, out_claims);
+    if (status != TAMGA_OK) {
+        /* Three verdicts keep the verified payload alive; this entry point has
+         * nowhere to hand it, so it is released. */
+        tamga_json_free(payload);
+        return status;
+    }
+    *out_resource = tamga_json_clone(tamga_json_object_get(payload, "data"));
+    tamga_json_free(payload);
+    if (*out_resource == NULL) {
+        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not copy the licence resource");
+    }
+    return TAMGA_OK;
 }
 
 TamgaErrorCode tamga_license_file_verify_at(const char *pem, size_t pem_len,
@@ -327,8 +537,8 @@ TamgaErrorCode tamga_license_file_verify_at(const char *pem, size_t pem_len,
     if (ed25519_pubkey == NULL) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "a required argument was null");
     }
-    return tamga_license_file_verify_core(pem, pem_len, ed25519_pubkey, NULL, license_key, now_unix,
-                                          out_resource, out_claims);
+    return tamga_license_file_resource_only(pem, pem_len, ed25519_pubkey, NULL, license_key,
+                                            now_unix, out_resource, out_claims);
 }
 
 TamgaErrorCode tamga_license_file_verify_at_with_key_set(const char *pem, size_t pem_len,
@@ -339,6 +549,6 @@ TamgaErrorCode tamga_license_file_verify_at_with_key_set(const char *pem, size_t
     if (keys == NULL) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "a key set is required");
     }
-    return tamga_license_file_verify_core(pem, pem_len, NULL, keys, license_key, now_unix,
-                                          out_resource, out_claims);
+    return tamga_license_file_resource_only(pem, pem_len, NULL, keys, license_key, now_unix,
+                                            out_resource, out_claims);
 }

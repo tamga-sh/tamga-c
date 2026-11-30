@@ -20,11 +20,13 @@
  */
 #include "tamga.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "checkout/key_set.h"
 #include "checkout/license_file.h"
 #include "checkout/machine_file.h"
+#include "checkout/verify_options.h"
 #include "crypto/hkdf.h"
 #include "crypto/sha256.h"
 #include "proof.h"
@@ -35,12 +37,19 @@
 #include "util/json.h"
 #include "util/rfc3339.h"
 
+/* A handle owns the WHOLE verified payload, `{data, meta}`; `resource` is the
+ * `data` member inside it, borrowed. Keeping the payload is what lets a field
+ * the SDK has no accessor for yet still be read. */
 struct TamgaLicenseFile {
-    TamgaJson *resource;
+    TamgaJson *payload;
+    const TamgaJson *resource;
+    TamgaFileClaims claims;
 };
 
 struct TamgaMachineFile {
-    TamgaJson *resource;
+    TamgaJson *payload;
+    const TamgaJson *resource;
+    TamgaFileClaims claims;
 };
 
 /* Shared bounds check for every (pointer, length) pair crossing the boundary.
@@ -222,97 +231,133 @@ static TamgaErrorCode tamga_resource_to_json(const TamgaJson *resource, char **o
 
 /* --- licence file ------------------------------------------------------- */
 
-TamgaErrorCode tamga_license_file_verify(const char *pem, uintptr_t pem_len,
-                                         const uint8_t *ed25519_pubkey, const char *license_key,
-                                         struct TamgaLicenseFile **out_handle) {
-    TamgaErrorCode status;
-    TamgaJson *resource = NULL;
-    struct TamgaLicenseFile *handle;
-    int64_t now_unix = 0;
+/* Wraps a verified payload in a handle, consuming it on every path. */
+static TamgaErrorCode tamga_license_handle_new(TamgaJson *payload, const TamgaFileClaims *claims,
+                                               struct TamgaLicenseFile **out_handle) {
+    struct TamgaLicenseFile *handle = (struct TamgaLicenseFile *)tamga_calloc(1u, sizeof(*handle));
 
-    tamga_error_clear();
+    if (handle == NULL) {
+        tamga_json_free(payload);
+        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not allocate the handle");
+    }
+    handle->payload = payload;
+    handle->resource = tamga_json_object_get(payload, "data");
+    handle->claims = *claims;
+    *out_handle = handle;
+    return TAMGA_OK;
+}
+
+static TamgaErrorCode tamga_machine_handle_new(TamgaJson *payload, const TamgaFileClaims *claims,
+                                               struct TamgaMachineFile **out_handle) {
+    struct TamgaMachineFile *handle = (struct TamgaMachineFile *)tamga_calloc(1u, sizeof(*handle));
+
+    if (handle == NULL) {
+        tamga_json_free(payload);
+        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not allocate the handle");
+    }
+    handle->payload = payload;
+    handle->resource = tamga_json_object_get(payload, "data");
+    handle->claims = *claims;
+    *out_handle = handle;
+    return TAMGA_OK;
+}
+
+/* The three licence verdicts that leave a verified file readable. */
+static bool tamga_license_verdict_keeps_file(TamgaErrorCode status) {
+    return status == TAMGA_ERR_EXPIRED || status == TAMGA_ERR_LICENSE_EXPIRED ||
+           status == TAMGA_ERR_LICENSE_SUSPENDED;
+}
+
+/*
+ * The one body behind every licence-file entry point. `options` is the
+ * caller's (or NULL), `strict` demands the signed ids, and exactly one of
+ * `pubkey` and `keys` is set.
+ */
+static TamgaErrorCode tamga_license_verify_entry(const char *pem, uintptr_t pem_len,
+                                                 const uint8_t *pubkey,
+                                                 const struct TamgaSigningKeySet *keys,
+                                                 const char *license_key, bool strict,
+                                                 const TamgaVerifyOptions *options,
+                                                 struct TamgaLicenseFile **out_handle) {
+    TamgaErrorCode status;
+    TamgaVerifyOptions resolved;
+    TamgaJson *payload = NULL;
+    TamgaFileClaims claims;
+    TamgaErrorCode verdict;
 
     status = tamga_check_span(pem, (size_t)pem_len, "pem");
     if (status != TAMGA_OK) {
         return status;
     }
-    if (ed25519_pubkey == NULL) {
-        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "ed25519_pubkey must not be null");
-    }
     if (out_handle == NULL) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "out_handle must not be null");
     }
     *out_handle = NULL;
+    memset(&claims, 0, sizeof(claims));
 
-    if (!tamga_time_now_unix(&now_unix)) {
-        /* Refusing beats guessing: the only thing `now` is used for is the
-         * expiry check, and any substituted value silently decides it. */
-        return tamga_error_set(TAMGA_ERR_UNKNOWN,
-                               "the system clock could not be read, so the file's expiry "
-                               "could not be checked");
-    }
-
-    status = tamga_license_file_verify_at(pem, (size_t)pem_len, ed25519_pubkey, license_key,
-                                          now_unix, &resource, NULL);
+    status = tamga_verify_options_resolve(options, &resolved);
     if (status != TAMGA_OK) {
         return status;
     }
-
-    handle = (struct TamgaLicenseFile *)tamga_calloc(1u, sizeof(*handle));
-    if (handle == NULL) {
-        tamga_json_free(resource);
-        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not allocate the handle");
+    verdict = tamga_license_file_verify_full(pem, (size_t)pem_len, pubkey, keys, license_key,
+                                             strict, &resolved, &payload, &claims);
+    if (verdict == TAMGA_OK) {
+        return tamga_license_handle_new(payload, &claims, out_handle);
     }
-    handle->resource = resource;
-    *out_handle = handle;
-    return TAMGA_OK;
+    /* Only the options-taking entry points hand the file back: the older ones
+     * promised a NULL handle on every failure, and that promise is part of
+     * the frozen ABI harness. */
+    if (strict && tamga_license_verdict_keeps_file(verdict) && payload != NULL) {
+        /* The message belongs to the verdict; building the handle must not
+         * replace it, and a failure to build it is the less useful news. */
+        char saved[256];
+
+        (void)snprintf(saved, sizeof(saved), "%s", tamga_last_error_message());
+        if (tamga_license_handle_new(payload, &claims, out_handle) != TAMGA_OK) {
+            *out_handle = NULL;
+        }
+        return tamga_error_set(verdict, "%s", saved);
+    }
+    tamga_json_free(payload);
+    return verdict;
+}
+
+TamgaErrorCode tamga_license_file_verify(const char *pem, uintptr_t pem_len,
+                                         const uint8_t *ed25519_pubkey, const char *license_key,
+                                         struct TamgaLicenseFile **out_handle) {
+    tamga_error_clear();
+    if (ed25519_pubkey == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "ed25519_pubkey must not be null");
+    }
+    return tamga_license_verify_entry(pem, pem_len, ed25519_pubkey, NULL, license_key, false, NULL,
+                                      out_handle);
 }
 
 TamgaErrorCode tamga_license_file_verify_with_key_set(const char *pem, uintptr_t pem_len,
                                                       const struct TamgaSigningKeySet *keys,
                                                       const char *license_key,
                                                       struct TamgaLicenseFile **out_handle) {
-    TamgaErrorCode status;
-    TamgaJson *resource = NULL;
-    struct TamgaLicenseFile *handle;
-    int64_t now_unix = 0;
-
     tamga_error_clear();
-
-    status = tamga_check_span(pem, (size_t)pem_len, "pem");
-    if (status != TAMGA_OK) {
-        return status;
-    }
     if (keys == NULL) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "keys must not be null");
     }
-    if (out_handle == NULL) {
-        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "out_handle must not be null");
-    }
-    *out_handle = NULL;
+    return tamga_license_verify_entry(pem, pem_len, NULL, keys, license_key, false, NULL,
+                                      out_handle);
+}
 
-    if (!tamga_time_now_unix(&now_unix)) {
-        /* Refusing beats guessing: the only thing `now` is used for is the
-         * expiry check, and any substituted value silently decides it. */
-        return tamga_error_set(TAMGA_ERR_UNKNOWN,
-                               "the system clock could not be read, so the file's expiry "
-                               "could not be checked");
+TamgaErrorCode tamga_license_file_verify_ex(const char *pem, uintptr_t pem_len,
+                                            const uint8_t *ed25519_pubkey,
+                                            const struct TamgaSigningKeySet *keys,
+                                            const char *license_key,
+                                            const TamgaVerifyOptions *options,
+                                            struct TamgaLicenseFile **out_handle) {
+    tamga_error_clear();
+    if ((ed25519_pubkey == NULL) == (keys == NULL)) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT,
+                               "exactly one of ed25519_pubkey and keys must be given");
     }
-
-    status = tamga_license_file_verify_at_with_key_set(pem, (size_t)pem_len, keys, license_key,
-                                                       now_unix, &resource, NULL);
-    if (status != TAMGA_OK) {
-        return status;
-    }
-
-    handle = (struct TamgaLicenseFile *)tamga_calloc(1u, sizeof(*handle));
-    if (handle == NULL) {
-        tamga_json_free(resource);
-        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not allocate the handle");
-    }
-    handle->resource = resource;
-    *out_handle = handle;
-    return TAMGA_OK;
+    return tamga_license_verify_entry(pem, pem_len, ed25519_pubkey, keys, license_key, true,
+                                      options, out_handle);
 }
 
 TamgaErrorCode tamga_license_file_get_json(const struct TamgaLicenseFile *handle, char **out_ptr,
@@ -324,6 +369,15 @@ TamgaErrorCode tamga_license_file_get_json(const struct TamgaLicenseFile *handle
     return tamga_resource_to_json(handle->resource, out_ptr, out_len);
 }
 
+TamgaErrorCode tamga_license_file_get_payload_json(const struct TamgaLicenseFile *handle,
+                                                   char **out_ptr, uintptr_t *out_len) {
+    tamga_error_clear();
+    if (handle == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "handle must not be null");
+    }
+    return tamga_resource_to_json(handle->payload, out_ptr, out_len);
+}
+
 void tamga_license_file_free(struct TamgaLicenseFile *handle) {
     /* Null is a documented no-op. Double-free is documented undefined
      * behaviour and intentionally unguarded: a guard would hide the caller
@@ -331,108 +385,201 @@ void tamga_license_file_free(struct TamgaLicenseFile *handle) {
     if (handle == NULL) {
         return;
     }
-    tamga_json_free(handle->resource);
+    tamga_json_free(handle->payload);
     tamga_secure_free(handle, sizeof(*handle));
 }
 
+/* The attribute named `name`, as a borrowed string or NULL. */
+static const char *tamga_file_attribute_string(const TamgaJson *payload, const char *name) {
+    return (payload == NULL) ? NULL : tamga_payload_attribute_string(payload, name);
+}
+
+const char *tamga_license_file_id(const struct TamgaLicenseFile *handle) {
+    return (handle == NULL) ? NULL : tamga_payload_data_id(handle->payload);
+}
+
+const char *tamga_license_file_product_id(const struct TamgaLicenseFile *handle) {
+    return tamga_file_attribute_string((handle == NULL) ? NULL : handle->payload, "product_id");
+}
+
+const char *tamga_license_file_policy_id(const struct TamgaLicenseFile *handle) {
+    return tamga_file_attribute_string((handle == NULL) ? NULL : handle->payload, "policy_id");
+}
+
+const char *tamga_license_file_owner_id(const struct TamgaLicenseFile *handle) {
+    return tamga_file_attribute_string((handle == NULL) ? NULL : handle->payload, "owner_id");
+}
+
+const char *tamga_license_file_group_id(const struct TamgaLicenseFile *handle) {
+    return tamga_file_attribute_string((handle == NULL) ? NULL : handle->payload, "group_id");
+}
+
+const char *tamga_license_file_environment_id(const struct TamgaLicenseFile *handle) {
+    return tamga_file_attribute_string((handle == NULL) ? NULL : handle->payload, "environment_id");
+}
+
+static bool tamga_file_attribute_int(const TamgaJson *payload, const char *name, int64_t *out) {
+    int64_t value = 0;
+
+    if (payload == NULL || out == NULL ||
+        !tamga_json_as_int(tamga_json_object_get(tamga_payload_attributes(payload), name),
+                           &value)) {
+        return false;
+    }
+    *out = value;
+    return true;
+}
+
+bool tamga_license_file_max_cores(const struct TamgaLicenseFile *handle, int64_t *out) {
+    return tamga_file_attribute_int((handle == NULL) ? NULL : handle->payload, "max_cores", out);
+}
+
+bool tamga_license_file_max_memory(const struct TamgaLicenseFile *handle, int64_t *out) {
+    return tamga_file_attribute_int((handle == NULL) ? NULL : handle->payload, "max_memory", out);
+}
+
+bool tamga_license_file_max_disk(const struct TamgaLicenseFile *handle, int64_t *out) {
+    return tamga_file_attribute_int((handle == NULL) ? NULL : handle->payload, "max_disk", out);
+}
+
+bool tamga_license_file_max_processes(const struct TamgaLicenseFile *handle, int64_t *out) {
+    return tamga_file_attribute_int((handle == NULL) ? NULL : handle->payload, "max_processes",
+                                    out);
+}
+
+static const TamgaJson *tamga_license_entitlements(const struct TamgaLicenseFile *handle) {
+    const TamgaJson *list;
+
+    if (handle == NULL) {
+        return NULL;
+    }
+    list = tamga_json_object_get(tamga_payload_attributes(handle->payload), "entitlements");
+    return (tamga_json_type(list) == TAMGA_JSON_ARRAY) ? list : NULL;
+}
+
+bool tamga_license_file_entitlements_available(const struct TamgaLicenseFile *handle) {
+    return tamga_license_entitlements(handle) != NULL;
+}
+
+uintptr_t tamga_license_file_entitlement_count(const struct TamgaLicenseFile *handle) {
+    return (uintptr_t)tamga_json_array_len(tamga_license_entitlements(handle));
+}
+
+const char *tamga_license_file_entitlement_at(const struct TamgaLicenseFile *handle,
+                                              uintptr_t index) {
+    return tamga_json_as_string(
+        tamga_json_array_at(tamga_license_entitlements(handle), (size_t)index), NULL);
+}
+
+bool tamga_license_file_issued_at(const struct TamgaLicenseFile *handle, int64_t *out) {
+    if (handle == NULL || out == NULL) {
+        return false;
+    }
+    *out = handle->claims.issued_at;
+    return true;
+}
+
+bool tamga_license_file_expires_at(const struct TamgaLicenseFile *handle, int64_t *out) {
+    if (handle == NULL || out == NULL || !handle->claims.has_expiry) {
+        return false;
+    }
+    *out = handle->claims.expiry;
+    return true;
+}
+
 /* --- machine file ------------------------------------------------------- */
+
+static TamgaErrorCode tamga_machine_verify_entry(const char *pem, uintptr_t pem_len,
+                                                 uint32_t scheme, const uint8_t *pubkey,
+                                                 uintptr_t pubkey_len,
+                                                 const struct TamgaSigningKeySet *keys,
+                                                 const char *license_key, const char *fingerprint,
+                                                 bool strict, const TamgaVerifyOptions *options,
+                                                 struct TamgaMachineFile **out_handle) {
+    TamgaErrorCode status;
+    TamgaVerifyOptions resolved;
+    TamgaJson *payload = NULL;
+    TamgaFileClaims claims;
+    TamgaErrorCode verdict;
+
+    status = tamga_check_span(pem, (size_t)pem_len, "pem");
+    if (status != TAMGA_OK) {
+        return status;
+    }
+    if (pubkey != NULL) {
+        status = tamga_check_span(pubkey, (size_t)pubkey_len, "pubkey");
+        if (status != TAMGA_OK) {
+            return status;
+        }
+    }
+    if (out_handle == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "out_handle must not be null");
+    }
+    *out_handle = NULL;
+    memset(&claims, 0, sizeof(claims));
+
+    status = tamga_verify_options_resolve(options, &resolved);
+    if (status != TAMGA_OK) {
+        return status;
+    }
+    /* `scheme` arrives as a raw uint32_t rather than the enum type on
+     * purpose: a C enum has no validity range at the ABI level, so a stale
+     * header or a buggy binding can pass anything. It is validated inside. */
+    verdict = tamga_machine_file_verify_full(pem, (size_t)pem_len, scheme, pubkey,
+                                             (size_t)pubkey_len, keys, license_key, fingerprint,
+                                             strict, &resolved, &payload, &claims);
+    if (verdict == TAMGA_OK) {
+        return tamga_machine_handle_new(payload, &claims, out_handle);
+    }
+    if (strict && verdict == TAMGA_ERR_EXPIRED && payload != NULL) {
+        char saved[256];
+
+        (void)snprintf(saved, sizeof(saved), "%s", tamga_last_error_message());
+        if (tamga_machine_handle_new(payload, &claims, out_handle) != TAMGA_OK) {
+            *out_handle = NULL;
+        }
+        return tamga_error_set(verdict, "%s", saved);
+    }
+    tamga_json_free(payload);
+    return verdict;
+}
 
 TamgaErrorCode tamga_machine_file_verify(const char *pem, uintptr_t pem_len, uint32_t scheme,
                                          const uint8_t *pubkey, uintptr_t pubkey_len,
                                          const char *license_key, const char *fingerprint,
                                          struct TamgaMachineFile **out_handle) {
-    TamgaErrorCode status;
-    TamgaJson *resource = NULL;
-    struct TamgaMachineFile *handle;
-    int64_t now_unix = 0;
-
     tamga_error_clear();
-
-    status = tamga_check_span(pem, (size_t)pem_len, "pem");
-    if (status != TAMGA_OK) {
-        return status;
+    if (pubkey == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "pubkey must not be null");
     }
-    status = tamga_check_span(pubkey, (size_t)pubkey_len, "pubkey");
-    if (status != TAMGA_OK) {
-        return status;
-    }
-    if (out_handle == NULL) {
-        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "out_handle must not be null");
-    }
-    *out_handle = NULL;
-
-    if (!tamga_time_now_unix(&now_unix)) {
-        /* Refusing beats guessing: the only thing `now` is used for is the
-         * expiry check, and any substituted value silently decides it. */
-        return tamga_error_set(TAMGA_ERR_UNKNOWN,
-                               "the system clock could not be read, so the file's expiry "
-                               "could not be checked");
-    }
-
-    /* `scheme` arrives as a raw uint32_t rather than the enum type on
-     * purpose: a C enum has no validity range at the ABI level, so a stale
-     * header or a buggy binding can pass anything. It is validated inside. */
-    status = tamga_machine_file_verify_at(pem, (size_t)pem_len, scheme, pubkey, (size_t)pubkey_len,
-                                          license_key, fingerprint, now_unix, &resource, NULL);
-    if (status != TAMGA_OK) {
-        return status;
-    }
-
-    handle = (struct TamgaMachineFile *)tamga_calloc(1u, sizeof(*handle));
-    if (handle == NULL) {
-        tamga_json_free(resource);
-        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not allocate the handle");
-    }
-    handle->resource = resource;
-    *out_handle = handle;
-    return TAMGA_OK;
+    return tamga_machine_verify_entry(pem, pem_len, scheme, pubkey, pubkey_len, NULL, license_key,
+                                      fingerprint, false, NULL, out_handle);
 }
 
 TamgaErrorCode tamga_machine_file_verify_with_key_set(
     const char *pem, uintptr_t pem_len, uint32_t scheme, const struct TamgaSigningKeySet *keys,
     const char *license_key, const char *fingerprint, struct TamgaMachineFile **out_handle) {
-    TamgaErrorCode status;
-    TamgaJson *resource = NULL;
-    struct TamgaMachineFile *handle;
-    int64_t now_unix = 0;
-
     tamga_error_clear();
-
-    status = tamga_check_span(pem, (size_t)pem_len, "pem");
-    if (status != TAMGA_OK) {
-        return status;
-    }
     if (keys == NULL) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "keys must not be null");
     }
-    if (out_handle == NULL) {
-        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "out_handle must not be null");
-    }
-    *out_handle = NULL;
+    return tamga_machine_verify_entry(pem, pem_len, scheme, NULL, 0u, keys, license_key,
+                                      fingerprint, false, NULL, out_handle);
+}
 
-    if (!tamga_time_now_unix(&now_unix)) {
-        return tamga_error_set(TAMGA_ERR_UNKNOWN,
-                               "the system clock could not be read, so the file's expiry "
-                               "could not be checked");
+TamgaErrorCode tamga_machine_file_verify_ex(const char *pem, uintptr_t pem_len, uint32_t scheme,
+                                            const uint8_t *pubkey, uintptr_t pubkey_len,
+                                            const struct TamgaSigningKeySet *keys,
+                                            const char *license_key, const char *fingerprint,
+                                            const TamgaVerifyOptions *options,
+                                            struct TamgaMachineFile **out_handle) {
+    tamga_error_clear();
+    if ((pubkey == NULL) == (keys == NULL)) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT,
+                               "exactly one of pubkey and keys must be given");
     }
-
-    /* `scheme` is a raw uint32_t here for the same reason it is on
-     * tamga_machine_file_verify(): a C enum has no validity range at the ABI
-     * level. It is validated inside, where the Ed25519-only rule also lives. */
-    status = tamga_machine_file_verify_at_with_key_set(
-        pem, (size_t)pem_len, scheme, keys, license_key, fingerprint, now_unix, &resource, NULL);
-    if (status != TAMGA_OK) {
-        return status;
-    }
-
-    handle = (struct TamgaMachineFile *)tamga_calloc(1u, sizeof(*handle));
-    if (handle == NULL) {
-        tamga_json_free(resource);
-        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not allocate the handle");
-    }
-    handle->resource = resource;
-    *out_handle = handle;
-    return TAMGA_OK;
+    return tamga_machine_verify_entry(pem, pem_len, scheme, pubkey, pubkey_len, keys, license_key,
+                                      fingerprint, true, options, out_handle);
 }
 
 TamgaErrorCode tamga_machine_file_get_json(const struct TamgaMachineFile *handle, char **out_ptr,
@@ -444,12 +591,154 @@ TamgaErrorCode tamga_machine_file_get_json(const struct TamgaMachineFile *handle
     return tamga_resource_to_json(handle->resource, out_ptr, out_len);
 }
 
+TamgaErrorCode tamga_machine_file_get_payload_json(const struct TamgaMachineFile *handle,
+                                                   char **out_ptr, uintptr_t *out_len) {
+    tamga_error_clear();
+    if (handle == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "handle must not be null");
+    }
+    return tamga_resource_to_json(handle->payload, out_ptr, out_len);
+}
+
 void tamga_machine_file_free(struct TamgaMachineFile *handle) {
     if (handle == NULL) {
         return;
     }
-    tamga_json_free(handle->resource);
+    tamga_json_free(handle->payload);
     tamga_secure_free(handle, sizeof(*handle));
+}
+
+const char *tamga_machine_file_id(const struct TamgaMachineFile *handle) {
+    return (handle == NULL) ? NULL : tamga_payload_data_id(handle->payload);
+}
+
+const char *tamga_machine_file_license_id(const struct TamgaMachineFile *handle) {
+    return tamga_file_attribute_string((handle == NULL) ? NULL : handle->payload, "license_id");
+}
+
+const char *tamga_machine_file_policy_id(const struct TamgaMachineFile *handle) {
+    return tamga_file_attribute_string((handle == NULL) ? NULL : handle->payload, "policy_id");
+}
+
+const char *tamga_machine_file_owner_id(const struct TamgaMachineFile *handle) {
+    return tamga_file_attribute_string((handle == NULL) ? NULL : handle->payload, "owner_id");
+}
+
+const char *tamga_machine_file_group_id(const struct TamgaMachineFile *handle) {
+    return tamga_file_attribute_string((handle == NULL) ? NULL : handle->payload, "group_id");
+}
+
+const char *tamga_machine_file_environment_id(const struct TamgaMachineFile *handle) {
+    return tamga_file_attribute_string((handle == NULL) ? NULL : handle->payload, "environment_id");
+}
+
+const char *tamga_machine_file_fingerprint(const struct TamgaMachineFile *handle) {
+    return tamga_file_attribute_string((handle == NULL) ? NULL : handle->payload, "fingerprint");
+}
+
+bool tamga_machine_file_issued_at(const struct TamgaMachineFile *handle, int64_t *out) {
+    if (handle == NULL || out == NULL) {
+        return false;
+    }
+    *out = handle->claims.issued_at;
+    return true;
+}
+
+bool tamga_machine_file_expires_at(const struct TamgaMachineFile *handle, int64_t *out) {
+    if (handle == NULL || out == NULL || !handle->claims.has_expiry) {
+        return false;
+    }
+    *out = handle->claims.expiry;
+    return true;
+}
+
+/* --- licence + machine, together ---------------------------------------- */
+
+void tamga_verify_options_init(TamgaVerifyOptions *options) {
+    if (options != NULL) {
+        tamga_verify_options_defaults(options, 0);
+    }
+}
+
+TamgaErrorCode tamga_verify_license_and_machine(const char *license_pem, uintptr_t license_pem_len,
+                                                const char *machine_pem, uintptr_t machine_pem_len,
+                                                const char *license_key, const char *fingerprint,
+                                                const struct TamgaSigningKeySet *keys,
+                                                const TamgaVerifyOptions *options,
+                                                struct TamgaLicenseFile **out_license,
+                                                struct TamgaMachineFile **out_machine) {
+    TamgaErrorCode status;
+    TamgaVerifyOptions licence_options;
+    TamgaVerifyOptions machine_options;
+    struct TamgaLicenseFile *licence = NULL;
+    struct TamgaMachineFile *machine = NULL;
+    const char *licence_id;
+    const char *licence_policy;
+    const char *machine_policy;
+    const char *machine_licence;
+
+    tamga_error_clear();
+    if (keys == NULL || fingerprint == NULL || out_license == NULL || out_machine == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT,
+                               "keys, fingerprint, out_license and out_machine are required");
+    }
+    *out_license = NULL;
+    *out_machine = NULL;
+
+    status = tamga_verify_options_resolve(options, &licence_options);
+    if (status != TAMGA_OK) {
+        return status;
+    }
+    /* Both files are judged at the same instant, and the licence's own
+     * expectations never leak onto the machine file or the reverse. */
+    machine_options = licence_options;
+    machine_options.expected_product_id = NULL;
+    machine_options.required_entitlements = NULL;
+    machine_options.required_entitlement_count = 0u;
+    machine_options.skip_license_state = true;
+
+    status = tamga_license_verify_entry(license_pem, license_pem_len, NULL, keys, license_key, true,
+                                        &licence_options, &licence);
+    if (status != TAMGA_OK) {
+        /* The three verdicts that keep the file readable keep it here too. */
+        *out_license = licence;
+        return status;
+    }
+    licence_id = tamga_license_file_id(licence);
+    licence_policy = tamga_license_file_policy_id(licence);
+    if (licence_id == NULL) {
+        tamga_license_file_free(licence);
+        return tamga_error_set(TAMGA_ERR_INVALID_JSON, "the licence payload carries no id");
+    }
+    machine_options.expected_license_id = licence_id;
+
+    status = tamga_machine_verify_entry(machine_pem, machine_pem_len,
+                                        (uint32_t)TAMGA_SCHEME_ED25519_SIGN, NULL, 0u, keys,
+                                        license_key, fingerprint, true, &machine_options, &machine);
+    if (status != TAMGA_OK) {
+        tamga_machine_file_free(machine);
+        tamga_license_file_free(licence);
+        return status;
+    }
+    machine_licence = tamga_machine_file_license_id(machine);
+    machine_policy = tamga_machine_file_policy_id(machine);
+    if (machine_licence == NULL || strcmp(machine_licence, licence_id) != 0) {
+        status = tamga_error_set(TAMGA_ERR_LICENSE_MISMATCH,
+                                 "the machine file belongs to a different licence");
+    } else if (machine_policy == NULL || licence_policy == NULL ||
+               strcmp(machine_policy, licence_policy) != 0) {
+        status = tamga_error_set(TAMGA_ERR_POLICY_MISMATCH,
+                                 "the machine file's policy is not the licence's policy");
+    }
+    if (status != TAMGA_OK) {
+        tamga_machine_file_free(machine);
+        tamga_license_file_free(licence);
+        return status;
+    }
+
+    *out_license = licence;
+    *out_machine = machine;
+    return TAMGA_OK;
 }
 
 /* --- offline proof ------------------------------------------------------ */
