@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.0](https://github.com/tamga-sh/tamga-c/compare/v1.3.5...v1.4.0) (2026-11-30)
+
+
+### Features
+
+* pin offline files and online validation to a product, machine and moment (2026-11 hardening) ([#46](https://github.com/tamga-sh/tamga-c/issues/46)) ([ee35a16](https://github.com/tamga-sh/tamga-c/commit/ee35a16407fb4139a7d6702b34ca4f5f3b029acf))
+
 ## [1.3.5](https://github.com/tamga-sh/tamga-c/compare/v1.3.4...v1.3.5) (2026-09-12)
 
 
