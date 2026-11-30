@@ -33,6 +33,19 @@ static bool load(const char *relative, char *out) {
     }
     len = fread(out, 1u, DOC_CAP - 1u, file);
     (void)fclose(file);
+    /* A Windows checkout may convert line endings; the phrases below span
+     * lines, so compare without the carriage returns. */
+    {
+        size_t read_at;
+        size_t write_at = 0u;
+
+        for (read_at = 0u; read_at < len; read_at++) {
+            if (out[read_at] != '\r') {
+                out[write_at++] = out[read_at];
+            }
+        }
+        len = write_at;
+    }
     out[len] = '\0';
     return len > 0u;
 }
