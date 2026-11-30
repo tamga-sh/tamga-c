@@ -181,9 +181,84 @@ TT_TEST(offline_proof_v2_binds_the_dataset_and_the_machine) {
     tamga_json_free(vectors);
 }
 
+/* Proofs a server would never mint: the payload's own fields are still
+ * untrusted shape after the signature passes. */
+static TamgaErrorCode verify_fixture_proof(const char *name, int64_t now) {
+    TamgaJson *vectors = load_vectors("offline-proof-v2.json");
+    const TamgaJson *expected = tamga_json_object_get(vectors, "expected");
+    TamgaSigningKeySet *keys = key_set_of(vectors, "public_key_b64");
+    TamgaProofV2Options options;
+    char path[128];
+    char proof[4096];
+    size_t len;
+    TamgaErrorCode status = TAMGA_ERR_UNKNOWN;
+
+    (void)snprintf(path, sizeof(path), "hardening/%s", name);
+    len = tt_read_fixture(path, (unsigned char *)proof, sizeof(proof) - 1u);
+    if (vectors != NULL && keys != NULL && len != (size_t)-1) {
+        proof[len] = '\0';
+        tamga_proof_v2_options_init(&options);
+        options.expected_account_id = str(expected, "account_id");
+        options.expected_machine_id = str(expected, "machine_id");
+        options.expected_fingerprint = str(expected, "fingerprint");
+        options.max_age_seconds = TAMGA_PROOF_MAX_AGE_UNLIMITED;
+        options.now_unix = now;
+        status = tamga_offline_proof_v2_verify(proof, keys, &options, NULL);
+    }
+    tamga_signing_key_set_free(keys);
+    tamga_json_free(vectors);
+    return status;
+}
+
+TT_TEST(offline_proof_v2_treats_signed_fields_as_untrusted_shape) {
+    /* iat near INT64_MIN would overflow the age arithmetic and read as fresh. */
+    TT_ASSERT_EQ_INT(verify_fixture_proof("proof_negative_iat.txt", CREATED),
+                     TAMGA_ERR_INVALID_JSON);
+    /* suspended as a string, and no licence object: not "not suspended". */
+    TT_ASSERT_EQ_INT(verify_fixture_proof("proof_suspended_is_a_string.txt", CREATED),
+                     TAMGA_ERR_INVALID_JSON);
+    TT_ASSERT_EQ_INT(verify_fixture_proof("proof_no_license.txt", CREATED), TAMGA_ERR_INVALID_JSON);
+    /* A signed account id with an embedded NUL does not equal its prefix. */
+    TT_ASSERT_EQ_INT(verify_fixture_proof("proof_nul_in_account.txt", CREATED),
+                     TAMGA_ERR_PROOF_MISMATCH);
+}
+
+TT_TEST(offline_proof_v2_refuses_a_negative_clock_and_a_cut_struct_and_clears_its_output) {
+    TamgaJson *vectors = load_vectors("offline-proof-v2.json");
+    const TamgaJson *entry = tamga_json_array_at(tamga_json_object_get(vectors, "cases"), 0u);
+    const TamgaJson *expected = tamga_json_object_get(vectors, "expected");
+    TamgaSigningKeySet *keys = key_set_of(vectors, "public_key_b64");
+    TamgaProofV2Options options;
+    char *payload = (char *)(uintptr_t)1u; /* garbage a caller might free on error */
+
+    TT_ASSERT_NOT_NULL(keys);
+    tamga_proof_v2_options_init(&options);
+    options.expected_account_id = str(expected, "account_id");
+    options.expected_machine_id = str(expected, "machine_id");
+    options.expected_fingerprint = str(expected, "fingerprint");
+    options.max_age_seconds = 86400;
+    options.now_unix = -5;
+    TT_ASSERT_EQ_INT(tamga_offline_proof_v2_verify(str(entry, "proof"), keys, &options, &payload),
+                     TAMGA_ERR_LENGTH_INVALID);
+    TT_ASSERT_NULL(payload);
+    options.now_unix = CREATED + 60;
+    options.struct_size = sizeof(size_t) + 3u;
+    TT_ASSERT_EQ_INT(tamga_offline_proof_v2_verify(str(entry, "proof"), keys, &options, NULL),
+                     TAMGA_ERR_LENGTH_INVALID);
+    /* Cleared even when an argument is missing. */
+    payload = (char *)(uintptr_t)1u;
+    TT_ASSERT_EQ_INT(tamga_offline_proof_v2_verify(NULL, keys, &options, &payload),
+                     TAMGA_ERR_NULL_ARGUMENT);
+    TT_ASSERT_NULL(payload);
+    tamga_signing_key_set_free(keys);
+    tamga_json_free(vectors);
+}
+
 int main(void) {
     TT_RUN(offline_proof_v2_vectors);
     TT_RUN(offline_proof_v2_demands_an_explicit_max_age_and_expectations);
     TT_RUN(offline_proof_v2_binds_the_dataset_and_the_machine);
+    TT_RUN(offline_proof_v2_treats_signed_fields_as_untrusted_shape);
+    TT_RUN(offline_proof_v2_refuses_a_negative_clock_and_a_cut_struct_and_clears_its_output);
     return TT_SUMMARY();
 }

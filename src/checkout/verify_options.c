@@ -20,10 +20,10 @@ TamgaErrorCode tamga_verify_options_resolve(const TamgaVerifyOptions *in, TamgaV
     }
     tamga_verify_options_defaults(out, 0);
     if (in != NULL) {
-        if (in->struct_size < sizeof(size_t)) {
+        if (!tamga_options_size_is_valid(in->struct_size, _Alignof(TamgaVerifyOptions))) {
             return tamga_error_set(TAMGA_ERR_LENGTH_INVALID,
-                                   "options->struct_size is not set; call "
-                                   "tamga_verify_options_init() first");
+                                   "options->struct_size is not set or is not a size this "
+                                   "library knows; call tamga_verify_options_init() first");
         }
         known = (in->struct_size < sizeof(*out)) ? in->struct_size : sizeof(*out);
         memcpy(out, in, known);
@@ -33,6 +33,9 @@ TamgaErrorCode tamga_verify_options_resolve(const TamgaVerifyOptions *in, TamgaV
         (out->required_entitlement_count > 0u && out->required_entitlements == NULL)) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT,
                                "a policy or entitlement list has a count but no array");
+    }
+    if (out->now_unix < 0) {
+        return tamga_error_set(TAMGA_ERR_LENGTH_INVALID, "now_unix must not be negative");
     }
     if (out->now_unix == 0) {
         if (!tamga_time_now_unix(&now)) {
@@ -68,14 +71,29 @@ TamgaErrorCode tamga_check_file_times(const TamgaFileClaims *claims,
     return TAMGA_OK;
 }
 
-bool tamga_string_in_set(const char *value, const char *const *set, size_t count) {
+bool tamga_options_size_is_valid(size_t struct_size, size_t alignment) {
+    /* A caller's struct is a prefix of ours that ends on a field boundary, and
+     * every field here is word-aligned, so a size that is not a multiple of the
+     * struct's alignment cuts through a field -- and would be copied as half a
+     * pointer. */
+    return struct_size >= sizeof(size_t) && (struct_size % alignment) == 0u;
+}
+
+bool tamga_json_string_is(const TamgaJson *value, const char *expected) {
+    size_t len = 0u;
+    const char *text = tamga_json_as_string(value, &len);
+
+    /* Length-aware: a signed string with an embedded NUL ("A\0junk") must not
+     * compare equal to "A" the way strcmp would say it does. */
+    return text != NULL && expected != NULL && len == strlen(expected) &&
+           memcmp(text, expected, len) == 0;
+}
+
+bool tamga_json_string_in_set(const TamgaJson *value, const char *const *set, size_t count) {
     size_t i;
 
-    if (value == NULL) {
-        return false;
-    }
     for (i = 0u; i < count; i++) {
-        if (set[i] != NULL && strcmp(set[i], value) == 0) {
+        if (tamga_json_string_is(value, set[i])) {
             return true;
         }
     }
@@ -97,4 +115,8 @@ const char *tamga_payload_attribute_string(const TamgaJson *payload, const char 
 const char *tamga_payload_data_id(const TamgaJson *payload) {
     return tamga_json_as_string(tamga_json_object_get(tamga_json_object_get(payload, "data"), "id"),
                                 NULL);
+}
+
+const TamgaJson *tamga_payload_attribute(const TamgaJson *payload, const char *name) {
+    return tamga_json_object_get(tamga_payload_attributes(payload), name);
 }

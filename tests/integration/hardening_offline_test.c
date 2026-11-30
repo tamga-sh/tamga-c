@@ -624,6 +624,53 @@ TT_TEST(the_pair_helper_hands_back_a_suspended_licence_but_no_machine) {
     TT_ASSERT_FALSE(machine);
 }
 
+/* --- findings of the security review ------------------------------------------ */
+
+TT_TEST(a_signed_string_with_an_embedded_nul_does_not_match_its_prefix) {
+    TamgaVerifyOptions options = options_at(NOW);
+
+    options.expected_product_id = PRODUCT_ID;
+    /* The signed product_id is PRODUCT_ID followed by NUL and "junk"; strcmp
+     * would call that equal to the expectation. */
+    TT_ASSERT_EQ_INT(lic("lic_nul_in_product.lic", LICENCE_KEY, &options, NULL),
+                     TAMGA_ERR_PRODUCT_MISMATCH);
+}
+
+TT_TEST(the_extended_entry_points_require_a_signed_iat) {
+    TamgaVerifyOptions options = options_at(NOW);
+
+    /* No iat means no clock-rollback check, so the extended verify refuses a
+     * payload without one instead of skipping it. */
+    TT_ASSERT_EQ_INT(lic("lic_no_iat.lic", LICENCE_KEY, &options, NULL), TAMGA_ERR_INVALID_JSON);
+    TT_ASSERT_EQ_INT(
+        pair("lic_encrypted.lic", "mach_no_iat.mach", FINGERPRINT, &options, NULL, NULL),
+        TAMGA_ERR_INVALID_JSON);
+}
+
+TT_TEST(a_negative_clock_and_a_cut_struct_are_refused) {
+    TamgaVerifyOptions options = options_at(-1);
+
+    TT_ASSERT_EQ_INT(lic("lic_plain.lic", LICENCE_KEY, &options, NULL), TAMGA_ERR_LENGTH_INVALID);
+
+    /* A size that cuts through a field would be copied as half a pointer. */
+    options = options_at(NOW);
+    options.struct_size = sizeof(size_t) + 3u;
+    TT_ASSERT_EQ_INT(lic("lic_plain.lic", LICENCE_KEY, &options, NULL), TAMGA_ERR_LENGTH_INVALID);
+}
+
+TT_TEST(the_pair_helper_checks_a_callers_expected_licence_id) {
+    TamgaVerifyOptions options = options_at(NOW);
+
+    options.expected_license_id = LICENCE_ID;
+    TT_ASSERT_EQ_INT(
+        pair("lic_encrypted.lic", "mach_encrypted.mach", FINGERPRINT, &options, NULL, NULL),
+        TAMGA_OK);
+    options.expected_license_id = "01936f3e-0000-7000-8000-000000000999";
+    TT_ASSERT_EQ_INT(
+        pair("lic_encrypted.lic", "mach_encrypted.mach", FINGERPRINT, &options, NULL, NULL),
+        TAMGA_ERR_LICENSE_MISMATCH);
+}
+
 int main(void) {
     TT_RUN(the_appended_error_codes_keep_their_numbers);
     TT_RUN(a_verified_licence_exposes_every_signed_field_plain_and_encrypted);
@@ -647,6 +694,10 @@ int main(void) {
     TT_RUN(a_plain_machine_file_is_bound_to_its_machine);
     TT_RUN(machine_file_options_apply);
     TT_RUN(the_pair_helper_binds_a_machine_to_its_licence);
+    TT_RUN(a_signed_string_with_an_embedded_nul_does_not_match_its_prefix);
+    TT_RUN(the_extended_entry_points_require_a_signed_iat);
+    TT_RUN(a_negative_clock_and_a_cut_struct_are_refused);
+    TT_RUN(the_pair_helper_checks_a_callers_expected_licence_id);
     TT_RUN(the_pair_helper_always_requires_the_machines_ids);
     TT_RUN(the_pair_helper_requires_both_files_encrypted_when_asked);
     TT_RUN(the_pair_helper_hands_back_a_suspended_licence_but_no_machine);

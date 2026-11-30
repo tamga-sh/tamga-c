@@ -413,6 +413,13 @@ static TamgaErrorCode tamga_machine_check_shape(const TamgaJson *payload, bool s
         return tamga_error_set(TAMGA_ERR_INVALID_JSON, "the machine payload has no data object");
     }
     if (strict) {
+        int64_t issued = 0;
+
+        if (!tamga_json_as_int(tamga_json_object_get(tamga_json_object_get(payload, "meta"), "iat"),
+                               &issued)) {
+            return tamga_error_set(TAMGA_ERR_INVALID_JSON,
+                                   "the machine payload carries no integer iat");
+        }
         if (tamga_payload_attributes(payload) == NULL) {
             return tamga_error_set(TAMGA_ERR_INVALID_JSON,
                                    "the machine payload has no attributes object");
@@ -458,17 +465,17 @@ static TamgaErrorCode tamga_machine_check_fingerprint(const TamgaJson *payload,
 
 static TamgaErrorCode tamga_machine_check_scope(const TamgaJson *payload,
                                                 const TamgaVerifyOptions *options) {
-    const char *license_id = tamga_payload_attribute_string(payload, "license_id");
-    const char *policy_id = tamga_payload_attribute_string(payload, "policy_id");
+    const TamgaJson *license_id = tamga_payload_attribute(payload, "license_id");
+    const TamgaJson *policy_id = tamga_payload_attribute(payload, "policy_id");
 
     if (options->expected_license_id != NULL &&
-        (license_id == NULL || strcmp(license_id, options->expected_license_id) != 0)) {
+        !tamga_json_string_is(license_id, options->expected_license_id)) {
         return tamga_error_set(TAMGA_ERR_LICENSE_MISMATCH,
                                "the machine file belongs to a different licence");
     }
     if (options->expected_policy_id_count > 0u &&
-        !tamga_string_in_set(policy_id, options->expected_policy_ids,
-                             options->expected_policy_id_count)) {
+        !tamga_json_string_in_set(policy_id, options->expected_policy_ids,
+                                  options->expected_policy_id_count)) {
         return tamga_error_set(TAMGA_ERR_POLICY_MISMATCH,
                                "the machine file's policy is not one this build accepts");
     }

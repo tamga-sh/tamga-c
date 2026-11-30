@@ -22,6 +22,7 @@
 #include "checkout/license_file.h"
 #include "checkout/machine_file.h"
 #include "http/client.h"
+#include "http/response_signature.h"
 #include "support/failing_alloc.h"
 #include "tamga.h"
 #include "tamga_mem.h"
@@ -417,6 +418,90 @@ TT_TEST(fingerprint_canonicalisation_survives_every_allocation_failure) {
 
 TT_TEST(wide_object_parsing_survives_every_allocation_failure) {
     walk_allocations("tamga_json_parse (wide object)", parse_wide_object, TAMGA_OK);
+}
+
+/*
+ * Verifying a signed response, with every allocation failed in turn. Running out
+ * of memory is not a forged signature, and an application that reads it as one
+ * would refuse a genuine answer under memory pressure. The inputs are the first
+ * golden vector (a request with a body), copied into static buffers BEFORE the
+ * walk so that parsing the vector file is not part of what is counted.
+ */
+static char g_sig_body[2048];
+static char g_sig_digest[128];
+static char g_sig_input[512];
+static char g_sig_signature[256];
+static char g_sig_request_body[512];
+static char g_sig_url[256];
+static char g_sig_nonce[64];
+
+static TamgaErrorCode verify_signed_response(void) {
+    TamgaSigningKeySet *keys = NULL;
+    TamgaSignedRequest request;
+    TamgaSignedResponse response;
+    TamgaErrorCode status = tamga_signing_key_set_new(&keys);
+
+    if (status == TAMGA_OK) {
+        status = tamga_signing_key_set_add_public_key(
+            keys, "ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ=");
+    }
+    if (status == TAMGA_OK) {
+        request.method = "POST";
+        request.url = g_sig_url;
+        request.nonce = g_sig_nonce;
+        request.body = g_sig_request_body;
+        request.body_len = strlen(g_sig_request_body);
+        response.status = 200;
+        response.body = g_sig_body;
+        response.body_len = strlen(g_sig_body);
+        response.content_digest = g_sig_digest;
+        response.signature_input = g_sig_input;
+        response.signature = g_sig_signature;
+        status = tamga_response_signature_verify(keys, true, &request, &response);
+    }
+    tamga_signing_key_set_free(keys);
+    return status;
+}
+
+static void copy_into(char *out, size_t cap, const char *text) {
+    (void)snprintf(out, cap, "%s", text);
+}
+
+TT_TEST(signed_response_verification_survives_every_allocation_failure) {
+    static char text[65536];
+    const char *error = NULL;
+    size_t len = tt_read_fixture("vectors/response-signature.json", (unsigned char *)text,
+                                 sizeof(text) - 1u);
+    TamgaJson *vectors = (len == (size_t)-1) ? NULL : tamga_json_parse(text, len, &error);
+    const TamgaJson *entry = tamga_json_array_at(tamga_json_object_get(vectors, "cases"), 0u);
+    const TamgaJson *request = tamga_json_object_get(entry, "request");
+    const TamgaJson *response = tamga_json_object_get(entry, "response");
+    const TamgaJson *headers = tamga_json_object_get(response, "headers");
+    const char *accept = tamga_json_as_string(
+        tamga_json_object_get(tamga_json_object_get(request, "headers"), "Tamga-Accept-Signature"),
+        NULL);
+    char url[256];
+
+    TT_ASSERT_NOT_NULL(vectors);
+    TT_ASSERT_NOT_NULL(accept);
+    (void)snprintf(url, sizeof(url), "https://api.tamga.sh%s",
+                   tamga_json_as_string(tamga_json_object_get(request, "path"), NULL));
+    copy_into(g_sig_url, sizeof(g_sig_url), url);
+    copy_into(g_sig_nonce, sizeof(g_sig_nonce), strstr(accept, "nonce=\"") + 7);
+    g_sig_nonce[strlen(g_sig_nonce) - 1u] = '\0';
+    copy_into(g_sig_request_body, sizeof(g_sig_request_body),
+              tamga_json_as_string(tamga_json_object_get(request, "body"), NULL));
+    copy_into(g_sig_body, sizeof(g_sig_body),
+              tamga_json_as_string(tamga_json_object_get(response, "body"), NULL));
+    copy_into(g_sig_digest, sizeof(g_sig_digest),
+              tamga_json_as_string(tamga_json_object_get(headers, "Content-Digest"), NULL));
+    copy_into(g_sig_input, sizeof(g_sig_input),
+              tamga_json_as_string(tamga_json_object_get(headers, "Signature-Input"), NULL));
+    copy_into(g_sig_signature, sizeof(g_sig_signature),
+              tamga_json_as_string(tamga_json_object_get(headers, "Signature"), NULL));
+    tamga_json_free(vectors);
+
+    walk_allocations("tamga_response_signature_verify", verify_signed_response, TAMGA_OK);
 }
 
 TT_TEST(key_set_construction_survives_every_allocation_failure) {
@@ -973,6 +1058,7 @@ int main(void) {
     TT_RUN(machine_file_verification_survives_every_allocation_failure);
     TT_RUN(offline_proof_verification_survives_every_allocation_failure);
     TT_RUN(wide_object_parsing_survives_every_allocation_failure);
+    TT_RUN(signed_response_verification_survives_every_allocation_failure);
     TT_RUN(key_set_construction_survives_every_allocation_failure);
     TT_RUN(key_set_verification_survives_every_allocation_failure);
     TT_RUN(fingerprint_canonicalisation_survives_every_allocation_failure);

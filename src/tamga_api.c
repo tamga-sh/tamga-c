@@ -262,6 +262,14 @@ static TamgaErrorCode tamga_machine_handle_new(TamgaJson *payload, const TamgaFi
     return TAMGA_OK;
 }
 
+/* The message the failing call just recorded, or the code's own name when it
+ * recorded none, so it is never a NULL handed to "%s". */
+static const char *tamga_message_or_name(TamgaErrorCode code) {
+    const char *message = tamga_last_error_message();
+
+    return (message != NULL) ? message : tamga_error_name(code);
+}
+
 /* The three licence verdicts that leave a verified file readable. */
 static bool tamga_license_verdict_keeps_file(TamgaErrorCode status) {
     return status == TAMGA_ERR_EXPIRED || status == TAMGA_ERR_LICENSE_EXPIRED ||
@@ -312,7 +320,7 @@ static TamgaErrorCode tamga_license_verify_entry(const char *pem, uintptr_t pem_
          * replace it, and a failure to build it is the less useful news. */
         char saved[256];
 
-        (void)snprintf(saved, sizeof(saved), "%s", tamga_last_error_message());
+        (void)snprintf(saved, sizeof(saved), "%s", tamga_message_or_name(verdict));
         if (tamga_license_handle_new(payload, &claims, out_handle) != TAMGA_OK) {
             *out_handle = NULL;
         }
@@ -536,7 +544,7 @@ static TamgaErrorCode tamga_machine_verify_entry(
     if (extended && verdict == TAMGA_ERR_EXPIRED && payload != NULL) {
         char saved[256];
 
-        (void)snprintf(saved, sizeof(saved), "%s", tamga_last_error_message());
+        (void)snprintf(saved, sizeof(saved), "%s", tamga_message_or_name(verdict));
         if (tamga_machine_handle_new(payload, &claims, out_handle) != TAMGA_OK) {
             *out_handle = NULL;
         }
@@ -694,6 +702,8 @@ TamgaErrorCode tamga_verify_license_and_machine(const char *license_pem, uintptr
     /* Both files are judged at the same instant, and the licence's own
      * expectations never leak onto the machine file or the reverse. */
     machine_options = licence_options;
+    /* The caller's expected licence id is checked against the licence's own id
+     * below, before the machine's expectation is replaced with that id. */
     machine_options.expected_product_id = NULL;
     machine_options.required_entitlements = NULL;
     machine_options.required_entitlement_count = 0u;
@@ -711,6 +721,12 @@ TamgaErrorCode tamga_verify_license_and_machine(const char *license_pem, uintptr
     if (licence_id == NULL) {
         tamga_license_file_free(licence);
         return tamga_error_set(TAMGA_ERR_INVALID_JSON, "the licence payload carries no id");
+    }
+    if (licence_options.expected_license_id != NULL &&
+        strcmp(licence_options.expected_license_id, licence_id) != 0) {
+        tamga_license_file_free(licence);
+        return tamga_error_set(TAMGA_ERR_LICENSE_MISMATCH,
+                               "the licence file is not the licence the caller expected");
     }
     machine_options.expected_license_id = licence_id;
 
@@ -791,15 +807,16 @@ TamgaErrorCode tamga_offline_proof_v2_verify(const char *proof,
     size_t known;
 
     tamga_error_clear();
+    if (out_payload_json != NULL) {
+        *out_payload_json = NULL; /* before any early return a caller may free after */
+    }
     if (proof == NULL || keys == NULL || options == NULL) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "proof, keys and options are required");
     }
-    if (out_payload_json != NULL) {
-        *out_payload_json = NULL;
-    }
-    if (options->struct_size < sizeof(size_t)) {
-        return tamga_error_set(TAMGA_ERR_LENGTH_INVALID, "options->struct_size is not set; call "
-                                                         "tamga_proof_v2_options_init() first");
+    if (!tamga_options_size_is_valid(options->struct_size, _Alignof(TamgaProofV2Options))) {
+        return tamga_error_set(TAMGA_ERR_LENGTH_INVALID,
+                               "options->struct_size is not set or is not a size this library "
+                               "knows; call tamga_proof_v2_options_init() first");
     }
     memset(&resolved, 0, sizeof(resolved));
     known = (options->struct_size < sizeof(resolved)) ? options->struct_size : sizeof(resolved);
@@ -818,6 +835,9 @@ TamgaErrorCode tamga_offline_proof_v2_verify(const char *proof,
         return tamga_error_set(TAMGA_ERR_LENGTH_INVALID,
                                "max_age_seconds is required: a positive age, or "
                                "TAMGA_PROOF_MAX_AGE_UNLIMITED");
+    }
+    if (resolved.now_unix < 0) {
+        return tamga_error_set(TAMGA_ERR_LENGTH_INVALID, "now_unix must not be negative");
     }
     if (resolved.now_unix == 0) {
         if (!tamga_time_now_unix(&now)) {

@@ -195,6 +195,26 @@ TT_TEST(an_unpinned_client_is_unchanged_on_the_wire) {
     tamga_client_free(client);
 }
 
+TT_TEST(a_scope_member_that_is_not_a_string_cannot_defeat_the_pin) {
+    MockTransport mock;
+    TamgaClient *client;
+    TamgaResponse *response = NULL;
+
+    mock_reset(&mock);
+    client = make_client(&mock);
+    TT_ASSERT_NOT_NULL(client);
+    TT_ASSERT_EQ_INT(tamga_client_set_product_id(client, PRODUCT), TAMGA_OK);
+    /* {"product": null} would leave nothing to assert against. */
+    TT_ASSERT_EQ_INT(
+        tamga_client_validate_by_key_scoped(client, "KEY-1", "{\"product\":null}", NULL, &response),
+        TAMGA_ERR_INVALID_JSON);
+    TT_ASSERT_EQ_INT(
+        tamga_client_validate_by_id(client, LICENSE_ID, "{\"policy\":5}", false, NULL, &response),
+        TAMGA_ERR_INVALID_JSON);
+    TT_ASSERT_EQ_SIZE(mock.call_count, 0u); /* nothing was sent */
+    tamga_client_free(client);
+}
+
 TT_TEST(a_reply_that_names_no_product_or_policy_fails_closed) {
     MockTransport mock;
     TamgaClient *client;
@@ -862,6 +882,7 @@ int main(void) {
     TT_RUN(an_explicit_scope_product_wins_over_the_pin);
     TT_RUN(the_pin_is_asserted_even_when_the_server_dropped_the_scope);
     TT_RUN(an_unpinned_client_is_unchanged_on_the_wire);
+    TT_RUN(a_scope_member_that_is_not_a_string_cannot_defeat_the_pin);
     TT_RUN(a_reply_that_names_no_product_or_policy_fails_closed);
     TT_RUN(activation_rolls_back_on_a_product_scope_mismatch_the_server_missed);
     TT_RUN(activation_rolls_back_on_suspended_and_expired_verdicts);

@@ -200,6 +200,9 @@ TamgaErrorCode tamga_key_set_clone(const TamgaSigningKeySet *set, TamgaSigningKe
     TamgaErrorCode status;
     size_t i;
 
+    if (out_set != NULL) {
+        *out_set = NULL;
+    }
     if (set == NULL || out_set == NULL) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "set and out_set are required");
     }

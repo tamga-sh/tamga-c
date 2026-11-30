@@ -197,6 +197,15 @@ static TamgaErrorCode tamga_license_check_shape(const TamgaJson *payload, bool s
         return tamga_error_set(TAMGA_ERR_INVALID_JSON, "the licence payload has no data object");
     }
     if (strict) {
+        int64_t issued = 0;
+
+        /* The server always signs an iat; one that is missing or not an
+         * integer would otherwise skip the clock-rollback check. */
+        if (!tamga_json_as_int(tamga_json_object_get(tamga_json_object_get(payload, "meta"), "iat"),
+                               &issued)) {
+            return tamga_error_set(TAMGA_ERR_INVALID_JSON,
+                                   "the licence payload carries no integer iat");
+        }
         if (tamga_payload_attributes(payload) == NULL) {
             return tamga_error_set(TAMGA_ERR_INVALID_JSON,
                                    "the licence payload has no attributes object");
@@ -233,17 +242,17 @@ static TamgaErrorCode tamga_license_check_key(const TamgaJson *payload, const ch
 
 static TamgaErrorCode tamga_license_check_scope(const TamgaJson *payload,
                                                 const TamgaVerifyOptions *options) {
-    const char *product = tamga_payload_attribute_string(payload, "product_id");
-    const char *policy = tamga_payload_attribute_string(payload, "policy_id");
+    const TamgaJson *product = tamga_payload_attribute(payload, "product_id");
+    const TamgaJson *policy = tamga_payload_attribute(payload, "policy_id");
 
     if (options->expected_product_id != NULL &&
-        (product == NULL || strcmp(product, options->expected_product_id) != 0)) {
+        !tamga_json_string_is(product, options->expected_product_id)) {
         return tamga_error_set(TAMGA_ERR_PRODUCT_MISMATCH,
                                "the licence file was issued for a different product");
     }
     if (options->expected_policy_id_count > 0u &&
-        !tamga_string_in_set(policy, options->expected_policy_ids,
-                             options->expected_policy_id_count)) {
+        !tamga_json_string_in_set(policy, options->expected_policy_ids,
+                                  options->expected_policy_id_count)) {
         return tamga_error_set(TAMGA_ERR_POLICY_MISMATCH,
                                "the licence file's policy is not one this build accepts");
     }
@@ -303,8 +312,7 @@ static TamgaErrorCode tamga_license_check_entitlements(const TamgaJson *payload,
         const char *wanted = options->required_entitlements[i];
 
         for (j = 0u; wanted != NULL && j < count && !held; j++) {
-            const char *code = tamga_json_as_string(tamga_json_array_at(list, j), NULL);
-            held = code != NULL && strcmp(code, wanted) == 0;
+            held = tamga_json_string_is(tamga_json_array_at(list, j), wanted);
         }
         if (!held) {
             return tamga_error_set(TAMGA_ERR_ENTITLEMENTS_MISSING,

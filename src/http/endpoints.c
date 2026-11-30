@@ -192,6 +192,17 @@ static TamgaErrorCode tamga_effective_scope(const TamgaClient *client, const cha
             return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not build the request");
         }
     }
+    /* An explicit product (or policy) must be a string. A null or a number would
+     * both defeat the pin below and leave nothing for the assertion to compare
+     * against, so it is refused rather than quietly ignored. */
+    if ((tamga_json_object_get(scope, "product") != NULL &&
+         tamga_json_as_string(tamga_json_object_get(scope, "product"), NULL) == NULL) ||
+        (tamga_json_object_get(scope, "policy") != NULL &&
+         tamga_json_as_string(tamga_json_object_get(scope, "policy"), NULL) == NULL)) {
+        tamga_json_free(scope);
+        return tamga_error_set(TAMGA_ERR_INVALID_JSON,
+                               "scope.product and scope.policy must be strings");
+    }
     if (client->product_id != NULL && tamga_json_object_get(scope, "product") == NULL) {
         if (scope == NULL) {
             scope = tamga_json_new_object();

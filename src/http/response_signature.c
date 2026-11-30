@@ -34,6 +34,9 @@ static bool tamga_os_random(unsigned char *out, size_t len) {
     if (source == NULL) {
         return false;
     }
+    /* Unbuffered, so stdio does not pull a whole page of entropy into a heap
+     * buffer that is freed without being erased. */
+    (void)setvbuf(source, NULL, _IONBF, 0u);
     ok = fread(out, 1u, len, source) == len;
     (void)fclose(source);
     return ok;
@@ -216,19 +219,23 @@ static bool tamga_digest_matches(const TamgaSignedResponse *response) {
 }
 
 /* `sig1=:<std base64 of 64 bytes>:` */
-static bool tamga_decode_signature_header(const char *header, unsigned char out[64]) {
+static bool tamga_decode_signature_header(const char *header, unsigned char out[64],
+                                          bool *out_oom) {
     static const char prefix[] = "sig1=:";
     size_t len = strlen(header);
     unsigned char *decoded;
     size_t decoded_len = 0u;
+    TamgaBase64Failure why = TAMGA_BASE64_FAILURE_MALFORMED;
     bool ok;
 
     if (len <= sizeof(prefix) || strncmp(header, prefix, sizeof(prefix) - 1u) != 0 ||
         header[len - 1u] != ':') {
         return false;
     }
-    decoded = tamga_base64_decode_alloc(&header[sizeof(prefix) - 1u],
-                                        len - (sizeof(prefix) - 1u) - 1u, &decoded_len);
+    decoded = tamga_base64_decode_alloc_why(&header[sizeof(prefix) - 1u],
+                                            len - (sizeof(prefix) - 1u) - 1u, &decoded_len, &why);
+    /* Running out of memory is not a forged signature. */
+    *out_oom = decoded == NULL && why == TAMGA_BASE64_FAILURE_OUT_OF_MEMORY;
     ok = decoded != NULL && decoded_len == TAMGA_ED25519_SIG_LEN;
     if (ok) {
         memcpy(out, decoded, TAMGA_ED25519_SIG_LEN);
@@ -242,7 +249,8 @@ static bool tamga_decode_signature_header(const char *header, unsigned char out[
  * decided by the request the SDK sent, never by the reply: a body-less request
  * is quick-validate, and a flat reply must not be able to pass itself off as
  * the other shape (or the reverse). */
-static bool tamga_body_timestamp(const TamgaSignedResponse *response, bool flat, int64_t *out) {
+static bool tamga_body_timestamp(const TamgaSignedResponse *response, bool flat, int64_t *out,
+                                 bool *out_oom) {
     const char *error = NULL;
     TamgaJson *document;
     const char *ts;
@@ -251,6 +259,7 @@ static bool tamga_body_timestamp(const TamgaSignedResponse *response, bool flat,
     document = tamga_json_parse((response->body != NULL) ? response->body : "", response->body_len,
                                 &error);
     if (document == NULL) {
+        *out_oom = tamga_json_error_is_out_of_memory(error);
         return false;
     }
     ts = tamga_json_as_string(
@@ -294,6 +303,7 @@ TamgaErrorCode tamga_response_signature_verify(const TamgaSigningKeySet *keys, b
     int64_t timestamp = 0;
     bool verified;
     size_t nonce_len;
+    bool out_of_memory = false;
     const bool has_body = request->body != NULL && request->body_len > 0u;
 
     if (response->content_digest == NULL && response->signature_input == NULL &&
@@ -326,7 +336,10 @@ TamgaErrorCode tamga_response_signature_verify(const TamgaSigningKeySet *keys, b
     }
     /* 4 */
     if (!tamga_signed_path(request->url, &path, &path_len) ||
-        !tamga_decode_signature_header(response->signature, signature)) {
+        !tamga_decode_signature_header(response->signature, signature, &out_of_memory)) {
+        if (out_of_memory) {
+            return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not decode the signature");
+        }
         return tamga_signature_invalid("the request path or the Signature header is malformed");
     }
     tamga_buf_init(&base);
@@ -358,7 +371,10 @@ TamgaErrorCode tamga_response_signature_verify(const TamgaSigningKeySet *keys, b
         return tamga_signature_invalid("the signature does not verify under any held key");
     }
     /* 6 */
-    if (!tamga_body_timestamp(response, !has_body, &timestamp)) {
+    if (!tamga_body_timestamp(response, !has_body, &timestamp, &out_of_memory)) {
+        if (out_of_memory) {
+            return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not parse the response");
+        }
         return tamga_signature_invalid("the body carries no readable signed timestamp");
     }
     if ((params.created > timestamp ? params.created - timestamp : timestamp - params.created) >

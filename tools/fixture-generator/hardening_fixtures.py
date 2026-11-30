@@ -193,6 +193,10 @@ licence_plain(
     licence_payload(attrs={"policy_id": OTHER_POLICY, "suspended": True}),
 )
 licence_plain("lic_entitlement_pro.lic", licence_payload(attrs={"entitlements": ["pro"]}))
+licence_plain("lic_no_iat.lic", licence_payload(meta={"iat": ...}))
+licence_plain(
+    "lic_nul_in_product.lic", licence_payload(attrs={"product_id": PRODUCT + "\u0000junk"})
+)
 licence_plain("lic_no_exp.lic", licence_payload(meta={"exp": ...}))
 licence_plain("lic_future_iat.lic", licence_payload(meta={"iat": IAT + 7200}))
 licence_plain("lic_file_expired.lic", licence_payload(meta={"exp": IAT + 1000}))
@@ -205,9 +209,57 @@ machine_encrypted("mach_encrypted.mach", machine_payload())
 machine_plain("mach_other_license.mach", machine_payload(attrs={"license_id": OTHER_LICENCE}))
 machine_plain("mach_other_policy.mach", machine_payload(attrs={"policy_id": OTHER_POLICY}))
 machine_plain("mach_other_fingerprint.mach", machine_payload(attrs={"fingerprint": "fp-elsewhere"}))
+machine_plain("mach_no_iat.mach", machine_payload(meta={"iat": ...}))
 machine_plain("mach_no_exp.mach", machine_payload(meta={"exp": ...}))
 machine_plain("mach_future_iat.mach", machine_payload(meta={"iat": IAT + 7200}))
 machine_plain("mach_no_ids.mach", machine_payload(attrs={"license_id": ..., "policy_id": ...}))
+
+
+
+def b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def proof(name, payload):
+    p64 = b64url(dump(payload))
+    sig = b64url(SK.sign(p64.encode()))
+    (OUT / name).write_text(f"v2.{p64}.{sig}")
+
+
+def proof_payload(**over):
+    payload = {
+        "v": 2,
+        "iat": IAT,
+        "kid": KID,
+        "account": {"id": "01936f3e-0000-7000-8000-00000000a001"},
+        "license": {
+            "id": LICENCE,
+            "policy_id": POLICY,
+            "product_id": PRODUCT,
+            "status": "ACTIVE",
+            "expiry": None,
+            "suspended": False,
+        },
+        "machine": {"id": MACHINE, "fingerprint": "f" * 64},
+        "dataset": {"nonce": "verifier-nonce-123"},
+    }
+    for key, value in over.items():
+        if value is ...:
+            payload.pop(key, None)
+        else:
+            payload[key] = value
+    return payload
+
+
+# Proofs the server would never mint, so a verifier has to treat the payload's
+# fields as untrusted shape even after the signature has passed.
+proof("proof_negative_iat.txt", proof_payload(iat=-9223372036854775808 + 30))
+proof("proof_suspended_is_a_string.txt", proof_payload(license={"id": LICENCE, "product_id": PRODUCT, "suspended": "true"}))
+proof("proof_no_license.txt", proof_payload(license=...))
+proof(
+    "proof_nul_in_account.txt",
+    proof_payload(account={"id": "01936f3e-0000-7000-8000-00000000a001\u0000junk"}),
+)
 
 (OUT / "constants.txt").write_text(
     "\n".join(

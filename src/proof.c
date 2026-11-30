@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "checkout/key_set.h"
+#include "checkout/verify_options.h"
 #include "crypto/ed25519.h"
 #include "crypto/rsa.h"
 #include "tamga_error.h"
@@ -184,13 +185,13 @@ TamgaErrorCode tamga_proof_verify(const char *proof, const unsigned char *rsa_pu
 
 static const char TAMGA_PROOF_V2_PREFIX[] = "v2.";
 
-/* Compares a signed `account.id`-style field with the caller's expectation. */
+/* Compares a signed `account.id`-style field with the caller's expectation,
+ * length included: an embedded NUL in the signed string must not truncate it. */
 static bool tamga_proof_field_equals(const TamgaJson *object, const char *a, const char *b,
                                      const char *expected) {
     const TamgaJson *inner = (a != NULL) ? tamga_json_object_get(object, a) : object;
-    const char *value = tamga_json_as_string(tamga_json_object_get(inner, b), NULL);
 
-    return value != NULL && strcmp(value, expected) == 0;
+    return tamga_json_string_is(tamga_json_object_get(inner, b), expected);
 }
 
 static TamgaErrorCode tamga_proof_v2_check_dataset(const TamgaJson *payload,
@@ -245,8 +246,18 @@ static TamgaErrorCode tamga_proof_v2_judge(const TamgaJson *payload,
         !tamga_json_as_int(tamga_json_object_get(payload, "v"), &version) || version != 2) {
         return tamga_error_set(TAMGA_ERR_INVALID_JSON, "the proof payload is not version 2");
     }
-    if (!tamga_json_as_int(tamga_json_object_get(payload, "iat"), &issued_at)) {
-        return tamga_error_set(TAMGA_ERR_INVALID_JSON, "the proof payload carries no iat");
+    if (!tamga_json_as_int(tamga_json_object_get(payload, "iat"), &issued_at) || issued_at < 0) {
+        /* A negative iat is not a time anyone signed, and it would overflow
+         * the age arithmetic below. */
+        return tamga_error_set(TAMGA_ERR_INVALID_JSON,
+                               "the proof payload carries no valid integer iat");
+    }
+    /* The licence object and its `suspended` flag are always signed. Missing or
+     * mistyped is a payload error, not "not suspended". */
+    if (tamga_json_type(license) != TAMGA_JSON_OBJECT ||
+        tamga_json_type(tamga_json_object_get(license, "suspended")) != TAMGA_JSON_BOOL) {
+        return tamga_error_set(TAMGA_ERR_INVALID_JSON,
+                               "the proof payload carries no licence state");
     }
     if (!tamga_proof_field_equals(payload, "account", "id", options->expected_account_id) ||
         !tamga_proof_field_equals(payload, "machine", "id", options->expected_machine_id)) {

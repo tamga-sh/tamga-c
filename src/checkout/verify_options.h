@@ -41,8 +41,18 @@ TAMGA_NODISCARD TamgaErrorCode tamga_check_file_times(const TamgaFileClaims *cla
                                                       const TamgaVerifyOptions *options,
                                                       const char *what);
 
-/** Whether `value` is one of `count` strings. */
-bool tamga_string_in_set(const char *value, const char *const *set, size_t count);
+/** Whether a caller's `struct_size` is one this library can read as a prefix of
+ *  its own struct (at least a size_t, and on a field boundary). */
+bool tamga_options_size_is_valid(size_t struct_size, size_t alignment);
+
+/** Whether a JSON string equals `expected`, comparing the stored length too. */
+bool tamga_json_string_is(const TamgaJson *value, const char *expected);
+
+/** Whether a JSON string equals one of `count` strings (NULL entries never). */
+bool tamga_json_string_in_set(const TamgaJson *value, const char *const *set, size_t count);
+
+/** `payload.data.attributes[name]` as a JSON value, or NULL. */
+const TamgaJson *tamga_payload_attribute(const TamgaJson *payload, const char *name);
 
 /**
  * The string at `attributes[name]`, or NULL when absent, null or not a
