@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
 
+# Read-only token for every job: nothing here pushes, comments or publishes, so
+# the default read/write token would be authority no job uses.
+permissions:
+  contents: read
+
 # Every job is bounded. An unbounded job that wedges parks a runner for six
 # hours; a bounded one fails in minutes and tells you which step hung.
 
