@@ -294,8 +294,17 @@ static TamgaErrorCode parse_wide_object(void) {
 
     text[len++] = '{';
     for (i = 0u; i < 60u; i++) {
-        len += (size_t)snprintf(&text[len], sizeof(text) - len, "%s\"k%zu\":%zu",
-                                (i > 0u) ? "," : "", i % 40u, i);
+        /* Every member is a dozen bytes, so this fits many times over; the
+         * check is what keeps `len` from ever running past the buffer. */
+        int written = snprintf(&text[len], sizeof(text) - len, "%s\"k%zu\":%zu",
+                               (i > 0u) ? "," : "", i % 40u, i);
+        if (written < 0 || (size_t)written >= (sizeof(text) - len)) {
+            return TAMGA_ERR_UNKNOWN;
+        }
+        len += (size_t)written;
+    }
+    if (len >= sizeof(text)) {
+        return TAMGA_ERR_UNKNOWN;
     }
     text[len++] = '}';
 
