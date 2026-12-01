@@ -47,13 +47,14 @@
 TAMGA_NODISCARD bool tamga_machine_file_ttl_is_valid(int64_t ttl_seconds);
 
 /**
- * TEST SEAM, not part of the public API (this header is internal and the
- * shared library does not export the symbol). Verifies a machine file WITHOUT
- * requiring the signed `license_id` / `policy_id`, so that the twelve
- * server-minted fixtures in tests/fixtures/server-machine-files/ -- issued
- * before 2026-09-06, when the server began signing them -- can still exercise
- * the crypto stage (signature, decryption, claims). Every public entry point
- * (tamga_machine_file_verify*, tamga_verify_license_and_machine) requires the
+ * TEST SEAM, not part of the public API (this header is internal and is not
+ * installed, and the shared library hides the symbol; a static archive keeps
+ * it, as it keeps every internal symbol, so nothing here is a security
+ * boundary -- it is simply not declared where a consumer would look). Verifies a machine file
+ * WITHOUT requiring the signed `license_id` / `policy_id`, so that the twelve server-minted
+ * fixtures in tests/fixtures/server-machine-files/ -- issued before 2026-09-06, when the server
+ * began signing them -- can still exercise the crypto stage (signature, decryption, claims). Every
+ * public entry point (tamga_machine_file_verify*, tamga_verify_license_and_machine) requires the
  * ids, via tamga_machine_file_verify_full() with `strict` set.
  *
  * Labelled "legacy, no ids". TODO: swap those fixtures for ones the API team

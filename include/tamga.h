@@ -1201,7 +1201,9 @@ TAMGA_API enum TamgaErrorCode tamga_license_file_verify_ex(const char *pem, uint
  * licence or a policy, and is `TAMGA_ERR_INVALID_JSON`, never a pass. The
  * server has signed both since 2026-09-06, so a machine file checked out before
  * that date is refused and must be checked out again. (An id-less file that is
- * also expired reports `TAMGA_ERR_EXPIRED`, without a handle.)
+ * also expired reports `TAMGA_ERR_EXPIRED`, without a handle.) A signed integer
+ * `meta.iat` and an `attributes` object are required of every machine file in
+ * the same way.
  * `TAMGA_ERR_EXPIRED` hands back the verified file, as above.
  */
 TAMGA_API enum TamgaErrorCode
