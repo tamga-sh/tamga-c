@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.0](https://github.com/tamga-sh/tamga-c/compare/v1.4.0...v1.5.0) (2026-12-01)
+
+
+### Features
+
+* require license_id and policy_id on every verified machine file ([#48](https://github.com/tamga-sh/tamga-c/issues/48)) ([ab8e4ac](https://github.com/tamga-sh/tamga-c/commit/ab8e4ac10ff8c0112bae1eee2cc22d22afc1d796))
+
 ## [1.4.0](https://github.com/tamga-sh/tamga-c/compare/v1.3.5...v1.4.0) (2026-11-30)
 
 
