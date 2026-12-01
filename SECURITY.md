@@ -121,6 +121,25 @@ require an adversarial security review before merge, one area at a time. Do
 not batch several crypto areas into one review — each covers materially
 different primitives, and a reviewer's attention does not divide.
 
+## Verifying a release
+
+Each release from 1.5.1 on attaches a `SHA256SUMS` file and has a build
+provenance attestation (GitHub artifact attestations, recorded for the archives
+and for `SHA256SUMS`) created by a job separate from the one that built and
+attached the archives. With the downloaded files in one directory:
+
+```sh
+sha256sum -c --ignore-missing SHA256SUMS     # macOS: shasum -a 256 -c SHA256SUMS (needs every listed file present)
+gh attestation verify <archive> --repo tamga-sh/tamga-c
+```
+
+A matching checksum shows the archive is the one the release lists; a verified
+attestation shows which workflow run and commit produced it. Neither is a
+claim that the build is reproducible: the binaries are not bit-for-bit
+reproducible across toolchains, so a local rebuild is compared by behaviour
+(the test suite, the exported header), not by hash. If you build from source,
+the source is what you review.
+
 ## What this library does not do
 
 - **It does not sign anything.** There is no signing primitive and no private

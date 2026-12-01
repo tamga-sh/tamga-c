@@ -9,7 +9,11 @@ name: Release
 #
 # On release: build every target via build-native.yml (reusable
 # workflow_call), package each one, and attach the archives to the GitHub
-# Release.
+# Release, together with a SHA256SUMS file over them. A separate `attest` job
+# then publishes build-provenance attestations for exactly the bytes that were
+# attached. It is separate on purpose: it needs `id-token` and `attestations`
+# write permissions the packaging job does not, and a failure in it must not be
+# able to touch the archives that are already on the release.
 #
 # GitHub Releases is the artifact store. A vcpkg port lives in vcpkg-port/ for
 # registry submission; publishing it is a separate, manual step.
@@ -114,6 +118,9 @@ jobs:
               *)         tar -czf "out/$name.tar.gz" -C dist "$name" ;;
             esac
           done
+          # Names are relative to out/, so `sha256sum -c SHA256SUMS` works
+          # from a directory of downloaded assets.
+          (cd out && sha256sum -- *.tar.gz *.zip > SHA256SUMS && cat SHA256SUMS)
           ls -l out
 
       - name: Attach artifacts to GitHub Release
@@ -123,3 +130,43 @@ jobs:
           files: |
             out/*.tar.gz
             out/*.zip
+            out/SHA256SUMS
+
+  attest:
+    needs: [release-please, package-and-attach]
+    if: ${{ needs.release-please.outputs.release_created == 'true' || inputs.tag != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The only job with id-token: it is what lets the attestation action ask
+    # GitHub for the short-lived signing identity. contents: read is enough to
+    # download release assets from a public repository.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      TAG: ${{ inputs.tag != '' && inputs.tag || needs.release-please.outputs.tag_name }}
+    steps:
+      # Attest what a user will download, not what this run built: the assets
+      # are fetched back from the release and checked against SHA256SUMS first,
+      # so a mismatch (or a missing file) fails here instead of attesting
+      # something else.
+      - name: Download the attached release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir assets
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir assets \
+            --pattern '*.tar.gz' --pattern '*.zip' --pattern SHA256SUMS
+          (cd assets && sha256sum -c SHA256SUMS)
+          ls -l assets
+
+      # actions/attest-build-provenance v4.2.2, pinned to its commit.
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: |
+            assets/*.tar.gz
+            assets/*.zip
+            assets/SHA256SUMS

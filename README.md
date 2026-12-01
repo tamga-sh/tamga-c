@@ -77,6 +77,23 @@ Each release attaches a per-platform archive containing the built library, the
 header, and the CMake package files. Linux x86_64 and aarch64, macOS
 universal, Windows x86_64.
 
+Releases from 1.5.1 on also carry a `SHA256SUMS` file and a signed build
+provenance attestation for every archive and for `SHA256SUMS` itself. To check
+a download, with the files in one directory:
+
+```sh
+sha256sum -c --ignore-missing SHA256SUMS     # macOS: shasum -a 256 -c SHA256SUMS (needs every listed file present)
+gh attestation verify tamga-c-linux-x86_64.tar.gz --repo tamga-sh/tamga-c
+```
+
+The first proves the archive is the one the release lists; the second proves
+it was built by this repository's release workflow from the tagged commit. The
+attestation says where an archive came from, not that it is free of defects.
+The binaries are **not** bit-for-bit reproducible across toolchains, so
+rebuilding from source with a different compiler or linker will not reproduce
+an archive's checksum; verify the download, do not expect to rebuild it.
+Releases before 1.5.1 have no `SHA256SUMS` or attestation.
+
 ### vcpkg
 
 `vcpkg-port/` holds a portfile for registry submission.

@@ -876,6 +876,109 @@ TT_TEST(no_error_text_carries_the_credential_or_the_query_string) {
     tamga_client_free(client);
 }
 
+/*
+ * Error mapping keys on the response's error `code`, never on the HTTP status.
+ * The server answers LICENSE_SUSPENDED and LICENSE_EXPIRED with 401 at
+ * authentication and with 422 for a vendor token, and a rejected validate-key
+ * body with 422 BODY_INVALID, not 400.
+ */
+static TamgaErrorCode failing_call(MockTransport *mock, TamgaClient *client, int status,
+                                   const char *code, bool by_key, TamgaResponse **response) {
+    char body[256];
+
+    (void)snprintf(body, sizeof(body), "{\"errors\":[{\"status\":\"%d\",\"code\":\"%s\"}]}", status,
+                   code);
+    mock_reset(mock);
+    mock_reply(mock, status, body);
+    return by_key ? tamga_client_validate_by_key(client, "KEY-1", NULL, response)
+                  : tamga_client_check_out_license(client, LICENSE_ID, false, 3600, response);
+}
+
+TT_TEST(licence_state_errors_map_by_code_whether_the_status_is_401_or_422) {
+    static const int STATUSES[] = {401, 422};
+    static const struct {
+        const char *code;
+        TamgaErrorCode error;
+    } CASES[] = {{"LICENSE_SUSPENDED", TAMGA_ERR_LICENSE_SUSPENDED},
+                 {"LICENSE_EXPIRED", TAMGA_ERR_LICENSE_EXPIRED}};
+    size_t i;
+    size_t j;
+    size_t by_key;
+
+    for (i = 0u; i < (sizeof(CASES) / sizeof(CASES[0])); i++) {
+        for (j = 0u; j < (sizeof(STATUSES) / sizeof(STATUSES[0])); j++) {
+            for (by_key = 0u; by_key < 2u; by_key++) {
+                MockTransport mock;
+                TamgaClient *client;
+                TamgaResponse *response = NULL;
+
+                mock_reset(&mock);
+                client = make_client(&mock);
+                TT_ASSERT_NOT_NULL(client);
+                TT_ASSERT_EQ_INT(failing_call(&mock, client, STATUSES[j], CASES[i].code,
+                                              by_key != 0u, &response),
+                                 CASES[i].error);
+                TT_ASSERT_EQ_STR(tamga_response_error_code(response), CASES[i].code);
+                tamga_response_free(response);
+                tamga_client_free(client);
+            }
+        }
+    }
+}
+
+TT_TEST(a_rejected_validate_key_body_is_a_422_api_error_and_no_status_is_assumed) {
+    /* No dedicated code: the point is that the answer is the API error with
+     * the server's own `BODY_INVALID` attached, at the real 422 and at any
+     * other status, so nothing here depends on 400. */
+    static const int STATUSES[] = {422, 400};
+    size_t j;
+
+    for (j = 0u; j < (sizeof(STATUSES) / sizeof(STATUSES[0])); j++) {
+        MockTransport mock;
+        TamgaClient *client;
+        TamgaResponse *response = NULL;
+
+        mock_reset(&mock);
+        client = make_client(&mock);
+        TT_ASSERT_NOT_NULL(client);
+        TT_ASSERT_EQ_INT(failing_call(&mock, client, STATUSES[j], "BODY_INVALID", true, &response),
+                         TAMGA_ERR_API);
+        TT_ASSERT_EQ_STR(tamga_response_error_code(response), "BODY_INVALID");
+        TT_ASSERT_EQ_INT(tamga_response_status(response), STATUSES[j]);
+        tamga_response_free(response);
+        tamga_client_free(client);
+    }
+}
+
+TT_TEST(a_missing_signing_key_is_a_typed_error_with_signing_on_whether_or_not_it_is_required) {
+    size_t require;
+
+    for (require = 0u; require < 2u; require++) {
+        MockTransport mock;
+        TamgaClient *client;
+        TamgaSigningKeySet *keys = key_set(PUBLIC_KEY);
+        TamgaResponse *response = NULL;
+
+        mock_reset(&mock);
+        client = make_client(&mock);
+        TT_ASSERT_NOT_NULL(client);
+        TT_ASSERT_NOT_NULL(keys);
+        TT_ASSERT_EQ_INT(tamga_client_set_response_signing(client, keys, require != 0u), TAMGA_OK);
+
+        /* The server never answers unsigned here: the request asked for a
+         * signature and the account has no key, so the reply is this 422
+         * (itself unsigned). It must not be read as a missing signature, and
+         * it must not be a generic failure. */
+        TT_ASSERT_EQ_INT(failing_call(&mock, client, 422, "SIGNING_KEY_MISSING", true, &response),
+                         TAMGA_ERR_SIGNING_KEY_MISSING);
+        TT_ASSERT_NOT_NULL(mock_last_header(&mock, "Tamga-Accept-Signature"));
+        TT_ASSERT_EQ_STR(tamga_response_error_code(response), "SIGNING_KEY_MISSING");
+        tamga_response_free(response);
+        tamga_signing_key_set_free(keys);
+        tamga_client_free(client);
+    }
+}
+
 int main(void) {
     TT_RUN(a_pinned_client_sends_scope_product_on_validate_by_key);
     TT_RUN(validate_by_key_scoped_sends_the_scope_and_drops_unsupported_members);
@@ -896,5 +999,8 @@ int main(void) {
     TT_RUN(an_unsigned_response_is_missing_only_when_signing_is_required);
     TT_RUN(every_request_carries_a_fresh_32_character_nonce_from_the_os);
     TT_RUN(no_error_text_carries_the_credential_or_the_query_string);
+    TT_RUN(licence_state_errors_map_by_code_whether_the_status_is_401_or_422);
+    TT_RUN(a_rejected_validate_key_body_is_a_422_api_error_and_no_status_is_assumed);
+    TT_RUN(a_missing_signing_key_is_a_typed_error_with_signing_on_whether_or_not_it_is_required);
     return TT_SUMMARY();
 }
