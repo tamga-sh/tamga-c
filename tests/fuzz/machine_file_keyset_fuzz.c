@@ -1,5 +1,5 @@
 /* The verify-first key-set path for machine files. Ed25519 only --
- * tamga_machine_file_verify_at_with_key_set() refuses every other scheme by
+ * tamga_machine_file_verify_ex() with a key set refuses every other scheme by
  * name before touching a byte of `data` (a machine file's kid names the
  * account's Ed25519 key whatever scheme actually signed it, so selecting an
  * RSA or ECDSA key by kid would be algorithm confusion; see key_set.h) -- so,
@@ -8,9 +8,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "checkout/machine_file.h"
 #include "tamga.h"
-#include "util/json.h"
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 
@@ -19,7 +17,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
  * so at least one seed verifies through the set on the first run and the
  * fuzzer reaches the payload parse on the success path too, not only the
  * failure-labelling one. */
-static const char ED25519_FIXTURE_KEY_B64[] = "AQAg/HkMCKUVnpDfZAVDWheJo2UmA6fiBHTUDgCFC0g=";
+static const char ED25519_FIXTURE_KEY_B64[] = "aGO1Aq0cc8n6gLKzfocnHzjDEkg8HvXVuZ+ttLEDDBs=";
 
 /* An unrelated second key -- what an account would be signing with AFTER a
  * rotation -- so the set genuinely holds more than one entry and the loop in
@@ -51,17 +49,20 @@ static TamgaSigningKeySet *fuzz_key_set(void) {
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     TamgaSigningKeySet *keys = fuzz_key_set();
-    TamgaJson *resource = NULL;
+    TamgaMachineFile *machine = NULL;
+    TamgaVerifyOptions options;
 
     if (keys == NULL) {
         return 0;
     }
-    /* A fixed clock, as the single-key harness uses: an input that verifies
-     * must do so on every run. */
-    if (tamga_machine_file_verify_at_with_key_set(
-            (const char *)data, size, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, keys, "licence-key",
-            "fingerprint", 1750000000, &resource, NULL) == TAMGA_OK) {
-        tamga_json_free(resource);
+    /* A fixed clock -- the seeds' own `iat`, 2026-12-01 -- so an input that
+     * verifies must do so on every run. */
+    tamga_verify_options_init(&options);
+    options.now_unix = 1796083200;
+    if (tamga_machine_file_verify_ex(
+            (const char *)data, (uintptr_t)size, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, NULL, 0u,
+            keys, "licence-key", "fingerprint", &options, &machine) == TAMGA_OK) {
+        tamga_machine_file_free(machine);
     }
     return 0;
 }

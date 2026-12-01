@@ -533,11 +533,9 @@ static TamgaErrorCode tamga_machine_verify_entry(const char *pem, uintptr_t pem_
     /* `scheme` arrives as a raw uint32_t rather than the enum type on
      * purpose: a C enum has no validity range at the ABI level, so a stale
      * header or a buggy binding can pass anything. It is validated inside. */
-    /* Every public machine entry point demands the signed ids: a file without
-     * them cannot be tied to a licence or a policy. */
     verdict = tamga_machine_file_verify_full(pem, (size_t)pem_len, scheme, pubkey,
                                              (size_t)pubkey_len, keys, license_key, fingerprint,
-                                             true, &resolved, &payload, &claims);
+                                             &resolved, &payload, &claims);
     if (verdict == TAMGA_OK) {
         return tamga_machine_handle_new(payload, &claims, out_handle);
     }

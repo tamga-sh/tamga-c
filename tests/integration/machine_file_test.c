@@ -14,6 +14,8 @@
  */
 #include "tamga_test.h"
 
+#include "machine_verify.h"
+
 #include "checkout/machine_file.h"
 #include "tamga_error.h"
 #include "tamga_mem.h"
@@ -36,7 +38,7 @@ static void refuses_as_v1(const char *file, uint32_t scheme, const char *key_fil
     unsigned char pubkey[KEY_CAP];
     size_t pem_len;
     size_t pubkey_len;
-    TamgaJson *resource = NULL;
+    TamgaMachineFile *resource = NULL;
     TamgaErrorCode status;
 
     pem_len = tt_read_fixture(file, (unsigned char *)pem, sizeof(pem));
@@ -47,8 +49,8 @@ static void refuses_as_v1(const char *file, uint32_t scheme, const char *key_fil
         return;
     }
 
-    status = tamga_machine_file_verify_at(pem, pem_len, scheme, pubkey, pubkey_len, license_key,
-                                          fingerprint, ANY_TIME, &resource, NULL);
+    status = tt_machine_verify(pem, pem_len, scheme, pubkey, pubkey_len, NULL, license_key,
+                               fingerprint, ANY_TIME, &resource);
     if (status != TAMGA_ERR_UNSUPPORTED_SCHEME) {
         tt_failures_++;
         (void)fprintf(stderr, "FAIL %s: %s should be refused as format v1, got %s\n", tt_current_,
@@ -57,7 +59,7 @@ static void refuses_as_v1(const char *file, uint32_t scheme, const char *key_fil
     if (resource != NULL) {
         tt_failures_++;
         (void)fprintf(stderr, "FAIL %s: %s left a resource behind\n", tt_current_, file);
-        tamga_json_free(resource);
+        tamga_machine_file_free(resource);
     }
 }
 
@@ -97,25 +99,23 @@ TT_TEST(rejects_the_jwt_scheme_and_the_none_scheme) {
     unsigned char pubkey[KEY_CAP];
     size_t pem_len;
     size_t pubkey_len;
-    TamgaJson *resource = NULL;
+    TamgaMachineFile *resource = NULL;
 
     pem_len = tt_read_fixture("offline/machine_rsa_pkcs1.mach", (unsigned char *)pem, sizeof(pem));
     pubkey_len = tt_read_fixture("offline/rsa_spki.der", pubkey, sizeof(pubkey));
     TT_ASSERT(pem_len != (size_t)-1);
     TT_ASSERT(pubkey_len != (size_t)-1);
 
-    TT_ASSERT_EQ_INT(
-        tamga_machine_file_verify_at(pem, pem_len, (uint32_t)TAMGA_SCHEME_RSA_2048_JWT_RS256,
-                                     pubkey, pubkey_len, NULL, NULL, ANY_TIME, &resource, NULL),
-        TAMGA_ERR_UNSUPPORTED_SCHEME);
-    TT_ASSERT_EQ_INT(tamga_machine_file_verify_at(pem, pem_len, (uint32_t)TAMGA_SCHEME_NONE, pubkey,
-                                                  pubkey_len, NULL, NULL, ANY_TIME, &resource,
-                                                  NULL),
+    TT_ASSERT_EQ_INT(tt_machine_verify(pem, pem_len, (uint32_t)TAMGA_SCHEME_RSA_2048_JWT_RS256,
+                                       pubkey, pubkey_len, NULL, NULL, NULL, ANY_TIME, &resource),
+                     TAMGA_ERR_UNSUPPORTED_SCHEME);
+    TT_ASSERT_EQ_INT(tt_machine_verify(pem, pem_len, (uint32_t)TAMGA_SCHEME_NONE, pubkey,
+                                       pubkey_len, NULL, NULL, NULL, ANY_TIME, &resource),
                      TAMGA_ERR_UNSUPPORTED_SCHEME);
     /* A value outside the enum entirely. A C enum has no validity range at
      * the ABI level, so this is a reachable input, not a hypothetical. */
-    TT_ASSERT_EQ_INT(tamga_machine_file_verify_at(pem, pem_len, 9999u, pubkey, pubkey_len, NULL,
-                                                  NULL, ANY_TIME, &resource, NULL),
+    TT_ASSERT_EQ_INT(tt_machine_verify(pem, pem_len, 9999u, pubkey, pubkey_len, NULL, NULL, NULL,
+                                       ANY_TIME, &resource),
                      TAMGA_ERR_UNSUPPORTED_SCHEME);
     TT_ASSERT_NULL(resource);
 }
@@ -127,15 +127,14 @@ TT_TEST(rejects_a_licence_file_presented_as_a_machine_file) {
     char pem[FILE_CAP];
     unsigned char pubkey[32];
     size_t pem_len;
-    TamgaJson *resource = NULL;
+    TamgaMachineFile *resource = NULL;
 
     pem_len = tt_read_fixture("offline/license_plain.lic", (unsigned char *)pem, sizeof(pem));
     TT_ASSERT(pem_len != (size_t)-1);
     TT_ASSERT_EQ_SIZE(tt_read_fixture("offline/ed25519_pubkey.bin", pubkey, sizeof(pubkey)), 32u);
 
-    TT_ASSERT_EQ_INT(tamga_machine_file_verify_at(pem, pem_len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN,
-                                                  pubkey, sizeof(pubkey), NULL, NULL, ANY_TIME,
-                                                  &resource, NULL),
+    TT_ASSERT_EQ_INT(tt_machine_verify(pem, pem_len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, pubkey,
+                                       sizeof(pubkey), NULL, NULL, NULL, ANY_TIME, &resource),
                      TAMGA_ERR_INVALID_PEM);
     TT_ASSERT_NULL(resource);
 }
@@ -143,22 +142,19 @@ TT_TEST(rejects_a_licence_file_presented_as_a_machine_file) {
 /* The argument guards, which run before anything is read. */
 TT_TEST(rejects_missing_and_oversized_arguments) {
     unsigned char pubkey[32];
-    TamgaJson *resource = NULL;
+    TamgaMachineFile *resource = NULL;
     static const char PEM[] = "-----BEGIN MACHINE FILE-----\ne30=\n-----END MACHINE FILE-----";
 
     memset(pubkey, 0, sizeof(pubkey));
 
-    TT_ASSERT_EQ_INT(tamga_machine_file_verify_at(NULL, 10u, (uint32_t)TAMGA_SCHEME_ED25519_SIGN,
-                                                  pubkey, sizeof(pubkey), NULL, NULL, ANY_TIME,
-                                                  &resource, NULL),
+    TT_ASSERT_EQ_INT(tt_machine_verify(NULL, 10u, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, pubkey,
+                                       sizeof(pubkey), NULL, NULL, NULL, ANY_TIME, &resource),
                      TAMGA_ERR_NULL_ARGUMENT);
-    TT_ASSERT_EQ_INT(tamga_machine_file_verify_at(PEM, sizeof(PEM) - 1u,
-                                                  (uint32_t)TAMGA_SCHEME_ED25519_SIGN, NULL, 32u,
-                                                  NULL, NULL, ANY_TIME, &resource, NULL),
+    TT_ASSERT_EQ_INT(tt_machine_verify(PEM, sizeof(PEM) - 1u, (uint32_t)TAMGA_SCHEME_ED25519_SIGN,
+                                       NULL, 32u, NULL, NULL, NULL, ANY_TIME, &resource),
                      TAMGA_ERR_NULL_ARGUMENT);
-    TT_ASSERT_EQ_INT(tamga_machine_file_verify_at(PEM, sizeof(PEM) - 1u,
-                                                  (uint32_t)TAMGA_SCHEME_ED25519_SIGN, pubkey, 0u,
-                                                  NULL, NULL, ANY_TIME, &resource, NULL),
+    TT_ASSERT_EQ_INT(tt_machine_verify(PEM, sizeof(PEM) - 1u, (uint32_t)TAMGA_SCHEME_ED25519_SIGN,
+                                       pubkey, 0u, NULL, NULL, NULL, ANY_TIME, &resource),
                      TAMGA_ERR_LENGTH_INVALID);
     TT_ASSERT_NULL(resource);
 }
@@ -184,7 +180,7 @@ static TamgaErrorCode status_for_alg(const char *alg_json_literal) {
     char pem[1024];
     char *body;
     int written;
-    TamgaJson *resource = NULL;
+    TamgaMachineFile *resource = NULL;
     unsigned char pubkey[32];
     TamgaErrorCode status;
 
@@ -206,13 +202,12 @@ static TamgaErrorCode status_for_alg(const char *alg_json_literal) {
         return TAMGA_ERR_UNKNOWN;
     }
 
-    status =
-        tamga_machine_file_verify_at(pem, (size_t)written, (uint32_t)TAMGA_SCHEME_ED25519_SIGN,
-                                     pubkey, sizeof(pubkey), NULL, NULL, ANY_TIME, &resource, NULL);
+    status = tt_machine_verify(pem, (size_t)written, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, pubkey,
+                               sizeof(pubkey), NULL, NULL, NULL, ANY_TIME, &resource);
     if (resource != NULL) {
         tt_failures_++;
         (void)fprintf(stderr, "FAIL %s: a failing verify still wrote a resource\n", tt_current_);
-        tamga_json_free(resource);
+        tamga_machine_file_free(resource);
     }
     return status;
 }

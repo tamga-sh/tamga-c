@@ -161,9 +161,10 @@ server's own encoder and agrees, which
 `signing_key_test.c::the_servers_own_machine_file_manifest_agrees_with_the_hash_rule`
 asserts.
 
-⚠️ But that manifest may be used for the hash rule and **nothing else**. Its
-generator derived each `kid` from the file's *own* signing key, so its RSA and
-ECDSA entries carry four distinct kids where the live server emits one. Both
+⚠️ But that manifest may be used for the hash rule on its Ed25519 entries and
+**nothing else**. Each scheme group has its own generated account key set, so
+the four groups carry four kids, and for the RSA and ECDSA groups the kid is the
+hash of the account's Ed25519 key, which the manifest does not list. Both
 live checkout handlers compute the claim from
 `account.ed25519_public_key.unwrap_or_default()` **whatever scheme signed the
 bytes** (`check_out_license.rs:92-94`, `check_out_machine.rs:125-127`), while
@@ -724,14 +725,13 @@ off are how the gap shipped:
 `policy_id` / `product_id` (licence) are required by the licence `_ex` entry
 point only. `license_id` / `policy_id` (machine) are required by EVERY public
 machine-file entry point, old and new -- the server has signed them since
-2026-09-06, and an older cached `.mach` must be checked out again. The twelve
-real server fixtures in `tests/fixtures/server-machine-files/` predate them
-("legacy, no ids"): they reach the crypto stage only through the internal,
-unexported `tamga_machine_file_verify_at*` test seam. TODO: swap in
-server-regenerated fixtures when the API team supplies them, then delete the
-seam. The fully formed fixtures are `tests/fixtures/hardening/mach_*`. The
-licence entry points do not require ids: the real server fixtures in `tests/fixtures/server-machine-files/` carry
-none of them, and the older entry points still have to open them.
+2026-09-06, and an older cached `.mach` must be checked out again. There is no
+internal path that skips the requirement: the twelve real server fixtures in
+`tests/fixtures/server-machine-files/` were regenerated with the ids and go
+through the public `tamga_machine_file_verify_ex()` (tests use
+`tests/machine_verify.h`). The id-less and otherwise malformed machine files
+are `tests/fixtures/hardening/mach_*`. The older licence entry points do not
+require `policy_id` / `product_id`.
 
 **The trust anchor rule.** A key set fetched at runtime is only trustworthy in
 a backend the vendor controls; an installed application verifies against keys
@@ -767,9 +767,7 @@ The one edit ever made to that harness is in `test_machine_file.c`, and it did
 not touch the ABI: the machine file it shipped with is offline format v1,
 which is now refused, so the assertion changed from "this verifies" to "this
 is refused". The original bytes are still in the file as the negative case.
-Internal headers under `src/` are not part of this promise --
-`tamga_machine_file_verify_at()` gained a `now_unix` and a claims out-param
-when machine-file expiry started being enforced.
+Internal headers under `src/` are not part of this promise.
 
 **Errors.** Every public entry point clears the thread's error slot on entry,
 so `TAMGA_OK` always means `tamga_last_error_message()` returns `NULL`. The
@@ -833,7 +831,8 @@ corpus and are asserted to be refused.
 
 Note that those server fixtures were issued with a one-hour ttl, so a test
 that verifies one against the wall clock starts failing an hour later. Use
-`tamga_machine_file_verify_at()` and the file's own signed `iat`/`exp`.
+`tamga_machine_file_verify_ex()` with `now_unix` set to the file's own signed
+`iat` (or `exp`), as `tests/machine_verify.h` does.
 
 **`src/crypto/`, `src/checkout/`, `src/proof.c` and `src/http/` require a
 `security-reviewer` pass before merge**, one area per review.

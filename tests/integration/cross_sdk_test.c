@@ -16,6 +16,8 @@
  */
 #include "tamga_test.h"
 
+#include "machine_verify.h"
+
 #include "checkout/cert.h"
 #include "checkout/license_file.h"
 #include "checkout/machine_file.h"
@@ -118,15 +120,15 @@ static void refuses_a_v1_machine_file(const char *fixture, const char *key_fixtu
     unsigned char pubkey[CAP];
     size_t pem_len = load(fixture, pem, sizeof(pem));
     size_t pubkey_len = load(key_fixture, pubkey, sizeof(pubkey));
-    TamgaJson *resource = NULL;
+    TamgaMachineFile *resource = NULL;
     TamgaErrorCode status;
 
     if (pem_len == (size_t)-1 || pubkey_len == (size_t)-1) {
         return;
     }
 
-    status = tamga_machine_file_verify_at((const char *)pem, pem_len, scheme, pubkey, pubkey_len,
-                                          license_key, fingerprint, NOW, &resource, NULL);
+    status = tt_machine_verify((const char *)pem, pem_len, scheme, pubkey, pubkey_len, NULL,
+                               license_key, fingerprint, NOW, &resource);
     if (status != TAMGA_ERR_UNSUPPORTED_SCHEME) {
         tt_failures_++;
         (void)fprintf(stderr, "FAIL %s: %s should be refused as format v1, got %s (%s)\n",
@@ -136,7 +138,7 @@ static void refuses_a_v1_machine_file(const char *fixture, const char *key_fixtu
     if (resource != NULL) {
         tt_failures_++;
         (void)fprintf(stderr, "FAIL %s: %s left a resource behind\n", tt_current_, fixture);
-        tamga_json_free(resource);
+        tamga_machine_file_free(resource);
     }
 }
 
