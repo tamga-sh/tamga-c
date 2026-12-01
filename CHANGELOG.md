@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.1](https://github.com/tamga-sh/tamga-c/compare/v1.5.0...v1.5.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **release:** publish SHA256SUMS and build provenance attestations ([#51](https://github.com/tamga-sh/tamga-c/issues/51)) ([6e77db2](https://github.com/tamga-sh/tamga-c/commit/6e77db24f6892b3d88fe30654b952bc1112b6812))
+
 ## [1.5.0](https://github.com/tamga-sh/tamga-c/compare/v1.4.0...v1.5.0) (2026-12-01)
 
 
