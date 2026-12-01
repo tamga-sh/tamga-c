@@ -47,6 +47,19 @@
 TAMGA_NODISCARD bool tamga_machine_file_ttl_is_valid(int64_t ttl_seconds);
 
 /**
+ * TEST SEAM, not part of the public API (this header is internal and is not
+ * installed, and the shared library hides the symbol; a static archive keeps
+ * it, as it keeps every internal symbol, so nothing here is a security
+ * boundary -- it is simply not declared where a consumer would look). Verifies a machine file
+ * WITHOUT requiring the signed `license_id` / `policy_id`, so that the twelve server-minted
+ * fixtures in tests/fixtures/server-machine-files/ -- issued before 2026-09-06, when the server
+ * began signing them -- can still exercise the crypto stage (signature, decryption, claims). Every
+ * public entry point (tamga_machine_file_verify*, tamga_verify_license_and_machine) requires the
+ * ids, via tamga_machine_file_verify_full() with `strict` set.
+ *
+ * Labelled "legacy, no ids". TODO: swap those fixtures for ones the API team
+ * regenerates with the ids, and delete this seam.
+ *
  * Verifies a machine file and yields the embedded machine resource.
  *
  * `scheme` must be a TamgaScheme value, and it comes from the governing
@@ -70,11 +83,11 @@ TAMGA_NODISCARD TamgaErrorCode tamga_machine_file_verify_at(
     TamgaJson **out_resource, TamgaFileClaims *out_claims);
 
 /**
- * As tamga_machine_file_verify_at(), choosing the key by the file's own signed
- * `kid` claim. **Ed25519 only** -- TAMGA_ERR_KEY_ID_NOT_APPLICABLE for the
- * other three schemes, because a machine file's `kid` names the account's
- * Ed25519 key whatever scheme signed the bytes, so for an RSA- or ECDSA-signed
- * file it names a key that had no part in the signature.
+ * TEST SEAM, as tamga_machine_file_verify_at() (no ids required), choosing the
+ * key by the file's own signed `kid` claim. **Ed25519 only** -- TAMGA_ERR_KEY_ID_NOT_APPLICABLE for
+ * the other three schemes, because a machine file's `kid` names the account's Ed25519 key whatever
+ * scheme signed the bytes, so for an RSA- or ECDSA-signed file it names a key that had no part in
+ * the signature.
  *
  * Same pre-verification decode ordering as
  * tamga_license_file_verify_at_with_key_set(); see there and key_set.h.
@@ -92,7 +105,8 @@ TAMGA_NODISCARD TamgaErrorCode tamga_machine_file_verify_at_with_key_set(
  * On success `*out_payload` owns the WHOLE signed document, `{data, meta}`
  * (tamga_json_free()). It is also filled alongside TAMGA_ERR_EXPIRED, a
  * verdict about a file that did verify; every other failure leaves it NULL.
- * `strict` additionally requires the signed `license_id` and `policy_id`.
+ * `strict` requires the signed `license_id` and `policy_id` and a signed integer
+ * `iat`; every public entry point passes true.
  */
 TAMGA_NODISCARD TamgaErrorCode tamga_machine_file_verify_full(
     const char *pem, size_t pem_len, uint32_t scheme, const unsigned char *pubkey,

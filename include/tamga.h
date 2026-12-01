@@ -969,6 +969,11 @@ TAMGA_API void tamga_license_file_free(struct TamgaLicenseFile *handle);
  * `TAMGA_ERR_EXPIRED`. A machine file checked out without a ttl carries no
  * `exp` and legitimately never expires.
  *
+ *
+ * ⚠️ The signed `license_id` and `policy_id` must be present
+ * (`TAMGA_ERR_INVALID_JSON` otherwise), as in every machine-file entry point.
+ * The server has signed them since 2026-09-06; a file checked out before that
+ * must be checked out again.
  * Parameters:
  * - `pem` / `pem_len`: the raw machine-file bytes, PEM markers included.
  * - `scheme`: a raw TamgaScheme discriminant, passed as `uint32_t` rather
@@ -1188,11 +1193,17 @@ TAMGA_API enum TamgaErrorCode tamga_license_file_verify_ex(const char *pem, uint
  * the same way.
  *
  * Also checked: `meta.iat`, `meta.exp`, `require_encrypted`, `require_expiry`,
- * `expected_license_id` and `expected_policy_ids`. When either expectation is
- * set, the signed `license_id` and `policy_id` must be present (absent is
- * `TAMGA_ERR_INVALID_JSON`, never a pass); tamga_verify_license_and_machine()
- * always requires them. A stand-alone verify with no such expectation may still
- * open a file that predates them.
+ * `expected_license_id` and `expected_policy_ids`.
+ *
+ * The signed `license_id` and `policy_id` are REQUIRED on every verified machine
+ * file, here and in every other machine-file entry point, with or without an
+ * expectation to compare them with: a file without them cannot be tied to a
+ * licence or a policy, and is `TAMGA_ERR_INVALID_JSON`, never a pass. The
+ * server has signed both since 2026-09-06, so a machine file checked out before
+ * that date is refused and must be checked out again. (An id-less file that is
+ * also expired reports `TAMGA_ERR_EXPIRED`, without a handle.) A signed integer
+ * `meta.iat` and an `attributes` object are required of every machine file in
+ * the same way.
  * `TAMGA_ERR_EXPIRED` hands back the verified file, as above.
  */
 TAMGA_API enum TamgaErrorCode

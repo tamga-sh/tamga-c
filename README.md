@@ -460,6 +460,12 @@ since the API patch every account publishes a key from creation and the
 startup sweep backfills older ones, so an empty set now means the fetch or the
 pinned list is wrong.
 
+**Machine files must carry their ids.** The server has signed `license_id` and
+`policy_id` into every machine file since 2026-09-06, and every machine-file
+entry point requires them (`TAMGA_ERR_INVALID_JSON` otherwise, never a pass). A
+machine file checked out before that date, or cached from before it, is refused
+and has to be checked out again.
+
 **Machine files are bound to a machine.** When you pass a fingerprint it is
 compared with the signed one for plain and encrypted files alike
 (`TAMGA_ERR_FINGERPRINT_MISMATCH`). An encrypted machine file's key is

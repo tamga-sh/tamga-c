@@ -722,10 +722,15 @@ off are how the gap shipped:
   every failure and `tests/c/` pins that.
 
 `policy_id` / `product_id` (licence) are required by the licence `_ex` entry
-point; `license_id` / `policy_id` (machine) by the pair helper and by the machine
-`_ex` entry point whenever `expected_license_id` / `expected_policy_ids` is set
-(TODO-MACH-IDS: every verified `.mach`, once the server fixtures are
-regenerated). None are required by the older entry points: the real server fixtures in `tests/fixtures/server-machine-files/` carry
+point only. `license_id` / `policy_id` (machine) are required by EVERY public
+machine-file entry point, old and new -- the server has signed them since
+2026-09-06, and an older cached `.mach` must be checked out again. The twelve
+real server fixtures in `tests/fixtures/server-machine-files/` predate them
+("legacy, no ids"): they reach the crypto stage only through the internal,
+unexported `tamga_machine_file_verify_at*` test seam. TODO: swap in
+server-regenerated fixtures when the API team supplies them, then delete the
+seam. The fully formed fixtures are `tests/fixtures/hardening/mach_*`. The
+licence entry points do not require ids: the real server fixtures in `tests/fixtures/server-machine-files/` carry
 none of them, and the older entry points still have to open them.
 
 **The trust anchor rule.** A key set fetched at runtime is only trustworthy in

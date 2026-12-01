@@ -404,8 +404,8 @@ static TamgaErrorCode tamga_machine_parse_payload(const unsigned char *plaintext
 }
 
 /* The signed payload must be {data: {attributes: {...}}, meta: {...}}. `strict`
- * adds the two ids the server signs: the older entry points do not demand them,
- * so a file from before they existed still opens there. */
+ * adds an attributes object and a signed integer `iat`. The licence and policy
+ * ids are a separate rule -- see tamga_machine_ids_present(). */
 static TamgaErrorCode tamga_machine_check_shape(const TamgaJson *payload, bool strict) {
     const TamgaJson *data = tamga_json_object_get(payload, "data");
 
@@ -424,13 +424,16 @@ static TamgaErrorCode tamga_machine_check_shape(const TamgaJson *payload, bool s
             return tamga_error_set(TAMGA_ERR_INVALID_JSON,
                                    "the machine payload has no attributes object");
         }
-        if (tamga_payload_attribute_string(payload, "license_id") == NULL ||
-            tamga_payload_attribute_string(payload, "policy_id") == NULL) {
-            return tamga_error_set(TAMGA_ERR_INVALID_JSON,
-                                   "the machine payload does not carry license_id and policy_id");
-        }
     }
     return TAMGA_OK;
+}
+
+/* The server signs `license_id` and `policy_id` into every machine file it has
+ * issued since 2026-09-06. A payload without them cannot be tied to a licence
+ * or a policy, so it is a format error and never a pass. */
+static bool tamga_machine_ids_present(const TamgaJson *payload) {
+    return tamga_payload_attribute_string(payload, "license_id") != NULL &&
+           tamga_payload_attribute_string(payload, "policy_id") != NULL;
 }
 
 /*
@@ -484,12 +487,17 @@ static TamgaErrorCode tamga_machine_check_scope(const TamgaJson *payload,
 
 /* Everything after the signature has verified. Owns `payload`: handed back
  * through `*out_payload` on success and for TAMGA_ERR_EXPIRED -- a verdict
- * about a file that did verify -- and freed on every other failure. */
+ * about a file that did verify -- and freed on every other failure.
+ *
+ * `strict` demands the signed ids and a signed iat. Every public entry point
+ * passes true; false exists only for the internal test seam that reads the
+ * legacy server fixtures, which predate the ids. */
 static TamgaErrorCode tamga_machine_finish(TamgaJson *payload, bool strict, const char *fingerprint,
                                            const TamgaVerifyOptions *options,
                                            TamgaJson **out_payload, TamgaFileClaims *out_claims) {
     TamgaFileClaims claims;
     TamgaErrorCode status;
+    TamgaErrorCode time_status;
 
     status = tamga_claims_read(tamga_json_object_get(payload, "meta"), &claims);
     if (status == TAMGA_OK) {
@@ -510,9 +518,23 @@ static TamgaErrorCode tamga_machine_finish(TamgaJson *payload, bool strict, cons
      * ttl, and that file genuinely never expires -- unless the caller said it
      * must have one.
      */
+    time_status = tamga_check_file_times(&claims, options, "machine file");
+
+    /* A file without its ids is never opened. An expired one is still reported
+     * as expired -- a refusal either way -- but only a file that has them is
+     * handed back alongside that error. */
+    if (strict && !tamga_machine_ids_present(payload)) {
+        tamga_json_free(payload);
+        if (time_status == TAMGA_ERR_EXPIRED) {
+            return time_status;
+        }
+        return tamga_error_set(TAMGA_ERR_INVALID_JSON,
+                               "the machine payload does not carry license_id and policy_id; a "
+                               "file issued before they were signed must be checked out again");
+    }
     status = tamga_machine_check_scope(payload, options);
     if (status == TAMGA_OK) {
-        status = tamga_check_file_times(&claims, options, "machine file");
+        status = time_status;
     }
     if (status != TAMGA_OK && status != TAMGA_ERR_EXPIRED) {
         tamga_json_free(payload);

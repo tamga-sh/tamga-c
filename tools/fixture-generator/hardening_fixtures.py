@@ -209,10 +209,18 @@ machine_encrypted("mach_encrypted.mach", machine_payload())
 machine_plain("mach_other_license.mach", machine_payload(attrs={"license_id": OTHER_LICENCE}))
 machine_plain("mach_other_policy.mach", machine_payload(attrs={"policy_id": OTHER_POLICY}))
 machine_plain("mach_other_fingerprint.mach", machine_payload(attrs={"fingerprint": "fp-elsewhere"}))
+machine_plain("mach_no_license_id.mach", machine_payload(attrs={"license_id": ...}, meta={"exp": ...}))
+machine_plain("mach_no_policy_id.mach", machine_payload(attrs={"policy_id": ...}, meta={"exp": ...}))
+machine_plain(
+    "mach_no_ids_file_expired.mach", machine_payload(attrs={"license_id": ..., "policy_id": ...}, meta={"exp": IAT + 1000})
+)
 machine_plain("mach_no_iat.mach", machine_payload(meta={"iat": ...}))
 machine_plain("mach_no_exp.mach", machine_payload(meta={"exp": ...}))
 machine_plain("mach_future_iat.mach", machine_payload(meta={"iat": IAT + 7200}))
-machine_plain("mach_no_ids.mach", machine_payload(attrs={"license_id": ..., "policy_id": ...}))
+machine_plain(
+    "mach_no_ids.mach",
+    machine_payload(attrs={"license_id": ..., "policy_id": ...}, meta={"exp": ...}),
+)
 
 
 
