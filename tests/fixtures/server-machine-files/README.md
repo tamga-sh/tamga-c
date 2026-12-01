@@ -9,18 +9,19 @@ regenerate them.
 `manifest.json`, so a file added to this directory with a manifest entry is
 exercised without editing the test.
 
-## Legacy, no ids
+## Provenance of this set
 
-These twelve files predate 2026-09-06, when the server began signing
-`license_id` and `policy_id` into every machine file. They carry neither, so
-every PUBLIC machine-file entry point now refuses them (`TAMGA_ERR_INVALID_JSON`).
-They are kept for the crypto stage only -- signature, decryption, claims --
-through the internal, unexported `tamga_machine_file_verify_at*` seam, which
-does not require the ids. The fully formed machine fixtures, made with this
-repository's own test signer, are in `tests/fixtures/hardening/`.
-
-TODO: when the API team supplies server-regenerated fixtures that carry the
-ids, replace these files and delete the seam.
+Regenerated from the server's own encoder; the provenance, the generator
+(`gen_machine_file_fixtures.rs` in tamga-api) and the list of differences from the
+previous set are in the contract folder's
+`docs/plans/2026-11-30-security-hardening/vectors/machine-files/README.md`.
+Every file carries the signed `license_id`, `policy_id` and `iat` that every
+public machine-file entry point requires, so the whole set goes through the
+public `tamga_machine_file_verify_ex()` and no internal verification path
+exists. `manifest.json` also carries each file's expected `machine_id`,
+`license_id` and `policy_id`, which the test asserts. The set was copied over as
+a whole, files and manifest together: each scheme group has its own generated
+keys, so old and new files must never be mixed.
 
 ## Why they exist
 
@@ -68,31 +69,30 @@ uncompressed point; the Ed25519 one is 32 raw bytes.
 
 ## ⚠️ The "valid" fixtures expire
 
-They were issued with a **one-hour ttl**, so their `exp` is one hour after the
-moment they were generated. Any test that verifies them against the wall clock
-begins failing an hour later.
+They were issued with a **one-hour ttl** (`exp` is `iat + 3600`; the `*_expired`
+files carry `iat - 3600`), so any test that verifies them against the wall clock
+fails once that hour has passed. Evaluate each file at its own signed `iat`
+(2026-12-01T00:00:00Z, 1796083200) and, for the expiry boundary, its own `exp`:
+set `now_unix` in the `TamgaVerifyOptions` passed to
+`tamga_machine_file_verify_ex()`, which is what `tests/machine_verify.h` does.
+Do not reach for `tamga_machine_file_verify()` (which reads the local clock) in a
+test that expects one of these to verify.
 
-`tamga_machine_file_verify_at()` exists for exactly this: the test reads each
-file's own signed `iat`/`exp` back out of it and checks the expiry boundary
-against those, which is stable forever. Do not reach for
-`tamga_machine_file_verify()` (the public wrapper, which reads the local
-clock) in a test that expects one of these to verify.
+## Checksums
 
-## Provenance
-
-    de27ba3f1f4a44b77b857c9c4bba4a70cf31e3910f39bc6ae8096c344e7d9044  ecdsa_p256_encrypted_valid.machine
-    dfb81dad7df85cb0b4cbb0ecba2395bf5972f6c41301f8478c86d05fd8f0e857  ecdsa_p256_plain_expired.machine
-    fc9290c7e5d1cc9c141b4b89dec75df2a8191ae6f5e46b926085954296bf9dd1  ecdsa_p256_plain_valid.machine
-    aef1b762c979604fcbcb290b61c705501d432dd65879a4e87e06880b14e44a86  ed25519_encrypted_valid.machine
-    eecfc577166325d8122b9f43ff1649440394273e3133cc17e5f81a701289abd4  ed25519_plain_expired.machine
-    6ccd733cdf2daf2cf97e15f1d87e5d970e96809690a2010a678f4991caa5fd79  ed25519_plain_valid.machine
-    1f23e20655de7b3f8fedd3be10898eb6324591a4a6120349451e059534da604c  rsa_pkcs1_encrypted_valid.machine
-    271118a108b85a5d4475833cf3f0461fa51ee9903aa182146b19a442ef5473d2  rsa_pkcs1_plain_expired.machine
-    6f41f291f1d490fb091d582a9dc452560302efd775276c44e4b5965354f2de15  rsa_pkcs1_plain_valid.machine
-    ca0068398d8db12fde0f89706f921c0e8cd846c9ab405803363ef140dc5cdd4e  rsa_pss_encrypted_valid.machine
-    43beb6ec953d4c3385213ca307995556f0b49156e85faa2dc9cb122dea426de8  rsa_pss_plain_expired.machine
-    6e938574f7bf17d7a1e171f85d06a0b3f0fd32ea53b74abc059913177f5a6a7f  rsa_pss_plain_valid.machine
-    fa0175d3162c8b06103db1763611bad93afe9692397573a84210533842145ed2  manifest.json
+    de132eabfc92a5454e03485b4606b834f18b2aa45007465067063c31125280b9  ecdsa_p256_encrypted_valid.machine
+    7bf43d3e4a7872cfb55eed8ad2f803c68065395d2f921d14992f4999b1c7fb6b  ecdsa_p256_plain_expired.machine
+    dbb9313e92c11d8243edcc31c4b3d60f2fdde088203d148b52e8159396fa2c6e  ecdsa_p256_plain_valid.machine
+    56681cb248e0a306882c5135564425da6ab10fafcf10a20845b3ed866984d42c  ed25519_encrypted_valid.machine
+    f754fa9df7964c561d5809ccf5b9924426f4e676ffaff917008ce14755c43b28  ed25519_plain_expired.machine
+    5da051cd40fb00ff85fa1b4e4acda233acacf6e1f9e28332eabca3b0428a0181  ed25519_plain_valid.machine
+    79d850a5df374fcaf372e16fa4caba7da68faf505504b2dbec5f915ce2669a01  rsa_pkcs1_encrypted_valid.machine
+    79a547d6893316d3b277f2234e40577035b7ec170822ad135354cbfec037e077  rsa_pkcs1_plain_expired.machine
+    e84bf35e7408f960b8dd16c54cb1a1e4fd52702a0514431b4f1451345dead52a  rsa_pkcs1_plain_valid.machine
+    5548f459a548cef287b0b5f4397c04208f7a3dc52e941195998542060c64fea5  rsa_pss_encrypted_valid.machine
+    e07c700873951cf5d0531cbce367781aa5f2f1cb80c4720c54f6d39c2bf8ef9f  rsa_pss_plain_expired.machine
+    b5092aa54447608e3a6474e186fa219c0cee528c2bcf20f0d2750c74107b02aa  rsa_pss_plain_valid.machine
+    7667413b1fe1ce2d5fefd86f4a1d1459715c05a607f63514d78f3ae870740e24  manifest.json
 
 ## Regenerating
 

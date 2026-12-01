@@ -16,11 +16,17 @@
  *
  * ⚠️ Every assertion below supplies its own `now`. The "valid" fixtures were
  * issued with a one-hour ttl, so anything checked against the wall clock stops
- * passing an hour after the fixtures were generated. Each fixture's own signed
- * `iat`/`exp` are the only stable reference points, and they are read back out
- * of the file rather than written down here.
+ * passing an hour after the fixtures were generated. Each fixture is evaluated
+ * at its own signed `iat` (and, for the expiry boundary, its own `exp`), which
+ * are read back out of the verified file.
+ *
+ * Everything goes through the public tamga_machine_file_verify_ex(): the files
+ * carry the signed license_id and policy_id every public entry point requires,
+ * so no internal verification path is needed.
  */
 #include "tamga_test.h"
+
+#include "machine_verify.h"
 
 #include "checkout/cert.h"
 #include "checkout/claims.h"
@@ -37,13 +43,13 @@
 #define FIXTURE_DIR "server-machine-files"
 
 /*
- * The instant every fixture was issued (their shared `iat`). A clock earlier
- * than `iat - 60` is refused as FILE_NOT_YET_VALID, so this is the earliest
- * reading at which the signed claims can be harvested -- including from the
- * fixtures issued already expired, which then report TAMGA_ERR_EXPIRED while
- * still handing their claims back. Their `exp` is the thing under test.
+ * The instant every fixture was issued (their shared `iat`, 2026-12-01T00:00:00Z).
+ * It is the clock for every check that is not about the expiry boundary, and the
+ * first verification asserts that each file really carries this `iat`. The
+ * fixtures issued already expired (`exp` an hour before `iat`) then report
+ * TAMGA_ERR_EXPIRED while still handing their claims back.
  */
-#define BEFORE_ANY_EXPIRY 1787279069
+#define FIXTURE_IAT 1796083200
 
 static const char MACHINE_PEM_BEGIN[] = "-----BEGIN MACHINE FILE-----";
 static const char MACHINE_PEM_END[] = "-----END MACHINE FILE-----";
@@ -57,6 +63,9 @@ typedef struct Fixture {
     bool encrypted;
     bool enc_is_dot_separated;
     bool expired;
+    const char *machine_id;
+    const char *license_id;
+    const char *policy_id;
     uint32_t scheme;
 } Fixture;
 
@@ -132,7 +141,11 @@ static bool fixture_from_manifest(const char *name, const TamgaJson *entry, Fixt
     out->encrypted = manifest_bool(entry, "encrypted");
     out->enc_is_dot_separated = manifest_bool(entry, "enc_is_dot_separated");
     out->expired = manifest_bool(entry, "expired");
-    return out->file != NULL && out->alg != NULL &&
+    out->machine_id = manifest_string(entry, "machine_id");
+    out->license_id = manifest_string(entry, "license_id");
+    out->policy_id = manifest_string(entry, "policy_id");
+    return out->file != NULL && out->alg != NULL && out->machine_id != NULL &&
+           out->license_id != NULL && out->policy_id != NULL &&
            scheme_from_name(manifest_string(entry, "scheme"), &out->scheme);
 }
 
@@ -156,21 +169,28 @@ static TamgaJson *load_manifest(void) {
 
 /* --- verification helpers ------------------------------------------------ */
 
-/* Verifies and reports only the status; any resource produced is freed here. */
+/* The public verification at `now_unix`; the handle (if any) goes to `out`. */
+static TamgaErrorCode verify_handle(const char *pem, size_t pem_len, uint32_t scheme,
+                                    const unsigned char *pubkey, size_t pubkey_len,
+                                    const char *license_key, const char *fingerprint,
+                                    int64_t now_unix, TamgaMachineFile **out) {
+    return tt_machine_verify(pem, pem_len, scheme, pubkey, pubkey_len, NULL, license_key,
+                             fingerprint, now_unix, out);
+}
+
+/* Verifies and reports only the status; any handle produced is freed here.
+ * Only TAMGA_ERR_EXPIRED may come with a handle besides success. */
 static TamgaErrorCode verify(const char *pem, size_t pem_len, uint32_t scheme,
                              const unsigned char *pubkey, size_t pubkey_len,
                              const char *license_key, const char *fingerprint, int64_t now_unix) {
-    TamgaJson *resource = NULL;
-    TamgaErrorCode status =
-        tamga_machine_file_verify_at(pem, pem_len, scheme, pubkey, pubkey_len, license_key,
-                                     fingerprint, now_unix, &resource, NULL);
-    if (status != TAMGA_OK && resource != NULL) {
-        /* Every failure path must leave the out-parameter untouched, or a
-         * caller that only checks the pointer gets a half-built answer. */
+    TamgaMachineFile *handle = NULL;
+    TamgaErrorCode status = verify_handle(pem, pem_len, scheme, pubkey, pubkey_len, license_key,
+                                          fingerprint, now_unix, &handle);
+    if (status != TAMGA_OK && status != TAMGA_ERR_EXPIRED && handle != NULL) {
         tt_failures_++;
-        (void)fprintf(stderr, "FAIL %s: a failing verify still wrote a resource\n", tt_current_);
+        (void)fprintf(stderr, "FAIL %s: a failing verify still returned a handle\n", tt_current_);
     }
-    tamga_json_free(resource);
+    tamga_machine_file_free(handle);
     return status;
 }
 
@@ -305,7 +325,7 @@ static void the_altered_certificates_are_rejected(const Fixture *fixture, const 
     }
     expect(fixture, "with a flipped byte in enc",
            verify(altered, altered_len, fixture->scheme, pubkey, pubkey_len, fixture->license_key,
-                  fixture->fingerprint, BEFORE_ANY_EXPIRY),
+                  fixture->fingerprint, FIXTURE_IAT),
            TAMGA_ERR_SIGNATURE_INVALID);
 
     /* And the ordering: enc is verified BEFORE it is decoded. This payload is
@@ -323,7 +343,7 @@ static void the_altered_certificates_are_rejected(const Fixture *fixture, const 
     }
     expect(fixture, "with an unparseable enc",
            verify(altered, altered_len, fixture->scheme, pubkey, pubkey_len, fixture->license_key,
-                  fixture->fingerprint, BEFORE_ANY_EXPIRY),
+                  fixture->fingerprint, FIXTURE_IAT),
            TAMGA_ERR_SIGNATURE_INVALID);
 
     /* The two ways an encrypted payload's framing can be wrong, both still
@@ -358,7 +378,7 @@ static void the_altered_certificates_are_rejected(const Fixture *fixture, const 
         }
         expect(fixture, "with the separator removed",
                verify(altered, altered_len, fixture->scheme, pubkey, pubkey_len,
-                      fixture->license_key, fixture->fingerprint, BEFORE_ANY_EXPIRY),
+                      fixture->license_key, fixture->fingerprint, FIXTURE_IAT),
                TAMGA_ERR_SIGNATURE_INVALID);
 
         /* A second separator. */
@@ -372,7 +392,7 @@ static void the_altered_certificates_are_rejected(const Fixture *fixture, const 
         }
         expect(fixture, "with a second separator",
                verify(altered, altered_len, fixture->scheme, pubkey, pubkey_len,
-                      fixture->license_key, fixture->fingerprint, BEFORE_ANY_EXPIRY),
+                      fixture->license_key, fixture->fingerprint, FIXTURE_IAT),
                TAMGA_ERR_SIGNATURE_INVALID);
     }
 
@@ -394,9 +414,66 @@ static void the_altered_certificates_are_rejected(const Fixture *fixture, const 
         }
         expect(fixture, "with a rewritten version marker",
                verify(altered, altered_len, fixture->scheme, pubkey, pubkey_len,
-                      fixture->license_key, fixture->fingerprint, BEFORE_ANY_EXPIRY),
+                      fixture->license_key, fixture->fingerprint, FIXTURE_IAT),
                TAMGA_ERR_UNSUPPORTED_SCHEME);
     }
+}
+
+/* --- what the verified payload says -------------------------------------- */
+
+static bool string_is(const char *actual, const char *expected) {
+    return actual != NULL && expected != NULL && strcmp(actual, expected) == 0;
+}
+
+/*
+ * The ids come from the manifest, which the server's own encoder wrote
+ * alongside the files, and are read back through the public accessors. The
+ * heartbeat fields are the state the serializer emits for a machine that has
+ * not heartbeated yet: NOT_STARTED, with both timestamps null.
+ */
+static void the_payload_matches_the_manifest(const Fixture *fixture,
+                                             const TamgaMachineFile *handle) {
+    char *json = NULL;
+    uintptr_t json_len = 0u;
+    TamgaJson *resource;
+    const TamgaJson *attributes;
+
+    if (!string_is(tamga_machine_file_id(handle), fixture->machine_id)) {
+        fail(fixture, "the machine id is not the manifest's");
+    }
+    if (!string_is(tamga_machine_file_license_id(handle), fixture->license_id)) {
+        fail(fixture, "the license_id is not the manifest's");
+    }
+    if (!string_is(tamga_machine_file_policy_id(handle), fixture->policy_id)) {
+        fail(fixture, "the policy_id is not the manifest's");
+    }
+    if (!string_is(tamga_machine_file_fingerprint(handle), fixture->fingerprint)) {
+        fail(fixture, "the fingerprint is not the manifest's");
+    }
+
+    if (tamga_machine_file_get_json(handle, &json, &json_len) != TAMGA_OK) {
+        fail(fixture, "the machine resource could not be rendered");
+        return;
+    }
+    resource = tamga_json_parse(json, (size_t)json_len, NULL);
+    tamga_string_free(json);
+    if (resource == NULL) {
+        fail(fixture, "the machine resource is not JSON");
+        return;
+    }
+    attributes = tamga_json_object_get(resource, "attributes");
+    if (!string_is(tamga_json_as_string(tamga_json_object_get(resource, "type"), NULL),
+                   "machines")) {
+        fail(fixture, "the payload did not decode to a machine resource");
+    }
+    if (!string_is(
+            tamga_json_as_string(tamga_json_object_get(attributes, "heartbeat_status"), NULL),
+            "NOT_STARTED") ||
+        !tamga_json_is_null(tamga_json_object_get(attributes, "last_heartbeat_at")) ||
+        !tamga_json_is_null(tamga_json_object_get(attributes, "next_heartbeat_at"))) {
+        fail(fixture, "the heartbeat fields are not NOT_STARTED with null timestamps");
+    }
+    tamga_json_free(resource);
 }
 
 /* --- the per-fixture battery -------------------------------------------- */
@@ -407,13 +484,14 @@ static void run_fixture(const Fixture *fixture, const char *public_key_b64) {
     size_t pem_len;
     size_t pubkey_len = 0u;
     unsigned char *decoded_key;
-    TamgaJson *resource = NULL;
-    TamgaFileClaims claims;
+    TamgaMachineFile *handle = NULL;
+    int64_t issued_at = 0;
+    int64_t expiry = 0;
+    bool has_expiry;
     TamgaErrorCode status;
     char *body = NULL;
     size_t body_len = 0u;
     TamgaCert cert;
-    const char *type;
 
     pem_len = read_fixture_file(fixture->file, (unsigned char *)pem, sizeof(pem) - 1u);
     if (pem_len == (size_t)-1) {
@@ -434,43 +512,39 @@ static void run_fixture(const Fixture *fixture, const char *public_key_b64) {
     /* 1. It verifies at all -- signature, alg, decryption, payload. This is
      *    the assertion no build of this SDK could make before, for any real
      *    file, under any scheme. */
-    status = tamga_machine_file_verify_at(pem, pem_len, fixture->scheme, pubkey, pubkey_len,
-                                          fixture->license_key, fixture->fingerprint,
-                                          BEFORE_ANY_EXPIRY, &resource, &claims);
+    status = verify_handle(pem, pem_len, fixture->scheme, pubkey, pubkey_len, fixture->license_key,
+                           fixture->fingerprint, FIXTURE_IAT, &handle);
     /* An already-expired fixture is authentic and refused as EXPIRED, with its
-     * claims still read; every other outcome is a failure. */
-    if (status == TAMGA_ERR_EXPIRED && fixture->expired) {
-        if (claims.issued_at <= 0 || !claims.has_expiry) {
-            fail(fixture, "an expired file did not hand back its signed claims");
-            return;
-        }
-    } else if (status != TAMGA_OK) {
-        fail(fixture, "the file the server signed did not verify");
+     * verified file still handed back; every other outcome is a failure. */
+    if (!(status == TAMGA_OK && !fixture->expired) &&
+        !(status == TAMGA_ERR_EXPIRED && fixture->expired)) {
+        fail(fixture, "the file the server signed did not verify as the manifest says");
+        tamga_machine_file_free(handle);
         return;
     }
-    if (status == TAMGA_OK) {
-        type = tamga_json_as_string(tamga_json_object_get(resource, "type"), NULL);
-        if (type == NULL || strcmp(type, "machines") != 0) {
-            fail(fixture, "the payload did not decode to a machine resource");
-        }
+    if (handle == NULL) {
+        fail(fixture, "a verified file was not handed back");
+        return;
     }
-    tamga_json_free(resource);
+    the_payload_matches_the_manifest(fixture, handle);
 
-    /* 2. The signed claims are read, not ignored. `iat` is always present;
-     *    `exp` is optional by design, and a file issued without a ttl
-     *    genuinely never expires. */
-    if (claims.issued_at <= 0) {
-        fail(fixture, "the payload carries no signed iat");
+    /* 2. The signed claims are read, not ignored. `iat` is always present and
+     *    is the clock this fixture is evaluated at; `exp` is optional by
+     *    design, and a file issued without a ttl genuinely never expires. */
+    if (!tamga_machine_file_issued_at(handle, &issued_at) || issued_at != FIXTURE_IAT) {
+        fail(fixture, "the payload's signed iat is not the one the suite evaluates at");
     }
+    has_expiry = tamga_machine_file_expires_at(handle, &expiry);
+    tamga_machine_file_free(handle);
 
-    if (claims.has_expiry) {
+    if (has_expiry) {
         /* 3. The manifest's own verdict, at the file's issuance time. A file
          *    issued already-expired is refused as EXPIRED, distinctly from a
          *    signature failure -- "fetch a fresh one" and "this is forged"
          *    are different answers. */
         expect(fixture, "at its own iat",
                verify(pem, pem_len, fixture->scheme, pubkey, pubkey_len, fixture->license_key,
-                      fixture->fingerprint, claims.issued_at),
+                      fixture->fingerprint, issued_at),
                fixture->expired ? TAMGA_ERR_EXPIRED : TAMGA_OK);
 
         /* 4. The tolerance is 60 seconds, and it is the same 60 seconds the
@@ -485,16 +559,15 @@ static void run_fixture(const Fixture *fixture, const char *public_key_b64) {
         if (!fixture->expired) {
             expect(fixture, "at exp",
                    verify(pem, pem_len, fixture->scheme, pubkey, pubkey_len, fixture->license_key,
-                          fixture->fingerprint, claims.expiry),
+                          fixture->fingerprint, expiry),
                    TAMGA_OK);
             expect(fixture, "at exp + tolerance",
                    verify(pem, pem_len, fixture->scheme, pubkey, pubkey_len, fixture->license_key,
-                          fixture->fingerprint, claims.expiry + TAMGA_CLOCK_SKEW_TOLERANCE_SECONDS),
+                          fixture->fingerprint, expiry + TAMGA_CLOCK_SKEW_TOLERANCE_SECONDS),
                    TAMGA_OK);
             expect(fixture, "one second past the tolerance",
                    verify(pem, pem_len, fixture->scheme, pubkey, pubkey_len, fixture->license_key,
-                          fixture->fingerprint,
-                          claims.expiry + TAMGA_CLOCK_SKEW_TOLERANCE_SECONDS + 1),
+                          fixture->fingerprint, expiry + TAMGA_CLOCK_SKEW_TOLERANCE_SECONDS + 1),
                    TAMGA_ERR_EXPIRED);
         }
     } else if (fixture->expired) {
@@ -506,11 +579,11 @@ static void run_fixture(const Fixture *fixture, const char *public_key_b64) {
      *    RSA_2048_JWT_RS256 is refused before anything is parsed at all. */
     expect(fixture, "under a different scheme",
            verify(pem, pem_len, a_different_scheme(fixture->scheme), pubkey, pubkey_len,
-                  fixture->license_key, fixture->fingerprint, BEFORE_ANY_EXPIRY),
+                  fixture->license_key, fixture->fingerprint, FIXTURE_IAT),
            TAMGA_ERR_UNSUPPORTED_SCHEME);
     expect(fixture, "under RSA_2048_JWT_RS256",
            verify(pem, pem_len, (uint32_t)TAMGA_SCHEME_RSA_2048_JWT_RS256, pubkey, pubkey_len,
-                  fixture->license_key, fixture->fingerprint, BEFORE_ANY_EXPIRY),
+                  fixture->license_key, fixture->fingerprint, FIXTURE_IAT),
            TAMGA_ERR_UNSUPPORTED_SCHEME);
 
     /* 6. An encrypted file is bound to one machine: the key derivation folds
@@ -518,15 +591,15 @@ static void run_fixture(const Fixture *fixture, const char *public_key_b64) {
     if (fixture->encrypted) {
         expect(fixture, "with another machine's fingerprint",
                verify(pem, pem_len, fixture->scheme, pubkey, pubkey_len, fixture->license_key,
-                      "a-different-fingerprint", BEFORE_ANY_EXPIRY),
+                      "a-different-fingerprint", FIXTURE_IAT),
                TAMGA_ERR_DECRYPTION_FAILED);
         expect(fixture, "with the licence key alone",
                verify(pem, pem_len, fixture->scheme, pubkey, pubkey_len, fixture->license_key, NULL,
-                      BEFORE_ANY_EXPIRY),
+                      FIXTURE_IAT),
                TAMGA_ERR_NULL_ARGUMENT);
         expect(fixture, "with the wrong licence key",
                verify(pem, pem_len, fixture->scheme, pubkey, pubkey_len, "WRONG-KEY",
-                      fixture->fingerprint, BEFORE_ANY_EXPIRY),
+                      fixture->fingerprint, FIXTURE_IAT),
                TAMGA_ERR_DECRYPTION_FAILED);
     }
 
@@ -649,7 +722,6 @@ TT_TEST(the_alg_suffix_cannot_choose_the_scheme) {
     const TamgaJson *entry;
     const char *file;
     const char *public_key_b64;
-    TamgaJson *resource = NULL;
 
     TT_ASSERT_NOT_NULL(manifest);
     entry = tamga_json_object_get(manifest, "rsa_pkcs1_plain_valid");
@@ -677,18 +749,12 @@ TT_TEST(the_alg_suffix_cannot_choose_the_scheme) {
     memcpy(pubkey, decoded, pubkey_len);
     tamga_free(decoded);
 
-    TT_ASSERT_EQ_INT(tamga_machine_file_verify_at(
-                         pem, pem_len, (uint32_t)TAMGA_SCHEME_RSA_2048_PKCS1_SIGN, pubkey,
-                         pubkey_len, NULL, NULL, BEFORE_ANY_EXPIRY, &resource, NULL),
+    TT_ASSERT_EQ_INT(verify(pem, pem_len, (uint32_t)TAMGA_SCHEME_RSA_2048_PKCS1_SIGN, pubkey,
+                            pubkey_len, NULL, NULL, FIXTURE_IAT),
                      TAMGA_OK);
-    tamga_json_free(resource);
-    resource = NULL;
-
-    TT_ASSERT_EQ_INT(tamga_machine_file_verify_at(
-                         pem, pem_len, (uint32_t)TAMGA_SCHEME_RSA_2048_JWT_RS256, pubkey,
-                         pubkey_len, NULL, NULL, BEFORE_ANY_EXPIRY, &resource, NULL),
+    TT_ASSERT_EQ_INT(verify(pem, pem_len, (uint32_t)TAMGA_SCHEME_RSA_2048_JWT_RS256, pubkey,
+                            pubkey_len, NULL, NULL, FIXTURE_IAT),
                      TAMGA_ERR_UNSUPPORTED_SCHEME);
-    TT_ASSERT_NULL(resource);
 }
 
 int main(void) {

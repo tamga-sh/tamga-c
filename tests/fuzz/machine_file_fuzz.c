@@ -8,9 +8,7 @@
  * signature parsing zero fuzzing time while still looking covered. */
 #include <stdint.h>
 
-#include "checkout/machine_file.h"
 #include "tamga.h"
-#include "util/json.h"
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 
@@ -39,14 +37,19 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     size_t i;
 
     for (i = 0u; i < (sizeof(cases) / sizeof(cases[0])); i++) {
-        TamgaJson *resource = NULL;
+        TamgaMachineFile *machine = NULL;
+        TamgaVerifyOptions options;
+
         /* A fixed clock, as the licence-file harness uses: an input that
          * verifies must do so on every run, and the wall clock would make the
          * expiry check -- and therefore the corpus -- time-dependent. */
-        if (tamga_machine_file_verify_at((const char *)data, size, cases[i].scheme, cases[i].pubkey,
-                                         cases[i].pubkey_len, "licence-key", "fingerprint",
-                                         1750000000, &resource, NULL) == TAMGA_OK) {
-            tamga_json_free(resource);
+        tamga_verify_options_init(&options);
+        options.now_unix = 1750000000;
+        if (tamga_machine_file_verify_ex((const char *)data, (uintptr_t)size, cases[i].scheme,
+                                         cases[i].pubkey, (uintptr_t)cases[i].pubkey_len, NULL,
+                                         "licence-key", "fingerprint", &options,
+                                         &machine) == TAMGA_OK) {
+            tamga_machine_file_free(machine);
         }
     }
     return 0;

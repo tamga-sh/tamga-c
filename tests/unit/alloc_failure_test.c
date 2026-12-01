@@ -18,6 +18,8 @@
  */
 #include "tamga_test.h"
 
+#include "machine_verify.h"
+
 #include "checkout/key_set.h"
 #include "checkout/license_file.h"
 #include "checkout/machine_file.h"
@@ -35,12 +37,16 @@
 
 /*
  * The Ed25519 key for server-machine-files/ed25519_encrypted_valid.machine,
- * copied from that directory's manifest.json, and a clock reading before any
- * possible expiry so this walk's expected status stays TAMGA_OK for good --
+ * copied from that directory's manifest.json, and the fixture's own signed
+ * `iat` as the clock, so this walk's expected status stays TAMGA_OK for good --
  * the fixture itself was issued with a one-hour ttl.
  */
-#define MACHINE_FIXTURE_PUBKEY_B64 "AQAg/HkMCKUVnpDfZAVDWheJo2UmA6fiBHTUDgCFC0g="
-#define MACHINE_FIXTURE_BEFORE_ANY_EXPIRY 1787279129
+#define MACHINE_FIXTURE_PUBKEY_B64 "aGO1Aq0cc8n6gLKzfocnHzjDEkg8HvXVuZ+ttLEDDBs="
+#define MACHINE_FIXTURE_IAT 1796083200
+
+/* The licence-file key-set walk below: after the licence fixture's iat, long
+ * before its expiry. */
+#define LICENCE_FIXTURE_NOW 1787279129
 
 /* An operation to walk. Returns the library's status; out-params are freed
  * by the operation itself so a leak here is the library's, not the test's. */
@@ -74,20 +80,19 @@ static TamgaErrorCode verify_licence_file(void) {
  * certificate, signature, the "<nonce>.<ciphertext>" split, two base64
  * decodes, HKDF, AES-GCM, the JSON payload and the signed claims.
  *
- * It goes through tamga_machine_file_verify_at() rather than the public
- * wrapper because the fixture was issued with a one-hour ttl: against the
- * wall clock the public entry point starts answering TAMGA_ERR_EXPIRED an
+ * It goes through tamga_machine_file_verify_ex() with the fixture's own `iat`
+ * as the clock, because the fixture was issued with a one-hour ttl: against
+ * the wall clock the public entry point starts answering TAMGA_ERR_EXPIRED an
  * hour after the fixture was generated, and this walk needs a stable expected
- * status. The wrapper's only additional allocation is the handle itself, and
- * the licence-file walk above covers that identical shape.
+ * status.
  */
 static TamgaErrorCode verify_machine_file(void) {
-    TamgaJson *resource = NULL;
-    TamgaErrorCode status = tamga_machine_file_verify_at(
-        g_pem, g_pem_len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, g_ed25519_pubkey, 32u,
-        "TAMGA-FIXTURE-LICENSE-KEY-0001", "fixture-fingerprint-a1b2c3",
-        MACHINE_FIXTURE_BEFORE_ANY_EXPIRY, &resource, NULL);
-    tamga_json_free(resource);
+    TamgaMachineFile *machine = NULL;
+    TamgaErrorCode status =
+        tt_machine_verify(g_pem, g_pem_len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, g_ed25519_pubkey,
+                          32u, NULL, "TAMGA-FIXTURE-LICENSE-KEY-0001", "fixture-fingerprint-a1b2c3",
+                          MACHINE_FIXTURE_IAT, &machine);
+    tamga_machine_file_free(machine);
     return status;
 }
 
@@ -164,8 +169,8 @@ static TamgaErrorCode verify_licence_file_with_key_set(void) {
             tamga_signing_key_set_add_json(set, document, (uintptr_t)written, NULL, NULL, NULL);
     }
     if (status == TAMGA_OK) {
-        status = tamga_license_file_verify_at_with_key_set(
-            g_pem, g_pem_len, set, NULL, MACHINE_FIXTURE_BEFORE_ANY_EXPIRY, &resource, NULL);
+        status = tamga_license_file_verify_at_with_key_set(g_pem, g_pem_len, set, NULL,
+                                                           LICENCE_FIXTURE_NOW, &resource, NULL);
         /*
          * The verdict must never be manufactured by an allocation failure. An
          * UNKNOWN_SIGNING_KEY here would mean a failed copy had been reported
@@ -338,7 +343,7 @@ TT_TEST(machine_file_verification_survives_every_allocation_failure) {
     memcpy(g_ed25519_pubkey, decoded, 32u);
     tamga_free(decoded);
 
-    walk_allocations("tamga_machine_file_verify_at", verify_machine_file, TAMGA_OK);
+    walk_allocations("tamga_machine_file_verify_ex", verify_machine_file, TAMGA_OK);
 }
 
 TT_TEST(offline_proof_verification_survives_every_allocation_failure) {

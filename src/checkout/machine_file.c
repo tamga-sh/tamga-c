@@ -403,27 +403,24 @@ static TamgaErrorCode tamga_machine_parse_payload(const unsigned char *plaintext
                            (parse_error != NULL) ? parse_error : "unknown");
 }
 
-/* The signed payload must be {data: {attributes: {...}}, meta: {...}}. `strict`
- * adds an attributes object and a signed integer `iat`. The licence and policy
- * ids are a separate rule -- see tamga_machine_ids_present(). */
-static TamgaErrorCode tamga_machine_check_shape(const TamgaJson *payload, bool strict) {
+/* The signed payload must be {data: {attributes: {...}}, meta: {...}} with a
+ * signed integer `iat`. The licence and policy ids are a separate rule -- see
+ * tamga_machine_ids_present(). */
+static TamgaErrorCode tamga_machine_check_shape(const TamgaJson *payload) {
     const TamgaJson *data = tamga_json_object_get(payload, "data");
+    int64_t issued = 0;
 
     if (data == NULL || tamga_json_type(data) != TAMGA_JSON_OBJECT) {
         return tamga_error_set(TAMGA_ERR_INVALID_JSON, "the machine payload has no data object");
     }
-    if (strict) {
-        int64_t issued = 0;
-
-        if (!tamga_json_as_int(tamga_json_object_get(tamga_json_object_get(payload, "meta"), "iat"),
-                               &issued)) {
-            return tamga_error_set(TAMGA_ERR_INVALID_JSON,
-                                   "the machine payload carries no integer iat");
-        }
-        if (tamga_payload_attributes(payload) == NULL) {
-            return tamga_error_set(TAMGA_ERR_INVALID_JSON,
-                                   "the machine payload has no attributes object");
-        }
+    if (!tamga_json_as_int(tamga_json_object_get(tamga_json_object_get(payload, "meta"), "iat"),
+                           &issued)) {
+        return tamga_error_set(TAMGA_ERR_INVALID_JSON,
+                               "the machine payload carries no integer iat");
+    }
+    if (tamga_payload_attributes(payload) == NULL) {
+        return tamga_error_set(TAMGA_ERR_INVALID_JSON,
+                               "the machine payload has no attributes object");
     }
     return TAMGA_OK;
 }
@@ -487,12 +484,9 @@ static TamgaErrorCode tamga_machine_check_scope(const TamgaJson *payload,
 
 /* Everything after the signature has verified. Owns `payload`: handed back
  * through `*out_payload` on success and for TAMGA_ERR_EXPIRED -- a verdict
- * about a file that did verify -- and freed on every other failure.
- *
- * `strict` demands the signed ids and a signed iat. Every public entry point
- * passes true; false exists only for the internal test seam that reads the
- * legacy server fixtures, which predate the ids. */
-static TamgaErrorCode tamga_machine_finish(TamgaJson *payload, bool strict, const char *fingerprint,
+ * about a file that did verify -- and freed on every other failure. The
+ * signed ids and a signed iat are always required. */
+static TamgaErrorCode tamga_machine_finish(TamgaJson *payload, const char *fingerprint,
                                            const TamgaVerifyOptions *options,
                                            TamgaJson **out_payload, TamgaFileClaims *out_claims) {
     TamgaFileClaims claims;
@@ -501,7 +495,7 @@ static TamgaErrorCode tamga_machine_finish(TamgaJson *payload, bool strict, cons
 
     status = tamga_claims_read(tamga_json_object_get(payload, "meta"), &claims);
     if (status == TAMGA_OK) {
-        status = tamga_machine_check_shape(payload, strict);
+        status = tamga_machine_check_shape(payload);
     }
     if (status == TAMGA_OK) {
         status = tamga_machine_check_fingerprint(payload, fingerprint);
@@ -523,7 +517,7 @@ static TamgaErrorCode tamga_machine_finish(TamgaJson *payload, bool strict, cons
     /* A file without its ids is never opened. An expired one is still reported
      * as expired -- a refusal either way -- but only a file that has them is
      * handed back alongside that error. */
-    if (strict && !tamga_machine_ids_present(payload)) {
+    if (!tamga_machine_ids_present(payload)) {
         tamga_json_free(payload);
         if (time_status == TAMGA_ERR_EXPIRED) {
             return time_status;
@@ -554,11 +548,12 @@ static TamgaErrorCode tamga_machine_finish(TamgaJson *payload, bool strict, cons
  * same reason. The key-set path only ever gets here for
  * TAMGA_SCHEME_ED25519_SIGN (the wrapper below refuses the rest by name).
  */
-static TamgaErrorCode tamga_machine_file_verify_core(
-    const char *pem, size_t pem_len, uint32_t scheme, const unsigned char *pubkey,
-    size_t pubkey_len, const TamgaSigningKeySet *keys, const char *license_key,
-    const char *fingerprint, bool strict, const TamgaVerifyOptions *options,
-    TamgaJson **out_payload, TamgaFileClaims *out_claims) {
+static TamgaErrorCode
+tamga_machine_file_verify_core(const char *pem, size_t pem_len, uint32_t scheme,
+                               const unsigned char *pubkey, size_t pubkey_len,
+                               const TamgaSigningKeySet *keys, const char *license_key,
+                               const char *fingerprint, const TamgaVerifyOptions *options,
+                               TamgaJson **out_payload, TamgaFileClaims *out_claims) {
     TamgaErrorCode status;
     TamgaCert cert;
     bool encrypted = false;
@@ -636,51 +631,7 @@ static TamgaErrorCode tamga_machine_file_verify_core(
         tamga_json_free(payload);
         return status;
     }
-    return tamga_machine_finish(payload, strict, fingerprint, options, out_payload, out_claims);
-}
-
-/* The older entry points hand back the `data` resource alone. */
-static TamgaErrorCode
-tamga_machine_file_resource_only(const char *pem, size_t pem_len, uint32_t scheme,
-                                 const unsigned char *pubkey, size_t pubkey_len,
-                                 const TamgaSigningKeySet *keys, const char *license_key,
-                                 const char *fingerprint, int64_t now_unix,
-                                 TamgaJson **out_resource, TamgaFileClaims *out_claims) {
-    TamgaVerifyOptions options;
-    TamgaJson *payload = NULL;
-    TamgaErrorCode status;
-
-    if (out_resource == NULL) {
-        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "a required argument was null");
-    }
-    *out_resource = NULL;
-    tamga_verify_options_defaults(&options, now_unix);
-    status =
-        tamga_machine_file_verify_core(pem, pem_len, scheme, pubkey, pubkey_len, keys, license_key,
-                                       fingerprint, false, &options, &payload, out_claims);
-    if (status != TAMGA_OK) {
-        tamga_json_free(payload);
-        return status;
-    }
-    *out_resource = tamga_json_clone(tamga_json_object_get(payload, "data"));
-    tamga_json_free(payload);
-    if (*out_resource == NULL) {
-        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not copy the machine resource");
-    }
-    return TAMGA_OK;
-}
-
-TamgaErrorCode tamga_machine_file_verify_at(const char *pem, size_t pem_len, uint32_t scheme,
-                                            const unsigned char *pubkey, size_t pubkey_len,
-                                            const char *license_key, const char *fingerprint,
-                                            int64_t now_unix, TamgaJson **out_resource,
-                                            TamgaFileClaims *out_claims) {
-    if (pubkey == NULL) {
-        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "a required argument was null");
-    }
-    return tamga_machine_file_resource_only(pem, pem_len, scheme, pubkey, pubkey_len, NULL,
-                                            license_key, fingerprint, now_unix, out_resource,
-                                            out_claims);
+    return tamga_machine_finish(payload, fingerprint, options, out_payload, out_claims);
 }
 
 /*
@@ -710,29 +661,11 @@ static TamgaErrorCode tamga_machine_key_set_scheme_check(uint32_t scheme) {
                            "algorithm");
 }
 
-TamgaErrorCode
-tamga_machine_file_verify_at_with_key_set(const char *pem, size_t pem_len, uint32_t scheme,
-                                          const TamgaSigningKeySet *keys, const char *license_key,
-                                          const char *fingerprint, int64_t now_unix,
-                                          TamgaJson **out_resource, TamgaFileClaims *out_claims) {
-    TamgaErrorCode status;
-
-    if (keys == NULL) {
-        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "a key set is required");
-    }
-    status = tamga_machine_key_set_scheme_check(scheme);
-    if (status != TAMGA_OK) {
-        return status;
-    }
-    return tamga_machine_file_resource_only(pem, pem_len, scheme, NULL, 0u, keys, license_key,
-                                            fingerprint, now_unix, out_resource, out_claims);
-}
-
 TamgaErrorCode tamga_machine_file_verify_full(const char *pem, size_t pem_len, uint32_t scheme,
                                               const unsigned char *pubkey, size_t pubkey_len,
                                               const TamgaSigningKeySet *keys,
                                               const char *license_key, const char *fingerprint,
-                                              bool strict, const TamgaVerifyOptions *options,
+                                              const TamgaVerifyOptions *options,
                                               TamgaJson **out_payload,
                                               TamgaFileClaims *out_claims) {
     TamgaErrorCode status;
@@ -748,6 +681,6 @@ TamgaErrorCode tamga_machine_file_verify_full(const char *pem, size_t pem_len, u
         }
     }
     return tamga_machine_file_verify_core(pem, pem_len, scheme, pubkey, pubkey_len, keys,
-                                          license_key, fingerprint, strict, options, out_payload,
+                                          license_key, fingerprint, options, out_payload,
                                           out_claims);
 }

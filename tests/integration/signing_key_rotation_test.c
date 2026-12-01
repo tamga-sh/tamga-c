@@ -21,6 +21,8 @@
  */
 #include "tamga_test.h"
 
+#include "machine_verify.h"
+
 #include "checkout/key_set.h"
 #include "checkout/license_file.h"
 #include "checkout/machine_file.h"
@@ -39,9 +41,13 @@
  * genuinely exercised rather than short-circuited. */
 #define BEFORE_ANY_EXPIRY 1787279129
 
+/* Every machine fixture's signed `iat` (2026-12-01T00:00:00Z): the clock the
+ * machine tests run at, with `exp` an hour later. */
+#define MACHINE_FIXTURE_IAT 1796083200
+
 /* The Ed25519 machine fixture, from that directory's manifest.json. */
-static const char ED25519_KEY_B64[] = "AQAg/HkMCKUVnpDfZAVDWheJo2UmA6fiBHTUDgCFC0g=";
-static const char ED25519_KID[] = "dc45aa88aa947b02";
+static const char ED25519_KEY_B64[] = "aGO1Aq0cc8n6gLKzfocnHzjDEkg8HvXVuZ+ttLEDDBs=";
+static const char ED25519_KID[] = "373f1798f781c30d";
 static const char FINGERPRINT[] = "fixture-fingerprint-a1b2c3";
 
 /* A different, equally well-formed key -- the one an account would be signing
@@ -448,7 +454,7 @@ TT_TEST(an_ed25519_machine_file_verifies_through_the_key_its_kid_names) {
     char pem[FILE_CAP];
     size_t pem_len;
     TamgaSigningKeySet *set = NULL;
-    TamgaJson *resource = NULL;
+    TamgaMachineFile *machine = NULL;
     char computed[TAMGA_KEY_ID_SIZE];
 
     pem_len = load("server-machine-files/ed25519_plain_valid.machine", pem, sizeof(pem));
@@ -474,12 +480,11 @@ TT_TEST(an_ed25519_machine_file_verifies_through_the_key_its_kid_names) {
      * GET /signing-keys at all. */
     TT_ASSERT_EQ_INT(tamga_signing_key_set_add_public_key(set, ED25519_KEY_B64), TAMGA_OK);
 
-    TT_ASSERT_EQ_INT(tamga_machine_file_verify_at_with_key_set(
-                         pem, pem_len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, set, NULL, FINGERPRINT,
-                         BEFORE_ANY_EXPIRY, &resource, NULL),
+    TT_ASSERT_EQ_INT(tt_machine_verify(pem, pem_len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, NULL, 0u,
+                                       set, NULL, FINGERPRINT, MACHINE_FIXTURE_IAT, &machine),
                      TAMGA_OK);
-    TT_ASSERT_NOT_NULL(resource);
-    tamga_json_free(resource);
+    TT_ASSERT_NOT_NULL(machine);
+    tamga_machine_file_free(machine);
     tamga_signing_key_set_free(set);
 }
 
@@ -488,7 +493,7 @@ TT_TEST(an_encrypted_machine_file_is_verified_before_it_is_decrypted) {
     size_t pem_len;
     TamgaSigningKeySet *held = NULL;
     TamgaSigningKeySet *stale = NULL;
-    TamgaJson *resource = NULL;
+    TamgaMachineFile *machine = NULL;
     static const char LICENCE_KEY[] = "TAMGA-FIXTURE-LICENSE-KEY-0001";
 
     /*
@@ -516,45 +521,43 @@ TT_TEST(an_encrypted_machine_file_is_verified_before_it_is_decrypted) {
     TT_ASSERT_EQ_INT(tamga_signing_key_set_new(&stale), TAMGA_OK);
     TT_ASSERT(add_served_key(stale, "0f0f0f0f0f0f0f0f", ROTATED_KEY_B64));
 
-    TT_ASSERT_EQ_INT(tamga_machine_file_verify_at_with_key_set(
-                         pem, pem_len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, stale, "not-the-key",
-                         FINGERPRINT, BEFORE_ANY_EXPIRY, &resource, NULL),
+    TT_ASSERT_EQ_INT(tt_machine_verify(pem, pem_len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, NULL, 0u,
+                                       stale, "not-the-key", FINGERPRINT, MACHINE_FIXTURE_IAT,
+                                       &machine),
                      TAMGA_ERR_SIGNATURE_INVALID);
-    TT_ASSERT_NULL(resource);
+    TT_ASSERT_NULL(machine);
 
-    TT_ASSERT_EQ_INT(tamga_machine_file_verify_at_with_key_set(
-                         pem, pem_len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, held, "not-the-key",
-                         FINGERPRINT, BEFORE_ANY_EXPIRY, &resource, NULL),
+    TT_ASSERT_EQ_INT(tt_machine_verify(pem, pem_len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, NULL, 0u,
+                                       held, "not-the-key", FINGERPRINT, MACHINE_FIXTURE_IAT,
+                                       &machine),
                      TAMGA_ERR_DECRYPTION_FAILED);
-    TT_ASSERT_NULL(resource);
+    TT_ASSERT_NULL(machine);
 
-    TT_ASSERT_EQ_INT(tamga_machine_file_verify_at_with_key_set(
-                         pem, pem_len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, held, LICENCE_KEY,
-                         FINGERPRINT, BEFORE_ANY_EXPIRY, &resource, NULL),
+    TT_ASSERT_EQ_INT(tt_machine_verify(pem, pem_len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, NULL, 0u,
+                                       held, LICENCE_KEY, FINGERPRINT, MACHINE_FIXTURE_IAT,
+                                       &machine),
                      TAMGA_OK);
-    TT_ASSERT_NOT_NULL(resource);
-    tamga_json_free(resource);
-    resource = NULL;
+    TT_ASSERT_NOT_NULL(machine);
+    tamga_machine_file_free(machine);
+    machine = NULL;
 
     /* A stale set is still named as stale, given the licence key: the probe
      * reads the kid and reports the set, not a forgery. */
-    TT_ASSERT_EQ_INT(tamga_machine_file_verify_at_with_key_set(
-                         pem, pem_len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, stale, LICENCE_KEY,
-                         FINGERPRINT, BEFORE_ANY_EXPIRY, &resource, NULL),
+    TT_ASSERT_EQ_INT(tt_machine_verify(pem, pem_len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, NULL, 0u,
+                                       stale, LICENCE_KEY, FINGERPRINT, MACHINE_FIXTURE_IAT,
+                                       &machine),
                      TAMGA_ERR_UNKNOWN_SIGNING_KEY);
-    TT_ASSERT_NULL(resource);
+    TT_ASSERT_NULL(machine);
 
     /* And with no licence key at all the missing argument is reported as
      * such, on both sets, rather than dressed up as a verdict. */
-    TT_ASSERT_EQ_INT(tamga_machine_file_verify_at_with_key_set(
-                         pem, pem_len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, held, NULL, FINGERPRINT,
-                         BEFORE_ANY_EXPIRY, &resource, NULL),
+    TT_ASSERT_EQ_INT(tt_machine_verify(pem, pem_len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, NULL, 0u,
+                                       held, NULL, FINGERPRINT, MACHINE_FIXTURE_IAT, &machine),
                      TAMGA_ERR_NULL_ARGUMENT);
-    TT_ASSERT_EQ_INT(tamga_machine_file_verify_at_with_key_set(
-                         pem, pem_len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, stale, NULL,
-                         FINGERPRINT, BEFORE_ANY_EXPIRY, &resource, NULL),
+    TT_ASSERT_EQ_INT(tt_machine_verify(pem, pem_len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, NULL, 0u,
+                                       stale, NULL, FINGERPRINT, MACHINE_FIXTURE_IAT, &machine),
                      TAMGA_ERR_NULL_ARGUMENT);
-    TT_ASSERT_NULL(resource);
+    TT_ASSERT_NULL(machine);
 
     tamga_signing_key_set_free(held);
     tamga_signing_key_set_free(stale);
@@ -564,7 +567,7 @@ TT_TEST(a_held_key_verifies_a_machine_file_whatever_kid_it_names) {
     char pem[FILE_CAP];
     size_t pem_len;
     TamgaSigningKeySet *set = NULL;
-    TamgaJson *resource = NULL;
+    TamgaMachineFile *machine = NULL;
 
     /* The signature decides; the kid only labels a failure. The fixture
      * names ED25519_KID, and the set holds its signer under a different
@@ -575,12 +578,11 @@ TT_TEST(a_held_key_verifies_a_machine_file_whatever_kid_it_names) {
     TT_ASSERT_EQ_INT(tamga_signing_key_set_new(&set), TAMGA_OK);
     TT_ASSERT(add_served_key(set, "0f0f0f0f0f0f0f0f", ED25519_KEY_B64));
 
-    TT_ASSERT_EQ_INT(tamga_machine_file_verify_at_with_key_set(
-                         pem, pem_len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, set, NULL, FINGERPRINT,
-                         BEFORE_ANY_EXPIRY, &resource, NULL),
+    TT_ASSERT_EQ_INT(tt_machine_verify(pem, pem_len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, NULL, 0u,
+                                       set, NULL, FINGERPRINT, MACHINE_FIXTURE_IAT, &machine),
                      TAMGA_OK);
-    TT_ASSERT_NOT_NULL(resource);
-    tamga_json_free(resource);
+    TT_ASSERT_NOT_NULL(machine);
+    tamga_machine_file_free(machine);
     tamga_signing_key_set_free(set);
 }
 
@@ -588,7 +590,7 @@ TT_TEST(a_machine_file_signed_under_another_scheme_is_refused_by_name) {
     char pem[FILE_CAP];
     size_t pem_len;
     TamgaSigningKeySet *set = NULL;
-    TamgaJson *resource = NULL;
+    TamgaMachineFile *machine = NULL;
 
     pem_len = load("server-machine-files/rsa_pkcs1_plain_valid.machine", pem, sizeof(pem));
     TT_ASSERT(pem_len != (size_t)-1);
@@ -603,31 +605,28 @@ TT_TEST(a_machine_file_signed_under_another_scheme_is_refused_by_name) {
      * caller reaching for the right entry point and one believing its file is
      * unsupported.
      */
-    TT_ASSERT_EQ_INT(tamga_machine_file_verify_at_with_key_set(
-                         pem, pem_len, (uint32_t)TAMGA_SCHEME_RSA_2048_PKCS1_SIGN, set, NULL,
-                         FINGERPRINT, BEFORE_ANY_EXPIRY, &resource, NULL),
+    TT_ASSERT_EQ_INT(tt_machine_verify(pem, pem_len, (uint32_t)TAMGA_SCHEME_RSA_2048_PKCS1_SIGN,
+                                       NULL, 0u, set, NULL, FINGERPRINT, MACHINE_FIXTURE_IAT,
+                                       &machine),
                      TAMGA_ERR_KEY_ID_NOT_APPLICABLE);
-    TT_ASSERT_NULL(resource);
-    TT_ASSERT_EQ_INT(tamga_machine_file_verify_at_with_key_set(
-                         pem, pem_len, (uint32_t)TAMGA_SCHEME_ECDSA_P256_SIGN, set, NULL,
-                         FINGERPRINT, BEFORE_ANY_EXPIRY, &resource, NULL),
+    TT_ASSERT_NULL(machine);
+    TT_ASSERT_EQ_INT(tt_machine_verify(pem, pem_len, (uint32_t)TAMGA_SCHEME_ECDSA_P256_SIGN, NULL,
+                                       0u, set, NULL, FINGERPRINT, MACHINE_FIXTURE_IAT, &machine),
                      TAMGA_ERR_KEY_ID_NOT_APPLICABLE);
 
     /* A scheme this library refuses outright stays refused the same way on
      * both paths: NONE and JWT_RS256 are not "a kid problem". */
-    TT_ASSERT_EQ_INT(tamga_machine_file_verify_at_with_key_set(
-                         pem, pem_len, (uint32_t)TAMGA_SCHEME_NONE, set, NULL, FINGERPRINT,
-                         BEFORE_ANY_EXPIRY, &resource, NULL),
+    TT_ASSERT_EQ_INT(tt_machine_verify(pem, pem_len, (uint32_t)TAMGA_SCHEME_NONE, NULL, 0u, set,
+                                       NULL, FINGERPRINT, MACHINE_FIXTURE_IAT, &machine),
                      TAMGA_ERR_UNSUPPORTED_SCHEME);
-    TT_ASSERT_EQ_INT(tamga_machine_file_verify_at_with_key_set(
-                         pem, pem_len, (uint32_t)TAMGA_SCHEME_RSA_2048_JWT_RS256, set, NULL,
-                         FINGERPRINT, BEFORE_ANY_EXPIRY, &resource, NULL),
+    TT_ASSERT_EQ_INT(tt_machine_verify(pem, pem_len, (uint32_t)TAMGA_SCHEME_RSA_2048_JWT_RS256,
+                                       NULL, 0u, set, NULL, FINGERPRINT, MACHINE_FIXTURE_IAT,
+                                       &machine),
                      TAMGA_ERR_UNSUPPORTED_SCHEME);
-    TT_ASSERT_EQ_INT(tamga_machine_file_verify_at_with_key_set(pem, pem_len, 4242u, set, NULL,
-                                                               FINGERPRINT, BEFORE_ANY_EXPIRY,
-                                                               &resource, NULL),
+    TT_ASSERT_EQ_INT(tt_machine_verify(pem, pem_len, 4242u, NULL, 0u, set, NULL, FINGERPRINT,
+                                       MACHINE_FIXTURE_IAT, &machine),
                      TAMGA_ERR_UNSUPPORTED_SCHEME);
-    TT_ASSERT_NULL(resource);
+    TT_ASSERT_NULL(machine);
     tamga_signing_key_set_free(set);
 }
 
@@ -635,32 +634,32 @@ TT_TEST(a_machine_files_signed_exp_is_still_enforced_through_a_key_set) {
     char pem[FILE_CAP];
     size_t pem_len;
     TamgaSigningKeySet *set = NULL;
-    TamgaJson *resource = NULL;
-    TamgaFileClaims claims;
+    TamgaMachineFile *machine = NULL;
+    int64_t expiry = 0;
 
     pem_len = load("server-machine-files/ed25519_plain_valid.machine", pem, sizeof(pem));
     TT_ASSERT(pem_len != (size_t)-1);
     TT_ASSERT_EQ_INT(tamga_signing_key_set_new(&set), TAMGA_OK);
     TT_ASSERT_EQ_INT(tamga_signing_key_set_add_public_key(set, ED25519_KEY_B64), TAMGA_OK);
 
-    TT_ASSERT_EQ_INT(tamga_machine_file_verify_at_with_key_set(
-                         pem, pem_len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, set, NULL, FINGERPRINT,
-                         BEFORE_ANY_EXPIRY, &resource, &claims),
+    TT_ASSERT_EQ_INT(tt_machine_verify(pem, pem_len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, NULL, 0u,
+                                       set, NULL, FINGERPRINT, MACHINE_FIXTURE_IAT, &machine),
                      TAMGA_OK);
-    tamga_json_free(resource);
-    resource = NULL;
-    TT_ASSERT(claims.has_expiry);
+    TT_ASSERT(tamga_machine_file_expires_at(machine, &expiry));
+    tamga_machine_file_free(machine);
+    machine = NULL;
 
     /*
      * Choosing the key by kid must not quietly cost the expiry check. A file
      * that verifies forever is the v1 defect, and it would be an easy thing to
      * lose while reordering the steps around it.
      */
-    TT_ASSERT_EQ_INT(tamga_machine_file_verify_at_with_key_set(
-                         pem, pem_len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, set, NULL, FINGERPRINT,
-                         claims.expiry + 3600, &resource, NULL),
+    TT_ASSERT_EQ_INT(tt_machine_verify(pem, pem_len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, NULL, 0u,
+                                       set, NULL, FINGERPRINT, expiry + 3600, &machine),
                      TAMGA_ERR_EXPIRED);
-    TT_ASSERT_NULL(resource);
+    /* An expired file is authentic, so the verified file is handed back. */
+    TT_ASSERT_NOT_NULL(machine);
+    tamga_machine_file_free(machine);
     tamga_signing_key_set_free(set);
 }
 

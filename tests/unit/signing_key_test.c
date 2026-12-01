@@ -152,18 +152,17 @@ TT_TEST(the_servers_own_machine_file_manifest_agrees_with_the_hash_rule) {
     /*
      * A second confirmation from an unrelated source: these twelve files came
      * out of the server's own encoder, and their kid claims are in a manifest
-     * this repository did not compute. Every one is the hash of the base64
-     * STRING; none is the hash of the decoded key.
+     * this repository did not compute. For an Ed25519 entry the kid is the
+     * hash of the manifest's public key, and of the base64 STRING, never of the
+     * decoded key.
      *
-     * ⚠️ That is ALL this manifest may be used to prove. Its generator derived
-     * each kid from that file's OWN signing key, so the RSA and ECDSA entries
-     * carry four distinct kids where the live server emits one -- both
-     * checkout handlers compute the claim from `account.ed25519_public_key`
-     * whatever scheme signed the bytes. Do not extend this loop into an
-     * assertion that a non-Ed25519 file's kid names its own signing key: that
-     * is a fixture-generator artifact, and pinning it would bake a false claim
-     * about the server into a test. It is also why the key-set machine path
-     * refuses every scheme but Ed25519.
+     * ⚠️ Only for Ed25519. The server computes the claim from the ACCOUNT's
+     * Ed25519 key whatever scheme signed the bytes, so an RSA or ECDSA entry
+     * carries the kid of a key the manifest does not list; for those the
+     * manifest can only be checked for the shape of the id. Do not extend this
+     * loop into an assertion that a non-Ed25519 file's kid names its own
+     * signing key. It is also why the key-set machine path refuses every scheme
+     * but Ed25519.
      */
     TamgaJson *manifest = load_json_fixture("server-machine-files/manifest.json");
     size_t count;
@@ -179,19 +178,28 @@ TT_TEST(the_servers_own_machine_file_manifest_agrees_with_the_hash_rule) {
         const char *public_key =
             tamga_json_as_string(tamga_json_object_get(entry, "public_key_b64"), NULL);
         const char *expected = tamga_json_as_string(tamga_json_object_get(entry, "kid"), NULL);
+        const char *scheme = tamga_json_as_string(tamga_json_object_get(entry, "scheme"), NULL);
         char computed[TAMGA_KEY_ID_SIZE];
 
-        if (public_key == NULL || expected == NULL) {
+        if (public_key == NULL || expected == NULL || scheme == NULL) {
             tt_failures_++;
             (void)fprintf(stderr, "FAIL %s: manifest entry %s is unreadable\n", tt_current_,
                           (name != NULL) ? name : "?");
             break;
         }
-        tamga_signing_key_id_compute(public_key, strlen(public_key), computed);
-        if (strcmp(computed, expected) != 0) {
+        if (strcmp(scheme, "Ed25519Sign") == 0) {
+            tamga_signing_key_id_compute(public_key, strlen(public_key), computed);
+            if (strcmp(computed, expected) != 0) {
+                tt_failures_++;
+                (void)fprintf(stderr, "FAIL %s: %s expected %s, got %s\n", tt_current_,
+                              (name != NULL) ? name : "?", expected, computed);
+                break;
+            }
+        } else if (strlen(expected) != 16u || strspn(expected, "0123456789abcdef") != 16u) {
             tt_failures_++;
-            (void)fprintf(stderr, "FAIL %s: %s expected %s, got %s\n", tt_current_,
-                          (name != NULL) ? name : "?", expected, computed);
+            (void)fprintf(stderr,
+                          "FAIL %s: %s has a kid that is not sixteen lowercase hex digits\n",
+                          tt_current_, (name != NULL) ? name : "?");
             break;
         }
     }
