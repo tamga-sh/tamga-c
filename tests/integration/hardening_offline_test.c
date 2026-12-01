@@ -13,6 +13,8 @@
 #include "tamga_test.h"
 
 #include "tamga.h"
+#include "tamga_mem.h"
+#include "util/base64.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -514,8 +516,9 @@ TT_TEST(machine_file_options_apply) {
     TT_ASSERT_EQ_INT(mach("mach_future_iat.mach", NULL, FINGERPRINT, &options, &handle),
                      TAMGA_ERR_FILE_NOT_YET_VALID);
     TT_ASSERT_FALSE(handle);
-    /* No expectation, no requirement: a file that predates the ids still opens. */
-    TT_ASSERT_EQ_INT(mach("mach_no_ids.mach", NULL, FINGERPRINT, &options, NULL), TAMGA_OK);
+    /* The ids are required on every verified machine file, comparison or not. */
+    TT_ASSERT_EQ_INT(mach("mach_no_ids.mach", NULL, FINGERPRINT, &options, NULL),
+                     TAMGA_ERR_INVALID_JSON);
     /* Ask for a comparison and an absent id is a payload error, never a pass. */
     options.expected_license_id = LICENCE_ID;
     TT_ASSERT_EQ_INT(mach("mach_no_ids.mach", NULL, FINGERPRINT, &options, NULL),
@@ -671,6 +674,102 @@ TT_TEST(the_pair_helper_checks_a_callers_expected_licence_id) {
         TAMGA_ERR_LICENSE_MISMATCH);
 }
 
+/* --- TODO-MACH-IDS: license_id and policy_id on EVERY verified .mach ---------- */
+
+/* Every machine-file entry point, old and new, on one fixture. Returns the
+ * first status that was not `expected`, or `expected` when they all agree. */
+static TamgaErrorCode machine_through_every_entry_point(const char *name, TamgaErrorCode expected,
+                                                        bool *out_any_handle) {
+    TamgaSigningKeySet *keys = make_keys();
+    TamgaMachineFile *handle = NULL;
+    TamgaVerifyOptions options = options_at(NOW);
+    unsigned char key[32];
+    size_t key_len = 0u;
+    unsigned char *decoded =
+        tamga_base64_decode_alloc(PUBLIC_KEY_B64, strlen(PUBLIC_KEY_B64), &key_len);
+    size_t len = load(name, g_machine_pem);
+    TamgaErrorCode result = expected;
+    TamgaErrorCode status[3];
+    size_t i;
+
+    *out_any_handle = false;
+    if (keys == NULL || decoded == NULL || key_len != 32u || len == (size_t)-1) {
+        tamga_signing_key_set_free(keys);
+        tamga_free(decoded);
+        return TAMGA_ERR_UNKNOWN;
+    }
+    memcpy(key, decoded, 32u);
+    tamga_free(decoded);
+
+    /* The oldest entry point: one raw key, no options. */
+    status[0] = tamga_machine_file_verify(g_machine_pem, (uintptr_t)len,
+                                          (uint32_t)TAMGA_SCHEME_ED25519_SIGN, key, 32u, NULL, NULL,
+                                          &handle);
+    *out_any_handle = *out_any_handle || handle != NULL;
+    tamga_machine_file_free(handle);
+    handle = NULL;
+    /* The key-set variant. */
+    status[1] = tamga_machine_file_verify_with_key_set(g_machine_pem, (uintptr_t)len,
+                                                       (uint32_t)TAMGA_SCHEME_ED25519_SIGN, keys,
+                                                       NULL, NULL, &handle);
+    *out_any_handle = *out_any_handle || handle != NULL;
+    tamga_machine_file_free(handle);
+    handle = NULL;
+    /* The options-taking one, with nothing to compare. */
+    status[2] = tamga_machine_file_verify_ex(g_machine_pem, (uintptr_t)len,
+                                             (uint32_t)TAMGA_SCHEME_ED25519_SIGN, NULL, 0u, keys,
+                                             NULL, FINGERPRINT, &options, &handle);
+    *out_any_handle = *out_any_handle || handle != NULL;
+    tamga_machine_file_free(handle);
+
+    for (i = 0u; i < 3u; i++) {
+        if (status[i] != expected && result == expected) {
+            result = status[i];
+        }
+    }
+    tamga_signing_key_set_free(keys);
+    return result;
+}
+
+TT_TEST(a_machine_file_without_its_licence_or_policy_id_is_refused_at_every_entry_point) {
+    static const char *const files[] = {"mach_no_license_id.mach", "mach_no_policy_id.mach",
+                                        "mach_no_ids.mach"};
+    TamgaVerifyOptions options = options_at(NOW);
+    size_t i;
+    bool handle = true;
+
+    for (i = 0u; i < 3u; i++) {
+        /* A payload error from all three stand-alone entry points -- never a
+         * pass, and never a handle. */
+        TT_ASSERT_EQ_INT(
+            machine_through_every_entry_point(files[i], TAMGA_ERR_INVALID_JSON, &handle),
+            TAMGA_ERR_INVALID_JSON);
+        TT_ASSERT_FALSE(handle);
+        /* And through the pair helper. */
+        TT_ASSERT_EQ_INT(pair("lic_encrypted.lic", files[i], FINGERPRINT, &options, NULL, NULL),
+                         TAMGA_ERR_INVALID_JSON);
+    }
+    /* The same file WITH both ids, in the same call, is fine: it is the ids,
+     * not the harness, that decide. */
+    TT_ASSERT_EQ_INT(machine_through_every_entry_point("mach_no_exp.mach", TAMGA_OK, &handle),
+                     TAMGA_OK);
+    TT_ASSERT(handle);
+}
+
+TT_TEST(an_expired_machine_file_without_ids_is_expired_and_hands_nothing_back) {
+    TamgaVerifyOptions options = options_at(ISSUED_AT + 5000); /* past the file's own exp */
+    bool handle = true;
+
+    /* Expired is what the frozen ABI harness expects of the id-less server
+     * file it ships with, and it is still a refusal. The verified-file-with-
+     * the-error courtesy is only for a file that has the ids. */
+    TT_ASSERT_EQ_INT(mach("mach_no_ids_file_expired.mach", NULL, FINGERPRINT, &options, &handle),
+                     TAMGA_ERR_EXPIRED);
+    TT_ASSERT_FALSE(handle);
+    TT_ASSERT_EQ_INT(mach("mach_plain.mach", NULL, FINGERPRINT, &options, &handle),
+                     TAMGA_OK); /* inside its own exp at this clock */
+}
+
 int main(void) {
     TT_RUN(the_appended_error_codes_keep_their_numbers);
     TT_RUN(a_verified_licence_exposes_every_signed_field_plain_and_encrypted);
@@ -698,6 +797,8 @@ int main(void) {
     TT_RUN(the_extended_entry_points_require_a_signed_iat);
     TT_RUN(a_negative_clock_and_a_cut_struct_are_refused);
     TT_RUN(the_pair_helper_checks_a_callers_expected_licence_id);
+    TT_RUN(a_machine_file_without_its_licence_or_policy_id_is_refused_at_every_entry_point);
+    TT_RUN(an_expired_machine_file_without_ids_is_expired_and_hands_nothing_back);
     TT_RUN(the_pair_helper_always_requires_the_machines_ids);
     TT_RUN(the_pair_helper_requires_both_files_encrypted_when_asked);
     TT_RUN(the_pair_helper_hands_back_a_suspended_licence_but_no_machine);
