@@ -110,7 +110,14 @@ jobs:
           if [ -n "$DLL" ]; then
             export PATH="$PWD/$(dirname "$DLL"):$PATH"
           fi
-          sh Scripts/hw-smoke.sh "$EXE"
+          # The sources that must read on each runner are the ones its CI log
+          # showed reading; every other source is printed, not asserted.
+          case "${{ runner.os }}" in
+            Windows) EXPECTED="smbios-system-uuid" ;;
+            macOS) EXPECTED="platform-uuid" ;;
+            *) EXPECTED="boot-disk-serial" ;;
+          esac
+          sh Scripts/hw-smoke.sh "$EXE" $EXPECTED
 
       # A consumer's first experience is find_package, so this actually
       # builds one rather than checking that files exist. Checking for files

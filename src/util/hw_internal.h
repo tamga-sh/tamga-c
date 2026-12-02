@@ -188,6 +188,16 @@ void tamga_hw_adapter_consider(TamgaHwAdapterPick *pick, const char *name, uint3
 TAMGA_NODISCARD tamga_hw_reason tamga_hw_adapter_pick_finish(const TamgaHwAdapterPick *pick,
                                                              TamgaHwValue *out);
 
+/*
+ * The Windows MachineGuid as read from the registry (UTF-16 code units): trailing
+ * NULs are the terminator and are dropped; an interior NUL or any unit above 0x7F
+ * makes the value MISSING (never a truncated shorter value); then machine-id
+ * normalisation and the placeholder gate. The temporary narrow copy is wiped on
+ * every path.
+ */
+TAMGA_NODISCARD tamga_hw_reason tamga_hw_machine_guid_from_wide(const uint16_t *wide, size_t chars,
+                                                                TamgaHwValue *out);
+
 /* --- readers ----------------------------------------------------------- */
 
 /* Reads one source. TAMGA_HW_OK with `out` filled, or the reason it failed. */

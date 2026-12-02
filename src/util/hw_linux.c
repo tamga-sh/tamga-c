@@ -40,6 +40,7 @@
 #include <unistd.h>
 
 #include "tamga_mem.h"
+#include "util/buf.h"
 
 #ifndef PATH_MAX
 #define PATH_MAX 4096
@@ -47,11 +48,6 @@
 
 /* Small sysfs attributes and ID files. */
 #define TAMGA_HW_SMALL_FILE 4096u
-/* A udev database record. Larger than any real one; a bigger file is refused
- * instead of being parsed half-way. */
-#define TAMGA_HW_UDEV_FILE 16384u
-/* One line of /proc/self/mountinfo. Longer lines are skipped whole. */
-#define TAMGA_HW_MOUNTINFO_LINE 8192u
 /* Contract 3.3: more than this many hops down a device chain is io-error. */
 #define TAMGA_HW_MAX_STACK_DEPTH 32
 /* "maj:min" with generous room for the digits. */
@@ -175,6 +171,45 @@ static tamga_hw_reason tamga_hw_read_normalised(const char *path, TamgaHwValueKi
     return reason;
 }
 
+/*
+ * Reads a whole file of any size into `buf` (a TamgaBuf, which wipes whatever it
+ * releases). Used for the udev record: a disk with many by-id links, or a
+ * multipath one, has a record far past any size picked in advance, and refusing
+ * it would drop the machine to a weaker source for no reason. The caller frees
+ * `buf` with tamga_buf_free() on every path.
+ */
+static tamga_hw_reason tamga_hw_read_file_dyn(const char *path, TamgaBuf *buf, bool *absent) {
+    unsigned char chunk[TAMGA_HW_SMALL_FILE];
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+
+    *absent = false;
+    if (fd < 0) {
+        int err = errno;
+        *absent = (err == ENOENT || err == ENOTDIR);
+        return tamga_hw_errno_reason(err);
+    }
+    for (;;) {
+        ssize_t n = read(fd, chunk, sizeof(chunk));
+
+        if (n < 0) {
+            int err = errno;
+            if (err == EINTR) {
+                continue;
+            }
+            tamga_secure_zero(chunk, sizeof(chunk));
+            (void)close(fd);
+            return tamga_hw_errno_reason(err);
+        }
+        if (n == 0) {
+            break;
+        }
+        tamga_buf_append(buf, chunk, (size_t)n);
+    }
+    tamga_secure_zero(chunk, sizeof(chunk));
+    (void)close(fd);
+    return buf->failed ? TAMGA_HW_REASON_IO_ERROR : TAMGA_HW_OK;
+}
+
 static bool tamga_hw_path_exists(const char *path) {
     struct stat st;
     return stat(path, &st) == 0;
@@ -225,9 +260,10 @@ static bool tamga_hw_devnum_is_valid(const char *text, size_t len) {
  */
 static tamga_hw_reason tamga_hw_root_devnum(const char *prefix, char *devnum, size_t cap) {
     char path[PATH_MAX];
-    char line[TAMGA_HW_MOUNTINFO_LINE];
+    char *line = NULL;
+    size_t line_cap = 0u;
     bool found = false;
-    bool skipping = false;
+    bool failed = false;
     FILE *file;
     int fd;
 
@@ -244,36 +280,39 @@ static tamga_hw_reason tamga_hw_root_devnum(const char *prefix, char *devnum, si
         return TAMGA_HW_REASON_IO_ERROR;
     }
 
-    while (fgets(line, (int)sizeof(line), file) != NULL) {
-        size_t len = strlen(line);
-        bool complete = len > 0u && line[len - 1u] == '\n';
+    /* Neither the file nor a line of it has a size limit. A host with hundreds
+     * of mounts (containers, snaps) has a mountinfo of hundreds of kilobytes, and
+     * a reader that stopped early or skipped a long line would silently lose the
+     * `/` line and fall through to a weaker source -- a different fingerprint for
+     * the same machine. getline() grows its buffer to fit each line. */
+    for (;;) {
+        ssize_t got = getline(&line, &line_cap, file);
+        size_t len;
         char *fields[5];
         size_t count = 0u;
-        char *cursor = line;
+        size_t pos = 0u;
 
-        if (skipping) {
-            skipping = !complete;
-            continue;
+        if (got < 0) {
+            failed = ferror(file) != 0;
+            break;
         }
-        if (!complete) {
-            /* Longer than the buffer: not a line this reader can trust. */
-            skipping = true;
-            continue;
-        }
-        /* id parent maj:min root mountpoint ... -- the first five fields. */
+        len = (size_t)got;
+        /* id parent maj:min root mountpoint ... -- only the first five fields
+         * matter, found by explicit length so an embedded NUL cannot end a line
+         * early. */
         while (count < 5u) {
-            while (*cursor == ' ') {
-                cursor++;
+            while (pos < len && line[pos] == ' ') {
+                pos++;
             }
-            if (*cursor == '\0' || *cursor == '\n') {
+            if (pos >= len || line[pos] == '\n') {
                 break;
             }
-            fields[count++] = cursor;
-            while (*cursor != ' ' && *cursor != '\0' && *cursor != '\n') {
-                cursor++;
+            fields[count++] = line + pos;
+            while (pos < len && line[pos] != ' ' && line[pos] != '\n') {
+                pos++;
             }
-            if (*cursor != '\0') {
-                *cursor++ = '\0';
+            if (pos < len) {
+                line[pos++] = '\0';
             }
         }
         if (count == 5u && strcmp(fields[4], "/") == 0) {
@@ -284,7 +323,11 @@ static tamga_hw_reason tamga_hw_root_devnum(const char *prefix, char *devnum, si
             }
         }
     }
+    free(line);
     (void)fclose(file);
+    if (failed) {
+        return TAMGA_HW_REASON_IO_ERROR;
+    }
     return found ? TAMGA_HW_OK : TAMGA_HW_REASON_MISSING;
 }
 
@@ -431,7 +474,7 @@ static tamga_hw_reason tamga_hw_boot_disk_serial(const char *prefix, TamgaHwValu
     char link[PATH_MAX];
     char devdir[PATH_MAX];
     char path[PATH_MAX];
-    char text[TAMGA_HW_UDEV_FILE];
+    TamgaBuf text;
     char physical[TAMGA_HW_SMALL_FILE];
     size_t len = 0u;
     tamga_hw_reason reason;
@@ -477,13 +520,14 @@ static tamga_hw_reason tamga_hw_boot_disk_serial(const char *prefix, TamgaHwValu
     if (n < 0 || (size_t)n >= sizeof(path)) {
         return TAMGA_HW_REASON_IO_ERROR;
     }
-    reason = tamga_hw_read_file(path, text, sizeof(text), &len, &absent);
+    tamga_buf_init(&text);
+    reason = tamga_hw_read_file_dyn(path, &text, &absent);
     if (reason == TAMGA_HW_OK) {
         bool any_key = false;
 
-        reason = tamga_hw_udev_serial(text, len, out, &any_key);
-        tamga_secure_zero(text, sizeof(text));
+        reason = tamga_hw_udev_serial((const char *)text.data, text.len, out, &any_key);
         if (reason == TAMGA_HW_OK) {
+            tamga_buf_free(&text);
             return TAMGA_HW_OK;
         }
         if (any_key) {
@@ -494,6 +538,7 @@ static tamga_hw_reason tamga_hw_boot_disk_serial(const char *prefix, TamgaHwValu
         seen = true;
         first = reason;
     }
+    tamga_buf_free(&text);
 
     {
         char ctrl[32];
@@ -536,42 +581,39 @@ static bool tamga_hw_nic_eligible(const char *ifdir, TamgaHwValue *mac) {
     char target[PATH_MAX];
     size_t len = 0u;
     ssize_t n;
-    bool ok;
+    bool ok = false;
 
     if (!tamga_hw_join(path, sizeof(path), ifdir, "/addr_assign_type") ||
         tamga_hw_read_file(path, attr, sizeof(attr), &len, NULL) != TAMGA_HW_OK) {
-        return false;
+        goto done;
     }
     tamga_hw_trim(attr, &len);
     if (len != 1u || attr[0] != '0') {
-        return false;
+        goto done;
     }
 
-    if (!tamga_hw_join(path, sizeof(path), ifdir, "/device") || !tamga_hw_is_symlink(path)) {
-        return false;
-    }
-    if (!tamga_hw_join(path, sizeof(path), ifdir, "/device/subsystem")) {
-        return false;
+    if (!tamga_hw_join(path, sizeof(path), ifdir, "/device") || !tamga_hw_is_symlink(path) ||
+        !tamga_hw_join(path, sizeof(path), ifdir, "/device/subsystem")) {
+        goto done;
     }
     n = readlink(path, target, sizeof(target) - 1u);
     if (n <= 0) {
-        return false;
+        goto done;
     }
     target[n] = '\0';
     while (n > 1 && target[n - 1] == '/') {
         target[--n] = '\0';
     }
     if (strcmp(tamga_hw_basename(target), "usb") == 0) {
-        return false;
+        goto done;
     }
 
     if (!tamga_hw_join(path, sizeof(path), ifdir, "/address") ||
         tamga_hw_read_file(path, attr, sizeof(attr), &len, NULL) != TAMGA_HW_OK) {
-        return false;
+        goto done;
     }
     ok = tamga_hw_normalise(TAMGA_HW_KIND_MAC_TEXT, (const unsigned char *)attr, len, mac) ==
          TAMGA_HW_OK;
-    tamga_secure_zero(attr, sizeof(attr));
     if (ok && (strcmp(mac->text, "00:00:00:00:00:00") == 0 ||
                strcmp(mac->text, "ff:ff:ff:ff:ff:ff") == 0)) {
         ok = false;
@@ -579,6 +621,10 @@ static bool tamga_hw_nic_eligible(const char *ifdir, TamgaHwValue *mac) {
     if (!ok) {
         tamga_hw_value_wipe(mac);
     }
+
+done:
+    /* The raw address (and a partial read of it) never outlives this call. */
+    tamga_secure_zero(attr, sizeof(attr));
     return ok;
 }
 

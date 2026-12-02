@@ -21,6 +21,7 @@ tamga_add_test(test_unit_hw_detect hw_detect_test.c)
 tamga_add_test(test_unit_hw_metadata hw_metadata_test.c)
 tamga_add_test(test_unit_hw_smbios hw_smbios_test.c)
 tamga_add_test(test_unit_hw_vectors hw_vectors_test.c)
+tamga_add_test(test_unit_hw_redaction hw_redaction_test.c)
 
 # The fake-tree test needs symlink, mkdtemp and lstat, which glibc hides under a
 # strict -std=c11 (the same reason hw_linux.c gets this definition).

@@ -36,12 +36,14 @@
  */
 static tamga_hw_reason tamga_hw_macos_property(const char *property, TamgaHwValueKind kind,
                                                TamgaHwValue *out) {
-    char raw[TAMGA_HW_MACOS_RAW];
+    unsigned char raw[TAMGA_HW_MACOS_RAW];
     tamga_hw_reason reason;
     io_service_t service;
     CFStringRef key;
     CFTypeRef value;
-    Boolean converted;
+    CFIndex length;
+    CFIndex converted;
+    CFIndex used = 0;
 
     /* SAFETY: IOServiceMatching returns a +1 dictionary that
      * IOServiceGetMatchingService consumes whether or not it finds anything, so
@@ -70,17 +72,24 @@ static tamga_hw_reason tamga_hw_macos_property(const char *property, TamgaHwValu
         return TAMGA_HW_REASON_MISSING;
     }
 
-    /* SAFETY: `raw` is TAMGA_HW_MACOS_RAW bytes and that size is what is
-     * passed; CFStringGetCString NUL-terminates on success and returns false
-     * rather than overflowing when the string does not fit. */
-    converted =
-        CFStringGetCString((CFStringRef)value, raw, (CFIndex)sizeof(raw), kCFStringEncodingUTF8);
+    /* The bytes are taken with their exact length, never as a C string: a CF
+     * string may hold U+0000, and strlen() on the converted text would silently
+     * truncate there and read a different, shorter value. The NUL stays in the
+     * bytes, where normalisation rejects it as `missing`.
+     *
+     * SAFETY: `raw` is TAMGA_HW_MACOS_RAW bytes and that capacity is what is
+     * passed; CFStringGetBytes writes at most that many and reports how many it
+     * used. With no loss byte it stops at a character it cannot encode, and the
+     * converted count then differs from the length, which is checked. */
+    length = CFStringGetLength((CFStringRef)value);
+    converted = CFStringGetBytes((CFStringRef)value, CFRangeMake(0, length), kCFStringEncodingUTF8,
+                                 0, false, raw, (CFIndex)sizeof(raw), &used);
     CFRelease(value);
-    if (!converted) {
+    if (converted != length || used < 0) {
         tamga_secure_zero(raw, sizeof(raw));
         return TAMGA_HW_REASON_MISSING;
     }
-    reason = tamga_hw_normalise(kind, (const unsigned char *)raw, strlen(raw), out);
+    reason = tamga_hw_normalise(kind, raw, (size_t)used, out);
     tamga_secure_zero(raw, sizeof(raw));
     return reason;
 }

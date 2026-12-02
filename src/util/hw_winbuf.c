@@ -6,6 +6,7 @@
  */
 #include <string.h>
 
+#include "tamga_mem.h"
 #include "util/hw_internal.h"
 
 /* STORAGE_DEVICE_DESCRIPTOR: a 36-byte header, SerialNumberOffset at byte 24. */
@@ -112,4 +113,36 @@ tamga_hw_reason tamga_hw_adapter_pick_finish(const TamgaHwAdapterPick *pick, Tam
         return TAMGA_HW_REASON_MISSING;
     }
     return tamga_hw_normalise(TAMGA_HW_KIND_MAC_BYTES, pick->mac, TAMGA_HW_MAC_LEN, out);
+}
+
+tamga_hw_reason tamga_hw_machine_guid_from_wide(const uint16_t *wide, size_t chars,
+                                                TamgaHwValue *out) {
+    unsigned char narrow[TAMGA_HW_VALUE_MAX];
+    tamga_hw_reason reason;
+    size_t i;
+
+    memset(out, 0, sizeof(*out));
+    if (wide == NULL) {
+        return TAMGA_HW_REASON_MISSING;
+    }
+    /* A REG_SZ carries its own terminator, and sometimes more than one. */
+    while (chars > 0u && wide[chars - 1u] == 0u) {
+        chars--;
+    }
+    if (chars > sizeof(narrow)) {
+        return TAMGA_HW_REASON_MISSING;
+    }
+    /* A GUID is ASCII. Any other unit -- an interior NUL included, which must
+     * not be read as the end of a shorter value -- makes the whole value
+     * `missing`; nothing is truncated or repaired. */
+    for (i = 0u; i < chars; i++) {
+        if (wide[i] == 0u || wide[i] > 0x7Fu) {
+            tamga_secure_zero(narrow, sizeof(narrow));
+            return TAMGA_HW_REASON_MISSING;
+        }
+        narrow[i] = (unsigned char)wide[i];
+    }
+    reason = tamga_hw_normalise(TAMGA_HW_KIND_MACHINE_ID, narrow, chars, out);
+    tamga_secure_zero(narrow, sizeof(narrow));
+    return reason;
 }

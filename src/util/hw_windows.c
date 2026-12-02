@@ -217,6 +217,7 @@ static tamga_hw_reason tamga_hw_win_boot_disk_serial(TamgaHwValue *out) {
                          storage, (DWORD)sizeof(storage), &returned, NULL)) {
         reason = tamga_hw_win_reason(GetLastError());
         (void)CloseHandle(handle);
+        tamga_secure_zero(storage, sizeof(storage));
         return reason;
     }
     (void)CloseHandle(handle);
@@ -254,6 +255,10 @@ static tamga_hw_reason tamga_hw_win_adapters(IP_ADAPTER_ADDRESSES **out_list, UL
             return TAMGA_HW_OK;
         }
         tamga_free(list);
+        if (rc == ERROR_NO_DATA) {
+            /* No adapter at all: nothing eligible, which is `missing`. */
+            return TAMGA_HW_REASON_MISSING;
+        }
         if (rc != ERROR_BUFFER_OVERFLOW || size > TAMGA_HW_MAX_ADAPTER_BYTES) {
             return tamga_hw_win_reason(rc);
         }
@@ -290,13 +295,10 @@ static tamga_hw_reason tamga_hw_win_permanent_mac(TamgaHwValue *out) {
 
 static tamga_hw_reason tamga_hw_win_machine_guid(TamgaHwValue *out) {
     wchar_t wide[128];
-    char narrow[128];
     DWORD size = (DWORD)sizeof(wide);
     DWORD type = 0;
     HKEY key = NULL;
     LONG rc;
-    size_t chars;
-    size_t i;
     tamga_hw_reason reason;
 
     /* KEY_WOW64_64KEY so a 32-bit process reads the same value as a 64-bit one. */
@@ -311,29 +313,15 @@ static tamga_hw_reason tamga_hw_win_machine_guid(TamgaHwValue *out) {
     rc = RegQueryValueExW(key, L"MachineGuid", NULL, &type, (LPBYTE)wide, &size);
     (void)RegCloseKey(key);
     if (rc != ERROR_SUCCESS) {
-        tamga_secure_zero(wide, sizeof(wide));
-        return tamga_hw_win_reason((DWORD)rc);
-    }
-    if (type != REG_SZ || size > sizeof(wide) || (size % sizeof(wchar_t)) != 0u) {
-        tamga_secure_zero(wide, sizeof(wide));
-        return TAMGA_HW_REASON_MISSING;
-    }
-    chars = size / sizeof(wchar_t);
-    while (chars > 0u && wide[chars - 1u] == L'\0') {
-        chars--;
-    }
-    /* A GUID is ASCII; anything else is not a machine id. */
-    for (i = 0u; i < chars; i++) {
-        if (wide[i] == 0 || wide[i] > 0x7F) {
-            tamga_secure_zero(wide, sizeof(wide));
-            return TAMGA_HW_REASON_MISSING;
-        }
-        narrow[i] = (char)wide[i];
+        reason = tamga_hw_win_reason((DWORD)rc);
+    } else if (type != REG_SZ || size > sizeof(wide) || (size % sizeof(wchar_t)) != 0u) {
+        reason = TAMGA_HW_REASON_MISSING;
+    } else {
+        /* wchar_t is 16 bits on Windows, so the units are the UTF-16 code units. */
+        reason =
+            tamga_hw_machine_guid_from_wide((const uint16_t *)wide, size / sizeof(wchar_t), out);
     }
     tamga_secure_zero(wide, sizeof(wide));
-    reason =
-        tamga_hw_normalise(TAMGA_HW_KIND_MACHINE_ID, (const unsigned char *)narrow, chars, out);
-    tamga_secure_zero(narrow, sizeof(narrow));
     return reason;
 }
 

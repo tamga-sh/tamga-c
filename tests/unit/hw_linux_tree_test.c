@@ -426,9 +426,150 @@ TT_TEST(unreadable_and_broken_files_map_to_their_reasons) {
     remove_tree(root);
 }
 
+/* --- no size limit on the files the disk walk reads ---------------------- */
+
+/* A plain disk, with the mountinfo and the udev record supplied by the caller. */
+static bool build_plain_disk(const char *root, const char *mountinfo, size_t mountinfo_len,
+                             const char *udev, size_t udev_len) {
+    char path[2048];
+
+    if (!make_dirs(root, "sys/devices/pci0/block/sda") || !make_dirs(root, "sys/dev/block") ||
+        !put(root, "sys/devices/pci0/block/sda/dev", "8:0\n") ||
+        !write_file(root, "proc/self/mountinfo", (const unsigned char *)mountinfo, mountinfo_len) ||
+        !write_file(root, "run/udev/data/b8:0", (const unsigned char *)udev, udev_len)) {
+        return false;
+    }
+    (void)snprintf(path, sizeof(path), "%s/sys/dev/block/8:0", root);
+    return symlink("../../devices/pci0/block/sda", path) == 0;
+}
+
+/* Appends `count` ordinary mount lines (none of them the root) to a malloc'd text. */
+static char *many_mounts(size_t count, size_t extra_per_line, size_t *len) {
+    size_t cap = count * (extra_per_line + 96u) + 4096u;
+    char *text = (char *)malloc(cap);
+    size_t used = 0u;
+    size_t i;
+
+    if (text == NULL) {
+        return NULL;
+    }
+    for (i = 0u; i < count; i++) {
+        int n = snprintf(text + used, cap - used, "%zu 1 0:%zu / /mnt/volume%zu rw,noatime ",
+                         100u + i, i % 4000u, i);
+
+        used += (size_t)n;
+        memset(text + used, 'o', extra_per_line);
+        used += extra_per_line;
+        n = snprintf(text + used, cap - used, " - tmpfs tmpfs rw\n");
+        used += (size_t)n;
+    }
+    *len = used;
+    return text;
+}
+
+/*
+ * A host with hundreds of mounts has a mountinfo of hundreds of kilobytes, and one
+ * mount can carry a very long option string. A reader that capped the file or a
+ * line would lose the `/` line and silently fall through to a weaker source,
+ * which is a different fingerprint for the same machine. The `/` line is placed
+ * after 100 KB of other mounts, before another 100 KB, with a line of 200 KB on
+ * either side of it, and with a 200 KB option string on the root line itself.
+ */
+TT_TEST(a_mountinfo_of_hundreds_of_kilobytes_still_finds_the_root) {
+    char root[1024];
+    const char *tmp = getenv("TMPDIR");
+    size_t before_len = 0u;
+    size_t after_len = 0u;
+    size_t huge = 200000u;
+    char *before = many_mounts(3000u, 0u, &before_len);
+    char *after = many_mounts(3000u, 0u, &after_len);
+    char *long_line = (char *)malloc(huge + 256u);
+    char *mountinfo;
+    size_t total;
+    size_t used = 0u;
+    TamgaHwValue value;
+    int n;
+
+    TT_ASSERT_NOT_NULL(before);
+    TT_ASSERT_NOT_NULL(after);
+    TT_ASSERT_NOT_NULL(long_line);
+    TT_ASSERT(before_len > 100000u);
+    memset(long_line, 'x', huge);
+    long_line[huge] = '\0';
+
+    total = before_len + after_len + (3u * huge) + 1024u;
+    mountinfo = (char *)malloc(total);
+    TT_ASSERT_NOT_NULL(mountinfo);
+    memcpy(mountinfo + used, before, before_len);
+    used += before_len;
+    n = snprintf(mountinfo + used, total - used, "5 1 0:5 / /proc/odd rw %s - proc proc rw\n",
+                 long_line);
+    used += (size_t)n;
+    /* The real root, its own option string 200 KB long. */
+    n = snprintf(mountinfo + used, total - used, "36 1 8:0 / / rw,%s - ext4 /dev/sda rw\n",
+                 long_line);
+    used += (size_t)n;
+    n = snprintf(mountinfo + used, total - used, "6 1 0:6 / /sys/odd rw %s - sysfs sysfs rw\n",
+                 long_line);
+    used += (size_t)n;
+    memcpy(mountinfo + used, after, after_len);
+    used += after_len;
+    free(before);
+    free(after);
+    free(long_line);
+
+    (void)snprintf(root, sizeof(root), "%s/tamga-hwbig-XXXXXX",
+                   (tmp != NULL && tmp[0] != '\0') ? tmp : "/tmp");
+    TT_ASSERT_NOT_NULL(mkdtemp(root));
+    TT_ASSERT(build_plain_disk(root, mountinfo, used, "E:ID_SERIAL_SHORT=SN-FROM-BIG-MOUNTINFO\n",
+                               strlen("E:ID_SERIAL_SHORT=SN-FROM-BIG-MOUNTINFO\n")));
+    free(mountinfo);
+
+    TT_ASSERT_EQ_INT(tamga_hw_linux_read(root, TAMGA_HW_SOURCE_BOOT_DISK_SERIAL, &value),
+                     TAMGA_HW_OK);
+    TT_ASSERT_EQ_STR(value.text, "SN-FROM-BIG-MOUNTINFO");
+    remove_tree(root);
+}
+
+/* The same for the udev record: a disk with very many by-id links. */
+TT_TEST(a_udev_record_of_hundreds_of_kilobytes_still_yields_its_serial) {
+    char root[1024];
+    const char *tmp = getenv("TMPDIR");
+    const char *line =
+        "S:disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi0-0-0-0-part-with-a-long-name\n";
+    size_t line_len = strlen(line);
+    size_t lines = 4000u;
+    size_t total = (lines * line_len) + 256u;
+    char *udev = (char *)malloc(total);
+    size_t used = 0u;
+    size_t i;
+    TamgaHwValue value;
+
+    TT_ASSERT_NOT_NULL(udev);
+    for (i = 0u; i < lines; i++) {
+        memcpy(udev + used, line, line_len);
+        used += line_len;
+    }
+    TT_ASSERT(used > 100000u);
+    used += (size_t)snprintf(udev + used, total - used, "E:ID_SERIAL_SHORT=SN-AFTER-300KB\n");
+
+    (void)snprintf(root, sizeof(root), "%s/tamga-hwbigudev-XXXXXX",
+                   (tmp != NULL && tmp[0] != '\0') ? tmp : "/tmp");
+    TT_ASSERT_NOT_NULL(mkdtemp(root));
+    TT_ASSERT(build_plain_disk(root, "36 1 8:0 / / rw - ext4 /dev/sda rw\n",
+                               strlen("36 1 8:0 / / rw - ext4 /dev/sda rw\n"), udev, used));
+    free(udev);
+    TT_ASSERT_EQ_INT(tamga_hw_linux_read(root, TAMGA_HW_SOURCE_BOOT_DISK_SERIAL, &value),
+                     TAMGA_HW_OK);
+    TT_ASSERT_EQ_STR(value.text, "SN-AFTER-300KB");
+    remove_tree(root);
+}
+
 int main(void) {
     TT_RUN(every_fake_tree_reads_as_the_vector_says);
     TT_RUN(unreadable_and_broken_files_map_to_their_reasons);
+    TT_RUN(a_mountinfo_of_hundreds_of_kilobytes_still_finds_the_root);
+    TT_RUN(a_udev_record_of_hundreds_of_kilobytes_still_yields_its_serial);
     return TT_SUMMARY();
 }
 
