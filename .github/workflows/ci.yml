@@ -104,6 +104,12 @@ jobs:
           cmake --build build --config Release --target hardware_fingerprint
           EXE=$(find build -name 'hardware_fingerprint' -o -name 'hardware_fingerprint.exe' | grep -E 'examples' | head -1)
           echo "using $EXE"
+          # The example links the shared library; on Windows the DLL has to be
+          # next to the executable or on PATH to load at all.
+          DLL=$(find build -name 'tamga.dll' | head -1)
+          if [ -n "$DLL" ]; then
+            export PATH="$PWD/$(dirname "$DLL"):$PATH"
+          fi
           sh Scripts/hw-smoke.sh "$EXE"
 
       # A consumer's first experience is find_package, so this actually

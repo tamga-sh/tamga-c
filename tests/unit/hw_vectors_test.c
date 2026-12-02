@@ -858,7 +858,9 @@ TT_TEST(windows_buffer_parsers) {
             unsigned char *mac = hwv_hex_member(a, "physical_address_hex", &mac_len);
 
             macs[mac_count++] = mac;
-            (void)tamga_json_as_int(tamga_json_object_get(a, "if_type"), &if_type);
+            if (!tamga_json_as_int(tamga_json_object_get(a, "if_type"), &if_type)) {
+                hwv_fail("windows-buffers.json", name, "malformed adapter vector");
+            }
             tamga_hw_adapter_consider(&pick, hwv_str(a, "adapter_name"), (uint32_t)if_type, mac,
                                       mac_len);
         }
