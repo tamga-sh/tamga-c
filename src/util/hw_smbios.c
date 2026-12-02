@@ -28,7 +28,10 @@ bool tamga_hw_smbios_split_raw(const unsigned char *blob, size_t blob_len, uint8
 }
 
 void tamga_hw_smbios_result_wipe(TamgaHwSmbiosResult *result) {
-    tamga_secure_zero(result, sizeof(*result));
+    tamga_hw_value_wipe(&result->system_uuid.value);
+    tamga_hw_value_wipe(&result->system_serial.value);
+    tamga_hw_value_wipe(&result->board_serial.value);
+    memset(result, 0, sizeof(*result));
 }
 
 /* --- the structure walk (contract 3.3, Windows 1) ------------------------- */
@@ -160,14 +163,19 @@ void tamga_hw_smbios_extract(uint8_t major, uint8_t minor, const unsigned char *
 
 tamga_hw_reason tamga_hw_serial_fallback(const TamgaHwSmbiosField *system,
                                          const TamgaHwSmbiosField *board, TamgaHwValue *out) {
+    const TamgaHwSmbiosField *winner = NULL;
+
     memset(out, 0, sizeof(*out));
     if (system->reason == TAMGA_HW_OK) {
-        memcpy(out, &system->value, sizeof(*out));
-        return TAMGA_HW_OK;
+        winner = system;
+    } else if (board != NULL && board->reason == TAMGA_HW_OK) {
+        winner = board;
     }
-    if (board != NULL && board->reason == TAMGA_HW_OK) {
-        memcpy(out, &board->value, sizeof(*out));
-        return TAMGA_HW_OK;
+    if (winner != NULL) {
+        /* A copy: the fields stay owned by the caller's result. */
+        return tamga_hw_value_set(out, winner->value.text, winner->value.len)
+                   ? TAMGA_HW_OK
+                   : TAMGA_HW_REASON_IO_ERROR;
     }
     /* Both always exist on Windows, so the system serial's reason stands. */
     return system->reason;

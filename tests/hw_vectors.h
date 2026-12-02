@@ -130,7 +130,7 @@ HWV_UNUSED static bool hwv_source(const char *label, tamga_hw_source *out) {
 
 /* Compares a reader result with `expect` ({"value"} or {"reason"}). */
 HWV_UNUSED static void hwv_check_result(const char *file, const char *name, const char *what,
-                                        tamga_hw_reason reason, const TamgaHwValue *value,
+                                        tamga_hw_reason reason, TamgaHwValue *value,
                                         const TamgaJson *expect) {
     const char *want_value = hwv_str(expect, "value");
     const char *want_reason = hwv_str(expect, "reason");
@@ -139,8 +139,10 @@ HWV_UNUSED static void hwv_check_result(const char *file, const char *name, cons
         if (reason != TAMGA_HW_OK) {
             hwv_fail(file, name, "%s: expected value, got reason %s", what,
                      tamga_hw_reason_label(reason));
-        } else if (strcmp(value->text, want_value) != 0 || value->len != strlen(value->text)) {
-            hwv_fail(file, name, "%s: expected \"%s\", got \"%s\"", what, want_value, value->text);
+        } else if (value->text == NULL || strcmp(value->text, want_value) != 0 ||
+                   value->len != strlen(value->text)) {
+            hwv_fail(file, name, "%s: expected \"%s\", got \"%s\"", what, want_value,
+                     (value->text != NULL) ? value->text : "(none)");
         }
     } else if (want_reason != NULL) {
         const char *got = (reason == TAMGA_HW_OK) ? "<a value>" : tamga_hw_reason_label(reason);
@@ -148,12 +150,14 @@ HWV_UNUSED static void hwv_check_result(const char *file, const char *name, cons
         if (reason == TAMGA_HW_OK || strcmp(got, want_reason) != 0) {
             hwv_fail(file, name, "%s: expected reason %s, got %s", what, want_reason, got);
         }
-        if (reason != TAMGA_HW_OK && (value->len != 0u || value->text[0] != '\0')) {
+        if (reason != TAMGA_HW_OK && (value->len != 0u || value->text != NULL)) {
             hwv_fail(file, name, "%s: a failed read left a value behind", what);
         }
     } else {
         hwv_fail(file, name, "%s: the vector has neither value nor reason", what);
     }
+    /* The value is owned by whoever read it; the vectors are done with it. */
+    tamga_hw_value_wipe(value);
 }
 
 #endif /* TAMGA_TEST_HW_VECTORS_H */

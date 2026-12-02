@@ -15,8 +15,8 @@
 
 static tamga_hw_fingerprint make_fp(tamga_hw_source source) {
     tamga_hw_fingerprint fp;
+    tamga_hw_fingerprint_init(&fp);
 
-    memset(&fp, 0, sizeof(fp));
     memset(fp.value, 'a', TAMGA_FINGERPRINT_LENGTH);
     fp.source = source;
     fp.strength = tamga_hw_source_strength(source);
@@ -103,16 +103,19 @@ TT_TEST(the_callers_other_keys_pass_through_unchanged) {
     tamga_json_free(json);
 }
 
-TT_TEST(a_null_or_blank_options_string_means_no_options) {
-    char *text = NULL;
+/* NULL is "no options"; an empty or blank string is not an object, exactly as it
+ * is for tamga_client_create_machine(). */
+TT_TEST(a_null_options_string_means_no_options_and_a_blank_one_is_invalid_json) {
+    char sentinel[] = "untouched";
+    char *text = sentinel;
 
-    TT_ASSERT_EQ_INT(tamga_hw_activation_options("", NULL, &text), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_hw_activation_options(NULL, NULL, &text), TAMGA_OK);
     TT_ASSERT_EQ_STR(text, "{\"metadata\":{\"fingerprint\":{\"scheme\":\"custom\"}}}");
     tamga_string_free(text);
-    text = NULL;
-    TT_ASSERT_EQ_INT(tamga_hw_activation_options(" \n\t", NULL, &text), TAMGA_OK);
-    TT_ASSERT_EQ_STR(text, "{\"metadata\":{\"fingerprint\":{\"scheme\":\"custom\"}}}");
-    tamga_string_free(text);
+    text = sentinel;
+    TT_ASSERT_EQ_INT(tamga_hw_activation_options("", NULL, &text), TAMGA_ERR_INVALID_JSON);
+    TT_ASSERT_EQ_INT(tamga_hw_activation_options(" \n\t", NULL, &text), TAMGA_ERR_INVALID_JSON);
+    TT_ASSERT(text == sentinel);
 }
 
 TT_TEST(a_null_metadata_is_replaced_by_an_object_holding_the_claim) {
@@ -196,10 +199,13 @@ TT_TEST(a_null_output_is_a_null_argument_error) {
 TT_TEST(a_detected_fingerprint_is_bound_and_a_changed_one_is_refused) {
     static const char NS[] = "01926b3e-0000-7000-8000-0000000000aa";
     tamga_hw_fingerprint fp;
+    tamga_hw_fingerprint_init(&fp);
     tamga_hw_fingerprint changed;
+    tamga_hw_fingerprint_init(&changed);
     char sentinel[] = "untouched";
     char *text = sentinel;
     tamga_hw_report report;
+    tamga_hw_report_init(&report);
     tamga_hw_source pin[1] = {TAMGA_HW_SOURCE_BOOT_DISK_SERIAL};
     tamga_hw_options options;
 
@@ -261,7 +267,7 @@ int main(void) {
     TT_RUN(a_custom_fingerprint_records_only_the_custom_scheme);
     TT_RUN(every_source_and_strength_is_spelled_as_its_wire_label);
     TT_RUN(the_callers_other_keys_pass_through_unchanged);
-    TT_RUN(a_null_or_blank_options_string_means_no_options);
+    TT_RUN(a_null_options_string_means_no_options_and_a_blank_one_is_invalid_json);
     TT_RUN(a_null_metadata_is_replaced_by_an_object_holding_the_claim);
     TT_RUN(a_callers_own_metadata_fingerprint_is_refused);
     TT_RUN(a_top_level_fingerprint_key_is_not_the_reserved_one);

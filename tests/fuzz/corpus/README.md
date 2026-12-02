@@ -58,3 +58,11 @@ the version's major and minor bytes, then the structure table -- the layout
 the whole `RawSMBIOSData` buffer, which the same harness feeds to the header
 split). They are the truncations, bad indices and unterminated string sets the
 walker has to survive, so the fuzzer starts inside the format and at its edges.
+
+## hw_parsers
+
+The same vectors for the other byte parsers, one seed per case, the first byte
+choosing the parser (`fuzz_hw_parsers` reads it): `udev_*` from `linux-udev.json`,
+`descriptor_*` and `extents_*` from `windows-buffers.json`, `norm_*` from
+`normalise.json` (every kind, all five normalisers run on each), `uuidbytes_*`
+(two version bytes, then the 16 UUID bytes), and a few registry GUIDs as UTF-16.

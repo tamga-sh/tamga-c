@@ -79,7 +79,7 @@ set(TAMGA_SOURCES
 if(TAMGA_HARDWARE_FINGERPRINT)
     if(WIN32)
         list(APPEND TAMGA_SOURCES src/util/hw_windows.c)
-    elseif(APPLE)
+    elseif(TAMGA_HW_MACOS)
         list(APPEND TAMGA_SOURCES src/util/hw_macos.c)
     endif()
 endif()

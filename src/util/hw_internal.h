@@ -31,16 +31,24 @@
 #define TAMGA_HW_OK TAMGA_HW_REASON_NONE
 
 /*
- * The longest normalised value. The longest thing that is read is an SMBIOS
- * string (at most 255 bytes) or a disk serial; anything longer is not an
- * identifier and is refused as `missing` rather than truncated, because a
- * truncated serial would collide with a different one.
+ * A normalised value. It is heap-allocated to the exact length, with no ceiling
+ * of its own: the contract has no length limit, and a sibling SDK without one
+ * would hash a 300-byte serial that a capped reader refused (a different
+ * fingerprint for one machine). The storage is wiped before it is freed.
+ *
+ * Ownership: every function that fills a TamgaHwValue starts it from empty (it
+ * does not free what was there), and leaves it EMPTY -- `text` NULL, `len` 0 --
+ * on any non-OK result. A caller that got a value owns it and releases it with
+ * tamga_hw_value_wipe(), on every path.
+ *
+ * `os_error` is set by a reader that returns io-error or permission-denied, to
+ * the OS error code (errno, GetLastError) when there is one, else 0. It is a
+ * number only: never a path and never a value read from the machine.
  */
-#define TAMGA_HW_VALUE_MAX 255u
-
 typedef struct TamgaHwValue {
-    char text[TAMGA_HW_VALUE_MAX + 1u]; /* NUL-terminated */
-    size_t len;                         /* strlen(text) */
+    char *text; /* NUL-terminated, owned; NULL when empty */
+    size_t len; /* strlen(text) */
+    int os_error;
 } TamgaHwValue;
 
 /* What a raw read looks like, which decides how it is normalised. */
@@ -55,9 +63,9 @@ typedef enum TamgaHwValueKind {
 /*
  * Normalises `raw` per its kind (contract 3.4), WITHOUT the placeholder gate.
  * TAMGA_HW_OK and `out` filled, or TAMGA_HW_REASON_MISSING (empty, a byte
- * outside 0x20-0x7E, wrong shape). On any non-OK result `out` is zeroed. The
- * caller owns wiping `raw`. All rules are ASCII-only and byte-based; nothing
- * here consults the locale.
+ * outside 0x20-0x7E, wrong shape) or TAMGA_HW_REASON_IO_ERROR when out of memory. On any non-OK
+ * result `out` is empty. The caller owns wiping `raw`. All rules are ASCII-only and byte-based;
+ * nothing here consults the locale.
  */
 TAMGA_NODISCARD tamga_hw_reason tamga_hw_normalise_only(TamgaHwValueKind kind,
                                                         const unsigned char *raw, size_t len,
@@ -212,6 +220,10 @@ typedef tamga_hw_reason (*TamgaHwReadFn)(void *ctx, tamga_hw_source source, Tamg
  */
 #if !defined(_WIN32)
 tamga_hw_reason tamga_hw_linux_read(const char *root, tamga_hw_source source, TamgaHwValue *out);
+/* The reason an errno maps to (and, for io-error and permission-denied, the code
+ * the next tamga_hw_linux_read() failure reports): exposed so a test can pin the
+ * mapping, which real files cannot all produce. */
+tamga_hw_reason tamga_hw_linux_errno_reason(int err);
 #endif
 
 #if defined(_WIN32)
@@ -244,7 +256,10 @@ bool tamga_hw_fingerprint_is_bound(const tamga_hw_fingerprint *fingerprint);
 /* True for a lowercase hyphenated 8-4-4-4-12 UUID and nothing else. */
 bool tamga_hw_namespace_is_valid(const char *ns);
 
-/* Wipes a value. */
+/* Wipes and frees a value, leaving it empty. Safe on an empty one. */
 void tamga_hw_value_wipe(TamgaHwValue *value);
+
+/* Makes `out` a copy of `len` bytes of `text` (empty first); false when out of memory. */
+TAMGA_NODISCARD bool tamga_hw_value_set(TamgaHwValue *out, const char *text, size_t len);
 
 #endif /* TAMGA_UTIL_HW_INTERNAL_H */

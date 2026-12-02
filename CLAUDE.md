@@ -689,6 +689,20 @@ that are easy to break:
   struct that detect did not produce or that was edited afterwards, so the
   `metadata.fingerprint` claim cannot go stale. Tests that build one by hand call
   `tamga_hw_fingerprint_bind()`.
+- **The result structs are versioned.** `tamga_hw_fingerprint` and
+  `tamga_hw_report` start with `struct_size` (set by their `_init`) and end with
+  reserved bytes; the library builds full-size locals and copies at most the
+  caller's `struct_size`. `tamga_hw_attempt.os_error` carries the errno /
+  `GetLastError` behind an io-error or permission-denied (a number, never a path);
+  readers hand it back in `TamgaHwValue.os_error`. `abi_surface_test.c` pins the
+  layouts.
+- **The activation calls check their arguments in `create_machine`'s order BEFORE
+  the options are parsed** (`tamga_activate_precheck`), so stamping can never change
+  which error a bad call gets; a blank `options_json` is still INVALID_JSON. A
+  non-object `metadata` is refused up front and `metadata: null` counts as none.
+- **Values are heap-allocated to their exact length and wiped when freed**
+  (`TamgaHwValue`); a single sysfs file is capped at 64 KiB (io-error beyond), the
+  mountinfo and the udev record are uncapped, and nothing caps a value.
 - **No size limit on what the disk walk reads** (mountinfo, the udev record):
   a cap silently drops a busy host to a weaker source. Fields are split on the
   ASCII space byte only. Every maj:min is validated before it becomes a path.

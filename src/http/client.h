@@ -198,6 +198,10 @@ TAMGA_NODISCARD TamgaErrorCode tamga_client_send_scoped(TamgaClient *client, Tam
                                                         const char *otp, bool json_api_body,
                                                         TamgaResponse **out_response);
 
+/* The argument checks that come before any parsing of the options; see endpoints.c. */
+TAMGA_NODISCARD TamgaErrorCode tamga_activate_precheck(TamgaClient *client, const char *license_id,
+                                                       const char *fingerprint);
+
 /*
  * Creates a machine with `options_json` EXACTLY as given and validates the
  * licence, with the rollback rules of tamga_client_activate_machine(). That

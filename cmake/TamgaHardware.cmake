@@ -12,6 +12,21 @@
 option(TAMGA_HARDWARE_FINGERPRINT
        "Compile the platform readers behind tamga_hw_fingerprint_detect()" ON)
 
+# Captured while this module is included, which happens from the top level:
+# CMAKE_CURRENT_SOURCE_DIR inside a function would be the CALLER's directory.
+# Defined here rather than borrowed from another module, so the include order
+# of the two cannot matter.
+set(TAMGA_HW_ROOT "${CMAKE_CURRENT_SOURCE_DIR}" CACHE INTERNAL "tamga source root, for the hardware readers")
+
+# The macOS reader is IOKit, which iOS, tvOS and watchOS do not have in this form:
+# APPLE is true for all of them, so the desktop is named explicitly. The other
+# Apple platforms get no reader and report not-on-this-platform.
+if(APPLE AND NOT CMAKE_SYSTEM_NAME MATCHES "iOS|tvOS|watchOS|visionOS|xrOS")
+    set(TAMGA_HW_MACOS TRUE CACHE INTERNAL "build for macOS")
+else()
+    set(TAMGA_HW_MACOS FALSE CACHE INTERNAL "build for macOS")
+endif()
+
 # Adds the definition and the OS libraries to one target that contains the
 # library's sources (the library itself, and the tests that compile them).
 #
@@ -24,14 +39,14 @@ option(TAMGA_HARDWARE_FINGERPRINT
 # spelling is a clang-tidy finding. Every target that compiles hw_linux.c must
 # call this function.
 function(tamga_configure_hardware TARGET)
-    set_source_files_properties(${TAMGA_PROJECT_ROOT}/src/util/hw_linux.c
+    set_source_files_properties(${TAMGA_HW_ROOT}/src/util/hw_linux.c
         TARGET_DIRECTORY ${TARGET}
         PROPERTIES COMPILE_DEFINITIONS _XOPEN_SOURCE=700)
     if(TAMGA_HARDWARE_FINGERPRINT)
         target_compile_definitions(${TARGET} PRIVATE TAMGA_HW_ENABLED=1)
         if(WIN32)
-            target_link_libraries(${TARGET} PRIVATE iphlpapi advapi32 ws2_32)
-        elseif(APPLE)
+            target_link_libraries(${TARGET} PRIVATE iphlpapi advapi32)
+        elseif(TAMGA_HW_MACOS)
             target_link_libraries(${TARGET} PRIVATE "-framework IOKit" "-framework CoreFoundation")
         endif()
     else()

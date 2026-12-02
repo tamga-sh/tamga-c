@@ -1646,6 +1646,13 @@ typedef enum tamga_hw_reason {
 typedef struct tamga_hw_attempt {
     tamga_hw_source source;
     tamga_hw_reason reason;
+    /**
+     * The operating-system error code (errno, GetLastError) behind an
+     * `io-error` or `permission-denied`, or 0 when there is none (a bound, a
+     * value that did not fit, any other reason). A number only -- never a path
+     * or a value read from the machine.
+     */
+    int os_error;
 } tamga_hw_attempt;
 
 /** The number of sources there are: the size bound of a pin list and of a
@@ -1658,13 +1665,24 @@ typedef struct tamga_hw_attempt {
  * only -- never a value read from the machine.
  *
  * Filled on success too (it then lists the sources that were skipped before
- * the one that worked) and on `TAMGA_ERR_HW_NO_USABLE_SOURCE`. Zeroed first on
- * every call.
+ * the one that worked) and on `TAMGA_ERR_HW_NO_USABLE_SOURCE`. Cleared first on
+ * every call that gets as far as looking at it.
+ *
+ * Versioned for growth, like the options: call tamga_hw_report_init() before
+ * the first use. The library writes at most `struct_size` bytes, so a binary
+ * built against an older header keeps working when fields are added.
  */
 typedef struct tamga_hw_report {
+    /** `sizeof(tamga_hw_report)` in the caller's build; set by the init call. */
+    size_t struct_size;
     size_t count;
     tamga_hw_attempt attempts[TAMGA_HW_MAX_SOURCES];
+    /** Reserved for growth; zero. */
+    unsigned char reserved[32];
 } tamga_hw_report;
+
+/** Sets `report` to empty with the right `struct_size`. */
+TAMGA_API void tamga_hw_report_init(tamga_hw_report *report);
 
 /**
  * Detection options. Versioned for growth: call tamga_hw_options_init() (or
@@ -1707,6 +1725,10 @@ TAMGA_API void tamga_hw_options_init(tamga_hw_options *options);
  * who computes the check themselves (nothing is, in a client library).
  */
 typedef struct tamga_hw_fingerprint {
+    /** `sizeof(tamga_hw_fingerprint)` in the caller's build; set by
+     *  tamga_hw_fingerprint_init(), which must be called before the first use.
+     *  The library writes at most this many bytes. */
+    size_t struct_size;
     /** 64 lowercase hex characters plus NUL: what to send as the machine's
      *  fingerprint. */
     char value[TAMGA_FINGERPRINT_SIZE];
@@ -1714,7 +1736,12 @@ typedef struct tamga_hw_fingerprint {
     tamga_hw_strength strength;
     /** Private: the check that binds the three fields above. Do not touch. */
     unsigned char binding[8];
+    /** Reserved for growth; zero. */
+    unsigned char reserved[32];
 } tamga_hw_fingerprint;
+
+/** Sets `fingerprint` to empty with the right `struct_size`. */
+TAMGA_API void tamga_hw_fingerprint_init(tamga_hw_fingerprint *fingerprint);
 
 /**
  * Reads one hardware identifier and hashes it, namespaced by `ns`.
@@ -1735,11 +1762,14 @@ typedef struct tamga_hw_fingerprint {
  *
  *   * only with `allow_os_install_ids`.
  *
- * `opt` may be NULL. `report` may be NULL; when given it is filled as
- * described on tamga_hw_report. On `TAMGA_OK`, `*out` is filled; on any error
- * it is left untouched.
+ * `opt` may be NULL. `out` must have been through tamga_hw_fingerprint_init(),
+ * and `report` -- which may be NULL -- through tamga_hw_report_init(); a
+ * `struct_size` that is not set or is smaller than this library's is
+ * `TAMGA_ERR_LENGTH_INVALID`. When given, `report` is filled as described on
+ * tamga_hw_report. On `TAMGA_OK`, `*out` is filled; on any error it is left
+ * untouched.
  *
- * Errors: TAMGA_ERR_NULL_ARGUMENT, TAMGA_ERR_HW_INVALID_NAMESPACE,
+ * Errors: TAMGA_ERR_NULL_ARGUMENT, TAMGA_ERR_LENGTH_INVALID, TAMGA_ERR_HW_INVALID_NAMESPACE,
  * TAMGA_ERR_HW_INVALID_OPTIONS, TAMGA_ERR_HW_NO_USABLE_SOURCE.
  *
  * ⚠️ On Linux an unprivileged process in a VM often has only a MAC address:
@@ -1775,8 +1805,9 @@ TAMGA_API size_t tamga_hw_fingerprint_describe(const tamga_hw_fingerprint *finge
                                                size_t cap);
 
 /**
- * Writes `source=reason; source=reason` for a report into `buf`
- * (NUL-terminated, truncated to `cap`). Labels and reasons only.
+ * Writes `source: reason; source: reason` for a report into `buf`
+ * (NUL-terminated, truncated to `cap`), with ` (os error N)` after an io-error or
+ * permission-denied that has one. Labels, reasons and numbers only.
  */
 TAMGA_API size_t tamga_hw_report_describe(const tamga_hw_report *report, char *buf, size_t cap);
 
@@ -1793,16 +1824,17 @@ TAMGA_API size_t tamga_hw_report_describe(const tamga_hw_report *report, char *b
  * machine columns from this and only FLAGS a fingerprint below the policy minimum; it never refuses
  * one.
  *
- * `options_json` is the caller's own options object (or NULL / empty for
- * none). Every other key, `metadata`'s other keys included, passes through
- * unchanged. The key `metadata.fingerprint` is RESERVED: if the caller's
- * options already hold it this fails with
- * `TAMGA_ERR_HW_RESERVED_METADATA_KEY` instead of overwriting or dropping it.
- * Malformed JSON, a non-object, or a non-object `metadata` is
- * `TAMGA_ERR_INVALID_JSON`. A `fingerprint` that was not produced by
- * tamga_hw_fingerprint_detect(), or was changed after it was, is
- * `TAMGA_ERR_INVALID_FINGERPRINT_COMPONENT`: the claim must be about the value it
- * is sent with. `options_json` is never modified.
+ * `options_json` is the caller's own options object, or NULL for none (an empty
+ * or blank string is not an object: it is `TAMGA_ERR_INVALID_JSON`, exactly as
+ * it is for tamga_client_create_machine()). Every other key, `metadata`'s other keys included,
+ * passes through unchanged. The key `metadata.fingerprint` is RESERVED: if the caller's options
+ * already hold it this fails with `TAMGA_ERR_HW_RESERVED_METADATA_KEY` instead of overwriting or
+ * dropping it. Malformed JSON, a non-object, or a `metadata` that is neither an object nor `null`
+ * is `TAMGA_ERR_INVALID_JSON` (refused up front, before any request, rather than at the server);
+ * `"metadata": null` counts as no metadata and is replaced by the object holding the claim. A
+ * `fingerprint` that was not produced by tamga_hw_fingerprint_detect(), or was changed after it
+ * was, is `TAMGA_ERR_INVALID_FINGERPRINT_COMPONENT`: the claim must be about the value it is sent
+ * with. `options_json` is never modified.
  *
  * On `TAMGA_OK`, `*out_options_json` is an owned string released with
  * tamga_string_free(). Nothing is written on any other outcome.

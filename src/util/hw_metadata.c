@@ -39,18 +39,16 @@ static TamgaJson *tamga_hw_fingerprint_object(const tamga_hw_fingerprint *finger
     return object;
 }
 
-/* Parses the caller's options into an object this function may edit. */
+/*
+ * Parses the caller's options into an object this function may edit. NULL means
+ * no options; anything else is parsed exactly as tamga_client_create_machine()
+ * parses it, so an empty or blank string is the same INVALID_JSON it always was.
+ */
 static TamgaErrorCode tamga_hw_parse_options(const char *options_json, TamgaJson **out_root) {
     TamgaJson *root;
     const char *parse_error = NULL;
-    size_t len = (options_json != NULL) ? strlen(options_json) : 0u;
-    size_t start = 0u;
 
-    while (start < len && (options_json[start] == ' ' || options_json[start] == '\t' ||
-                           options_json[start] == '\r' || options_json[start] == '\n')) {
-        start++;
-    }
-    if (start == len) {
+    if (options_json == NULL) {
         root = tamga_json_new_object();
         if (root == NULL) {
             return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not build the options");
@@ -58,13 +56,13 @@ static TamgaErrorCode tamga_hw_parse_options(const char *options_json, TamgaJson
         *out_root = root;
         return TAMGA_OK;
     }
-    root = tamga_json_parse(options_json, len, &parse_error);
+    root = tamga_json_parse(options_json, strlen(options_json), &parse_error);
     if (root == NULL) {
         if (tamga_json_error_is_out_of_memory(parse_error)) {
-            return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not parse the options");
+            return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not parse options_json");
         }
         return tamga_error_set(TAMGA_ERR_INVALID_JSON, "options_json is not valid JSON: %s",
-                               (parse_error != NULL) ? parse_error : "parse error");
+                               (parse_error != NULL) ? parse_error : "unknown");
     }
     if (tamga_json_type(root) != TAMGA_JSON_OBJECT) {
         tamga_json_free(root);
@@ -87,6 +85,11 @@ TamgaErrorCode tamga_hw_activation_options(const char *options_json,
     tamga_error_clear();
     if (out_options_json == NULL) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "out_options_json is required");
+    }
+    if (fingerprint != NULL && fingerprint->struct_size < sizeof(tamga_hw_fingerprint)) {
+        return tamga_error_set(TAMGA_ERR_LENGTH_INVALID,
+                               "the fingerprint's struct_size is not set; it must come from "
+                               "tamga_hw_fingerprint_detect()");
     }
     if (fingerprint != NULL && !tamga_hw_fingerprint_is_bound(fingerprint)) {
         return tamga_error_set(TAMGA_ERR_INVALID_FINGERPRINT_COMPONENT,

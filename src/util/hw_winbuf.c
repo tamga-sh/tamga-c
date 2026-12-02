@@ -121,7 +121,7 @@ tamga_hw_reason tamga_hw_adapter_pick_finish(const TamgaHwAdapterPick *pick, Tam
 
 tamga_hw_reason tamga_hw_machine_guid_from_wide(const uint16_t *wide, size_t chars,
                                                 TamgaHwValue *out) {
-    unsigned char narrow[TAMGA_HW_VALUE_MAX];
+    unsigned char *narrow;
     tamga_hw_reason reason;
     size_t i;
 
@@ -133,20 +133,24 @@ tamga_hw_reason tamga_hw_machine_guid_from_wide(const uint16_t *wide, size_t cha
     while (chars > 0u && wide[chars - 1u] == 0u) {
         chars--;
     }
-    if (chars > sizeof(narrow)) {
+    if (chars == 0u) {
         return TAMGA_HW_REASON_MISSING;
+    }
+    narrow = (unsigned char *)tamga_malloc(chars);
+    if (narrow == NULL) {
+        return TAMGA_HW_REASON_IO_ERROR;
     }
     /* A GUID is ASCII. Any other unit -- an interior NUL included, which must
      * not be read as the end of a shorter value -- makes the whole value
      * `missing`; nothing is truncated or repaired. */
     for (i = 0u; i < chars; i++) {
         if (wide[i] == 0u || wide[i] > 0x7Fu) {
-            tamga_secure_zero(narrow, sizeof(narrow));
+            tamga_secure_free(narrow, chars);
             return TAMGA_HW_REASON_MISSING;
         }
         narrow[i] = (unsigned char)wide[i];
     }
     reason = tamga_hw_normalise(TAMGA_HW_KIND_MACHINE_ID, narrow, chars, out);
-    tamga_secure_zero(narrow, sizeof(narrow));
+    tamga_secure_free(narrow, chars);
     return reason;
 }

@@ -20,13 +20,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 
 static void check_field(const TamgaHwSmbiosField *field) {
     if (field->reason == TAMGA_HW_OK) {
-        const char *nul = memchr(field->value.text, '\0', sizeof(field->value.text));
-        size_t len = (nul != NULL) ? (size_t)(nul - field->value.text) : sizeof(field->value.text);
-
-        if (nul == NULL || len != field->value.len || len == 0u) {
+        if (field->value.text == NULL || field->value.len == 0u ||
+            strlen(field->value.text) != field->value.len) {
             abort();
         }
-    } else if (field->value.len != 0u || field->value.text[0] != '\0') {
+    } else if (field->value.len != 0u || field->value.text != NULL) {
         /* A failed field must not leave a partial value behind. */
         abort();
     }

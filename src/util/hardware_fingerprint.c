@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <string.h>
 
 #include "checkout/verify_options.h"
@@ -236,6 +237,12 @@ size_t tamga_hw_report_describe(const tamga_hw_report *report, char *buf, size_t
         tamga_hw_append(buf, cap, &used, (source != NULL) ? source : "unknown");
         tamga_hw_append(buf, cap, &used, ": ");
         tamga_hw_append(buf, cap, &used, (reason != NULL) ? reason : "unknown");
+        if (report->attempts[i].os_error != 0) {
+            char number[32];
+
+            (void)snprintf(number, sizeof(number), " (os error %d)", report->attempts[i].os_error);
+            tamga_hw_append(buf, cap, &used, number);
+        }
     }
     return used;
 }
@@ -264,7 +271,24 @@ bool tamga_hw_namespace_is_valid(const char *ns) {
 /* --- hashing ------------------------------------------------------------ */
 
 void tamga_hw_value_wipe(TamgaHwValue *value) {
-    tamga_secure_zero(value, sizeof(*value));
+    if (value->text != NULL) {
+        tamga_secure_free(value->text, value->len + 1u);
+    }
+    memset(value, 0, sizeof(*value));
+}
+
+bool tamga_hw_value_set(TamgaHwValue *out, const char *text, size_t len) {
+    memset(out, 0, sizeof(*out));
+    out->text = (char *)tamga_malloc(len + 1u);
+    if (out->text == NULL) {
+        return false;
+    }
+    if (len > 0u) {
+        memcpy(out->text, text, len);
+    }
+    out->text[len] = '\0';
+    out->len = len;
+    return true;
 }
 
 /*
@@ -411,17 +435,47 @@ static TamgaErrorCode tamga_hw_resolve_order(const tamga_hw_options *in,
 
 /* --- detection ---------------------------------------------------------- */
 
+/*
+ * The smallest result structs this library accepts: the layout of the first
+ * release. A caller built against a later header has a bigger one (extra
+ * fields); one that never set `struct_size` has none, and is refused rather than
+ * written into blind.
+ */
+#define TAMGA_HW_FINGERPRINT_V1_SIZE sizeof(tamga_hw_fingerprint)
+#define TAMGA_HW_REPORT_V1_SIZE sizeof(tamga_hw_report)
+
+void tamga_hw_fingerprint_init(tamga_hw_fingerprint *fingerprint) {
+    if (fingerprint == NULL) {
+        return;
+    }
+    memset(fingerprint, 0, sizeof(*fingerprint));
+    fingerprint->struct_size = sizeof(*fingerprint);
+}
+
+void tamga_hw_report_init(tamga_hw_report *report) {
+    if (report == NULL) {
+        return;
+    }
+    memset(report, 0, sizeof(*report));
+    report->struct_size = sizeof(*report);
+}
+
+static bool tamga_hw_struct_size_is_valid(size_t struct_size, size_t minimum, size_t alignment) {
+    return struct_size >= minimum && tamga_options_size_is_valid(struct_size, alignment);
+}
+
 static void tamga_hw_report_add(tamga_hw_report *report, tamga_hw_source source,
-                                tamga_hw_reason reason) {
+                                tamga_hw_reason reason, int os_error) {
     if (report->count < TAMGA_HW_MAX_SOURCES) {
         report->attempts[report->count].source = source;
         report->attempts[report->count].reason = reason;
+        report->attempts[report->count].os_error = os_error;
         report->count++;
     }
 }
 
 static TamgaErrorCode tamga_hw_no_usable_source(const tamga_hw_report *report) {
-    char described[320];
+    char described[384];
 
     if (report->count == 0u) {
         return tamga_error_set(TAMGA_ERR_HW_NO_USABLE_SOURCE,
@@ -433,22 +487,16 @@ static TamgaErrorCode tamga_hw_no_usable_source(const tamga_hw_report *report) {
                            "no hardware fingerprint source is usable (%s)", described);
 }
 
-TamgaErrorCode tamga_hw_detect_with(TamgaHwReadFn read, void *ctx,
-                                    const tamga_hw_source *default_order, size_t default_count,
-                                    const char *ns, const tamga_hw_options *opt,
-                                    tamga_hw_fingerprint *out, tamga_hw_report *report) {
-    tamga_hw_report local_report;
-    tamga_hw_report *rep = (report != NULL) ? report : &local_report;
+/* The detection proper, into full-size local structs. */
+static TamgaErrorCode tamga_hw_detect_inner(TamgaHwReadFn read, void *ctx,
+                                            const tamga_hw_source *default_order,
+                                            size_t default_count, const char *ns,
+                                            const tamga_hw_options *opt, tamga_hw_fingerprint *out,
+                                            tamga_hw_report *rep) {
     tamga_hw_source order[TAMGA_HW_MAX_SOURCES];
     size_t order_count = 0u;
     size_t i;
     TamgaErrorCode status;
-
-    tamga_error_clear();
-    if (out == NULL || read == NULL) {
-        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "out is required");
-    }
-    memset(rep, 0, sizeof(*rep));
 
     if (!tamga_hw_namespace_is_valid(ns)) {
         return tamga_error_set(TAMGA_ERR_HW_INVALID_NAMESPACE,
@@ -467,8 +515,8 @@ TamgaErrorCode tamga_hw_detect_with(TamgaHwReadFn read, void *ctx,
         memset(&value, 0, sizeof(value));
         reason = read(ctx, order[i], &value);
         if (reason != TAMGA_HW_OK) {
+            tamga_hw_report_add(rep, order[i], reason, value.os_error);
             tamga_hw_value_wipe(&value);
-            tamga_hw_report_add(rep, order[i], reason);
             continue;
         }
 
@@ -483,6 +531,55 @@ TamgaErrorCode tamga_hw_detect_with(TamgaHwReadFn read, void *ctx,
         return TAMGA_OK;
     }
     return tamga_hw_no_usable_source(rep);
+}
+
+TamgaErrorCode tamga_hw_detect_with(TamgaHwReadFn read, void *ctx,
+                                    const tamga_hw_source *default_order, size_t default_count,
+                                    const char *ns, const tamga_hw_options *opt,
+                                    tamga_hw_fingerprint *out, tamga_hw_report *report) {
+    tamga_hw_report full_report;
+    tamga_hw_fingerprint full;
+    TamgaErrorCode status;
+
+    tamga_error_clear();
+    if (out == NULL || read == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "out is required");
+    }
+    if (!tamga_hw_struct_size_is_valid(out->struct_size, TAMGA_HW_FINGERPRINT_V1_SIZE,
+                                       _Alignof(tamga_hw_fingerprint)) ||
+        (report != NULL &&
+         !tamga_hw_struct_size_is_valid(report->struct_size, TAMGA_HW_REPORT_V1_SIZE,
+                                        _Alignof(tamga_hw_report)))) {
+        return tamga_error_set(TAMGA_ERR_LENGTH_INVALID,
+                               "the result's struct_size is not set or is smaller than this "
+                               "library's; call tamga_hw_fingerprint_init() and "
+                               "tamga_hw_report_init() first");
+    }
+
+    tamga_hw_report_init(&full_report);
+    tamga_hw_fingerprint_init(&full);
+    status = tamga_hw_detect_inner(read, ctx, default_order, default_count, ns, opt, &full,
+                                   &full_report);
+
+    /* Never past what the caller's struct holds; a smaller (older) one gets the
+     * prefix it knows about. The result only on success: an error leaves it. */
+    if (report != NULL) {
+        size_t known =
+            (report->struct_size < sizeof(full_report)) ? report->struct_size : sizeof(full_report);
+        size_t caller_size = report->struct_size;
+
+        memcpy(report, &full_report, known);
+        report->struct_size = caller_size;
+    }
+    if (status == TAMGA_OK) {
+        size_t known = (out->struct_size < sizeof(full)) ? out->struct_size : sizeof(full);
+        size_t caller_size = out->struct_size;
+
+        memcpy(out, &full, known);
+        out->struct_size = caller_size;
+    }
+    tamga_secure_zero(&full, sizeof(full));
+    return status;
 }
 
 TamgaErrorCode tamga_hw_fingerprint_detect(const char *ns, const tamga_hw_options *opt,

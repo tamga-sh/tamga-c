@@ -157,6 +157,7 @@ TT_TEST(a_machine_guid_is_lowercased_and_its_terminators_dropped) {
     wide[n + 1u] = 0u; /* more than one terminator is still just a terminator */
     TT_ASSERT_EQ_INT(tamga_hw_machine_guid_from_wide(wide, n + 2u, &value), TAMGA_HW_OK);
     TT_ASSERT_EQ_STR(value.text, "a1b2c3d4-0000-4000-8000-0123456789ab");
+    tamga_hw_value_wipe(&value);
 }
 
 TT_TEST(a_machine_guid_with_an_interior_nul_is_missing_never_truncated) {
@@ -173,7 +174,7 @@ TT_TEST(a_machine_guid_with_an_interior_nul_is_missing_never_truncated) {
     TT_ASSERT(all_zero(&value, sizeof(value)));
 }
 
-TT_TEST(a_machine_guid_outside_ascii_or_empty_or_oversized_is_missing) {
+TT_TEST(a_machine_guid_outside_ascii_or_empty_is_missing_and_a_long_one_is_read_whole) {
     uint16_t wide[512];
     TamgaHwValue value;
     size_t n = widen("0123456789abcdef", wide);
@@ -191,10 +192,13 @@ TT_TEST(a_machine_guid_outside_ascii_or_empty_or_oversized_is_missing) {
     TT_ASSERT_EQ_INT(tamga_hw_machine_guid_from_wide(wide, 0u, &value), TAMGA_HW_REASON_MISSING);
     TT_ASSERT_EQ_INT(tamga_hw_machine_guid_from_wide(NULL, 4u, &value), TAMGA_HW_REASON_MISSING);
 
+    /* No length ceiling of its own: a long value is read whole, like any other. */
     for (i = 0u; i < 300u; i++) {
-        wide[i] = (uint16_t)'a';
+        wide[i] = (uint16_t)((i % 2u == 0u) ? 'a' : 'b');
     }
-    TT_ASSERT_EQ_INT(tamga_hw_machine_guid_from_wide(wide, 300u, &value), TAMGA_HW_REASON_MISSING);
+    TT_ASSERT_EQ_INT(tamga_hw_machine_guid_from_wide(wide, 300u, &value), TAMGA_HW_OK);
+    TT_ASSERT_EQ_SIZE(value.len, 300u);
+    tamga_hw_value_wipe(&value);
 }
 
 TT_TEST(a_placeholder_machine_guid_is_a_placeholder) {
@@ -214,8 +218,10 @@ typedef struct Fail {
 
 static tamga_hw_reason failing_reader(void *ctx, tamga_hw_source source, TamgaHwValue *out) {
     (void)source;
-    (void)snprintf(out->text, sizeof(out->text), "%s", SECRET);
-    out->len = strlen(out->text);
+    /* Fails with the secret still in hand; the orchestrator must wipe it. */
+    if (!tamga_hw_value_set(out, SECRET, strlen(SECRET))) {
+        return TAMGA_HW_REASON_IO_ERROR;
+    }
     return ((Fail *)ctx)->reason;
 }
 
@@ -231,7 +237,9 @@ TT_TEST(no_failure_reason_lets_a_secret_into_a_message_or_report) {
     for (r = 0u; r < sizeof(reasons) / sizeof(reasons[0]); r++) {
         Fail fail;
         tamga_hw_fingerprint fp;
+        tamga_hw_fingerprint_init(&fp);
         tamga_hw_report report;
+        tamga_hw_report_init(&report);
         char text[512];
 
         fail.reason = reasons[r];
@@ -255,7 +263,7 @@ int main(void) {
     TT_RUN(the_storage_descriptor_parser_leaves_no_residue_when_the_serial_is_unusable);
     TT_RUN(a_machine_guid_is_lowercased_and_its_terminators_dropped);
     TT_RUN(a_machine_guid_with_an_interior_nul_is_missing_never_truncated);
-    TT_RUN(a_machine_guid_outside_ascii_or_empty_or_oversized_is_missing);
+    TT_RUN(a_machine_guid_outside_ascii_or_empty_is_missing_and_a_long_one_is_read_whole);
     TT_RUN(a_placeholder_machine_guid_is_a_placeholder);
     TT_RUN(no_failure_reason_lets_a_secret_into_a_message_or_report);
     return TT_SUMMARY();

@@ -188,7 +188,9 @@ static void run_detect(const char *file, const char *root, const TamgaJson *entr
     size_t pinned_count = 0u;
     tamga_hw_options options;
     tamga_hw_fingerprint fp;
+    tamga_hw_fingerprint_init(&fp);
     tamga_hw_report report;
+    tamga_hw_report_init(&report);
     TamgaErrorCode status;
     size_t k;
 
@@ -214,7 +216,6 @@ static void run_detect(const char *file, const char *root, const TamgaJson *entr
         options.sources = pinned;
         options.source_count = pinned_count;
     }
-    memset(&report, 0, sizeof(report));
     status = tamga_hw_detect_with(linux_reader, &root, LINUX_ORDER,
                                   sizeof(LINUX_ORDER) / sizeof(LINUX_ORDER[0]), ns, &options, &fp,
                                   &report);
@@ -370,6 +371,7 @@ TT_TEST(unreadable_and_broken_files_map_to_their_reasons) {
     const char *tmp = getenv("TMPDIR");
     bool is_root = geteuid() == 0;
     char *big;
+    size_t i;
 
     (void)snprintf(root, sizeof(root), "%s/tamga-hwfail-XXXXXX",
                    (tmp != NULL && tmp[0] != '\0') ? tmp : "/tmp");
@@ -384,21 +386,47 @@ TT_TEST(unreadable_and_broken_files_map_to_their_reasons) {
     TT_ASSERT(put(root, "var/lib/dbus/machine-id", "0123456789ABCDEF\n"));
     TT_ASSERT_EQ_INT(tamga_hw_linux_read(root, TAMGA_HW_SOURCE_OS_MACHINE_ID, &value), TAMGA_HW_OK);
     TT_ASSERT_EQ_STR(value.text, "0123456789abcdef");
+    tamga_hw_value_wipe(&value);
 
-    /* A file larger than any identifier is io-error, never a prefix. */
-    big = (char *)malloc(8192u);
+    tamga_hw_value_wipe(&value);
+
+    /* A single file over 64 KiB is io-error, never a prefix; the failure carries no
+     * OS code (nothing failed in the OS). */
+    big = (char *)malloc(65538u);
     TT_ASSERT_NOT_NULL(big);
-    memset(big, 'a', 8191u);
-    big[8191] = '\0';
+    memset(big, 'a', 65537u);
+    big[65537] = '\0';
     TT_ASSERT(put(root, "sys/class/dmi/id/product_serial", big));
-    free(big);
     TT_ASSERT_EQ_INT(tamga_hw_linux_read(root, TAMGA_HW_SOURCE_SMBIOS_SERIAL, &value),
                      TAMGA_HW_REASON_IO_ERROR);
+    TT_ASSERT_EQ_INT(value.os_error, 0);
+
+    /* ... but exactly 64 KiB is within the bound, and nothing caps the VALUE: a
+     * serial of that length is read whole (as a sibling SDK reads it). */
+    for (i = 0u; i < 65536u; i += 2u) {
+        memcpy(big + i, "ab", 2u);
+    }
+    big[65536] = '\0';
+    TT_ASSERT(put(root, "sys/class/dmi/id/product_serial", big));
+    TT_ASSERT_EQ_INT(tamga_hw_linux_read(root, TAMGA_HW_SOURCE_SMBIOS_SERIAL, &value), TAMGA_HW_OK);
+    TT_ASSERT_EQ_SIZE(value.len, 65536u);
+    TT_ASSERT_EQ_INT(memcmp(value.text, big, 65536u), 0);
+    tamga_hw_value_wipe(&value);
+    free(big);
+
+    /* Over the cap again, so the board serial below is what answers. */
+    big = (char *)malloc(65538u);
+    TT_ASSERT_NOT_NULL(big);
+    memset(big, 'a', 65537u);
+    big[65537] = '\0';
+    TT_ASSERT(put(root, "sys/class/dmi/id/product_serial", big));
+    free(big);
     TT_ASSERT(put(root, "sys/class/dmi/id/board_serial", "BOARD-1\n"));
     /* The first EXISTING candidate decides the reason only when none is usable;
      * here the second is, so it wins. */
     TT_ASSERT_EQ_INT(tamga_hw_linux_read(root, TAMGA_HW_SOURCE_SMBIOS_SERIAL, &value), TAMGA_HW_OK);
     TT_ASSERT_EQ_STR(value.text, "BOARD-1");
+    tamga_hw_value_wipe(&value);
 
     if (!is_root) {
         /* A refused read is permission-denied, whether it is the whole answer ... */
@@ -409,6 +437,7 @@ TT_TEST(unreadable_and_broken_files_map_to_their_reasons) {
         TT_ASSERT_EQ_INT(tamga_hw_linux_read(root, TAMGA_HW_SOURCE_SMBIOS_SYSTEM_UUID, &value),
                          TAMGA_HW_REASON_PERMISSION_DENIED);
         TT_ASSERT_EQ_INT(value.len, 0);
+        TT_ASSERT_EQ_INT(value.os_error, EACCES);
 
         /* ... or the first existing candidate's reason when no candidate is usable. */
         (void)snprintf(path, sizeof(path), "%s/sys/class/dmi/id/product_serial", root);
@@ -423,6 +452,42 @@ TT_TEST(unreadable_and_broken_files_map_to_their_reasons) {
     } else {
         (void)printf("running as root: the permission-denied cases are skipped\n");
     }
+    remove_tree(root);
+}
+
+/* --- the errno mapping and the OS code that rides along -------------------- */
+
+/*
+ * Contract 3.3 and 3.8, literally: ENOENT is missing, EACCES is permission-denied,
+ * every other errno is io-error -- EPERM too. (ENOTDIR is the missing file it
+ * amounts to.) The reason also reports the code for the failures that have one.
+ */
+TT_TEST(the_errno_mapping_follows_the_contract) {
+    TamgaHwValue value;
+    char root[1024];
+    const char *tmp = getenv("TMPDIR");
+
+    TT_ASSERT_EQ_INT(tamga_hw_linux_errno_reason(ENOENT), TAMGA_HW_REASON_MISSING);
+    TT_ASSERT_EQ_INT(tamga_hw_linux_errno_reason(ENOTDIR), TAMGA_HW_REASON_MISSING);
+    TT_ASSERT_EQ_INT(tamga_hw_linux_errno_reason(EACCES), TAMGA_HW_REASON_PERMISSION_DENIED);
+    TT_ASSERT_EQ_INT(tamga_hw_linux_errno_reason(EPERM), TAMGA_HW_REASON_IO_ERROR);
+    TT_ASSERT_EQ_INT(tamga_hw_linux_errno_reason(EIO), TAMGA_HW_REASON_IO_ERROR);
+    TT_ASSERT_EQ_INT(tamga_hw_linux_errno_reason(EISDIR), TAMGA_HW_REASON_IO_ERROR);
+    TT_ASSERT_EQ_INT(tamga_hw_linux_errno_reason(ELOOP), TAMGA_HW_REASON_IO_ERROR);
+
+    /* A directory where a file should be: io-error, carrying EISDIR. */
+    (void)snprintf(root, sizeof(root), "%s/tamga-hwerrno-XXXXXX",
+                   (tmp != NULL && tmp[0] != '\0') ? tmp : "/tmp");
+    TT_ASSERT_NOT_NULL(mkdtemp(root));
+    TT_ASSERT(make_dirs(root, "etc/machine-id"));
+    TT_ASSERT_EQ_INT(tamga_hw_linux_read(root, TAMGA_HW_SOURCE_OS_MACHINE_ID, &value),
+                     TAMGA_HW_REASON_IO_ERROR);
+    TT_ASSERT_EQ_INT(value.os_error, EISDIR);
+
+    /* A genuinely missing file: missing, and no code (there is nothing to carry). */
+    TT_ASSERT_EQ_INT(tamga_hw_linux_read(root, TAMGA_HW_SOURCE_SMBIOS_SYSTEM_UUID, &value),
+                     TAMGA_HW_REASON_MISSING);
+    TT_ASSERT_EQ_INT(value.os_error, 0);
     remove_tree(root);
 }
 
@@ -547,6 +612,7 @@ TT_TEST(a_mountinfo_of_hundreds_of_kilobytes_still_finds_the_root) {
     TT_ASSERT_EQ_INT(tamga_hw_linux_read(root, TAMGA_HW_SOURCE_BOOT_DISK_SERIAL, &value),
                      TAMGA_HW_OK);
     TT_ASSERT_EQ_STR(value.text, "SN-FROM-BIG-MOUNTINFO");
+    tamga_hw_value_wipe(&value);
     remove_tree(root);
 }
 
@@ -581,6 +647,7 @@ TT_TEST(a_udev_record_of_hundreds_of_kilobytes_still_yields_its_serial) {
     TT_ASSERT_EQ_INT(tamga_hw_linux_read(root, TAMGA_HW_SOURCE_BOOT_DISK_SERIAL, &value),
                      TAMGA_HW_OK);
     TT_ASSERT_EQ_STR(value.text, "SN-AFTER-300KB");
+    tamga_hw_value_wipe(&value);
     remove_tree(root);
 }
 
@@ -634,6 +701,7 @@ TT_TEST(mountinfo_fields_split_on_the_ascii_space_byte_only) {
         TT_ASSERT_EQ_INT(tamga_hw_linux_read(root, TAMGA_HW_SOURCE_BOOT_DISK_SERIAL, &value),
                          TAMGA_HW_OK);
         TT_ASSERT_EQ_STR(value.text, "SN-SPLIT");
+        tamga_hw_value_wipe(&value);
         remove_tree(root);
     }
 }
@@ -700,7 +768,7 @@ TT_TEST(a_malformed_device_number_is_missing_and_never_becomes_a_path) {
                 hwv_fail("devnum-guard", bad[i], "%s: not missing",
                          (where == 0u) ? "mountinfo" : "dev file");
             }
-            TT_ASSERT_FALSE(strstr(value.text, "MUST-NOT") != NULL);
+            TT_ASSERT(value.text == NULL || strstr(value.text, "MUST-NOT") == NULL);
             remove_tree(root);
         }
     }
@@ -731,6 +799,7 @@ TT_TEST(an_unreadable_udev_record_falls_through_to_the_nvme_serial) {
     TT_ASSERT_EQ_INT(tamga_hw_linux_read(root, TAMGA_HW_SOURCE_BOOT_DISK_SERIAL, &value),
                      TAMGA_HW_OK);
     TT_ASSERT_EQ_STR(value.text, "SN-FROM-UDEV");
+    tamga_hw_value_wipe(&value);
 
     /* Refused: the record cannot be read, so the next candidate answers. */
     (void)snprintf(path, sizeof(path), "%s/run/udev/data/b8:0", root);
@@ -738,6 +807,7 @@ TT_TEST(an_unreadable_udev_record_falls_through_to_the_nvme_serial) {
     TT_ASSERT_EQ_INT(tamga_hw_linux_read(root, TAMGA_HW_SOURCE_BOOT_DISK_SERIAL, &value),
                      TAMGA_HW_OK);
     TT_ASSERT_EQ_STR(value.text, "NVME-SN-1");
+    tamga_hw_value_wipe(&value);
 
     /* Refused, and no NVMe serial either: the first existing candidate's reason. */
     (void)snprintf(path, sizeof(path), "%s/sys/class/nvme/nvme0/serial", root);
@@ -757,7 +827,9 @@ TT_TEST(detection_leaves_the_callers_inputs_untouched) {
     tamga_hw_options options;
     tamga_hw_options options_copy;
     tamga_hw_fingerprint fp;
+    tamga_hw_fingerprint_init(&fp);
     tamga_hw_report report;
+    tamga_hw_report_init(&report);
     char root[1024];
     const char *tmp = getenv("TMPDIR");
 
@@ -786,6 +858,7 @@ TT_TEST(detection_leaves_the_callers_inputs_untouched) {
 int main(void) {
     TT_RUN(every_fake_tree_reads_as_the_vector_says);
     TT_RUN(unreadable_and_broken_files_map_to_their_reasons);
+    TT_RUN(the_errno_mapping_follows_the_contract);
     TT_RUN(a_mountinfo_of_hundreds_of_kilobytes_still_finds_the_root);
     TT_RUN(a_udev_record_of_hundreds_of_kilobytes_still_yields_its_serial);
     TT_RUN(mountinfo_fields_split_on_the_ascii_space_byte_only);

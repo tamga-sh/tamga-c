@@ -14,13 +14,22 @@
 
 #if defined(_WIN32)
 
-/* clang-format off */
+/*
+ * One include per block, in this order: <winsock2.h> has to come before
+ * <windows.h> (which would otherwise pull in the old <winsock.h> and clash with
+ * it), and <iphlpapi.h> needs both. A blank line between them is what keeps
+ * clang-format from sorting them alphabetically (IncludeBlocks: Preserve), which
+ * would put <iphlpapi.h> first and break the build.
+ */
 #include <winsock2.h>
+
 #include <ws2tcpip.h>
+
 #include <windows.h>
+
 #include <iphlpapi.h>
+
 #include <winioctl.h>
-/* clang-format on */
 
 #include <stddef.h>
 #include <string.h>
@@ -40,16 +49,28 @@
 #define TAMGA_HW_MAX_ADAPTERS 4096u
 #define TAMGA_HW_STORAGE_BUF 4096u
 
+/* The OS code behind the last io-error or permission-denied this thread produced,
+ * so it rides along with the reason (contract 3.8). A number, never a path. */
+static TAMGA_THREAD_LOCAL int tamga_hw_last_os_error;
+
 static tamga_hw_reason tamga_hw_win_reason(DWORD err) {
     switch (err) {
     case ERROR_ACCESS_DENIED:
+        tamga_hw_last_os_error = (int)err;
         return TAMGA_HW_REASON_PERMISSION_DENIED;
     case ERROR_FILE_NOT_FOUND:
     case ERROR_PATH_NOT_FOUND:
         return TAMGA_HW_REASON_MISSING;
     default:
+        tamga_hw_last_os_error = (int)err;
         return TAMGA_HW_REASON_IO_ERROR;
     }
+}
+
+/* An io-error with no OS code behind it. */
+static tamga_hw_reason tamga_hw_win_io_error(void) {
+    tamga_hw_last_os_error = 0;
+    return TAMGA_HW_REASON_IO_ERROR;
 }
 
 /* --- SMBIOS ------------------------------------------------------------- */
@@ -70,11 +91,11 @@ static tamga_hw_reason tamga_hw_win_smbios(TamgaHwSmbiosResult *result) {
         return tamga_hw_win_reason(GetLastError());
     }
     if (size > TAMGA_HW_MAX_SMBIOS) {
-        return TAMGA_HW_REASON_IO_ERROR;
+        return tamga_hw_win_io_error();
     }
     blob = (unsigned char *)tamga_malloc(size);
     if (blob == NULL) {
-        return TAMGA_HW_REASON_IO_ERROR;
+        return tamga_hw_win_io_error();
     }
     /* SAFETY: `blob` has `size` writable bytes and `size` is what is passed, so
      * the call cannot write past it. The return value is re-checked against
@@ -82,7 +103,7 @@ static tamga_hw_reason tamga_hw_win_smbios(TamgaHwSmbiosResult *result) {
     got = GetSystemFirmwareTable(TAMGA_HW_RSMB, 0, blob, size);
     if (got == 0u || got > size) {
         tamga_hw_reason reason =
-            (got == 0u) ? tamga_hw_win_reason(GetLastError()) : TAMGA_HW_REASON_IO_ERROR;
+            (got == 0u) ? tamga_hw_win_reason(GetLastError()) : tamga_hw_win_io_error();
         tamga_secure_free(blob, size);
         return reason;
     }
@@ -95,14 +116,6 @@ static tamga_hw_reason tamga_hw_win_smbios(TamgaHwSmbiosResult *result) {
     return TAMGA_HW_OK;
 }
 
-static tamga_hw_reason tamga_hw_win_copy_field(const TamgaHwSmbiosField *field, TamgaHwValue *out) {
-    if (field->reason != TAMGA_HW_OK) {
-        return field->reason;
-    }
-    memcpy(out, &field->value, sizeof(*out));
-    return TAMGA_HW_OK;
-}
-
 static tamga_hw_reason tamga_hw_win_smbios_source(tamga_hw_source source, TamgaHwValue *out) {
     TamgaHwSmbiosResult result;
     tamga_hw_reason reason;
@@ -111,19 +124,18 @@ static tamga_hw_reason tamga_hw_win_smbios_source(tamga_hw_source source, TamgaH
     reason = tamga_hw_win_smbios(&result);
     if (reason == TAMGA_HW_OK) {
         if (source == TAMGA_HW_SOURCE_SMBIOS_SYSTEM_UUID) {
-            reason = tamga_hw_win_copy_field(&result.system_uuid, out);
-        } else {
-            /* System serial, then baseboard serial (contract 3.3). Both always
-             * exist on Windows, so when neither is usable the reason is the
-             * system serial's. */
-            reason = tamga_hw_win_copy_field(&result.system_serial, out);
-            if (reason != TAMGA_HW_OK) {
-                tamga_hw_reason board = tamga_hw_win_copy_field(&result.board_serial, out);
-
-                if (board == TAMGA_HW_OK) {
-                    reason = TAMGA_HW_OK;
-                }
+            if (result.system_uuid.reason == TAMGA_HW_OK) {
+                reason = tamga_hw_value_set(out, result.system_uuid.value.text,
+                                            result.system_uuid.value.len)
+                             ? TAMGA_HW_OK
+                             : tamga_hw_win_io_error();
+            } else {
+                reason = result.system_uuid.reason;
             }
+        } else {
+            /* The system serial, then the baseboard serial; the shared fallback
+             * rule (contract 3.3) is the one the detector vectors test. */
+            reason = tamga_hw_serial_fallback(&result.system_serial, &result.board_serial, out);
         }
     }
     tamga_hw_smbios_result_wipe(&result);
@@ -152,7 +164,7 @@ static tamga_hw_reason tamga_hw_win_system_disk(DWORD *disk_number) {
 
     length = GetSystemDirectoryW(system_dir, (UINT)(sizeof(system_dir) / sizeof(system_dir[0])));
     if (length < 2u || length >= MAX_PATH || system_dir[1] != L':') {
-        return TAMGA_HW_REASON_IO_ERROR;
+        return tamga_hw_win_io_error();
     }
     volume[4] = system_dir[0];
 
@@ -200,7 +212,7 @@ static tamga_hw_reason tamga_hw_win_boot_disk_serial(TamgaHwValue *out) {
     written = swprintf(device, sizeof(device) / sizeof(device[0]), L"\\\\.\\PhysicalDrive%lu",
                        (unsigned long)disk);
     if (written < 0) {
-        return TAMGA_HW_REASON_IO_ERROR;
+        return tamga_hw_win_io_error();
     }
     handle = tamga_hw_win_open_device(device);
     if (handle == INVALID_HANDLE_VALUE) {
@@ -244,7 +256,7 @@ static tamga_hw_reason tamga_hw_win_adapters(IP_ADAPTER_ADDRESSES **out_list, UL
         ULONG rc;
 
         if (list == NULL) {
-            return TAMGA_HW_REASON_IO_ERROR;
+            return tamga_hw_win_io_error();
         }
         /* SAFETY: `list` has `size` writable bytes and `size` is passed by
          * pointer, so the call reports a too-small buffer instead of writing
@@ -267,7 +279,7 @@ static tamga_hw_reason tamga_hw_win_adapters(IP_ADAPTER_ADDRESSES **out_list, UL
             return tamga_hw_win_reason(rc);
         }
     }
-    return TAMGA_HW_REASON_IO_ERROR;
+    return tamga_hw_win_io_error();
 }
 
 static tamga_hw_reason tamga_hw_win_permanent_mac(TamgaHwValue *out) {
@@ -331,7 +343,7 @@ static tamga_hw_reason tamga_hw_win_machine_guid(TamgaHwValue *out) {
     return reason;
 }
 
-tamga_hw_reason tamga_hw_windows_read(tamga_hw_source source, TamgaHwValue *out) {
+static tamga_hw_reason tamga_hw_windows_read_source(tamga_hw_source source, TamgaHwValue *out) {
     memset(out, 0, sizeof(*out));
     switch (source) {
     case TAMGA_HW_SOURCE_SMBIOS_SYSTEM_UUID:
@@ -347,6 +359,17 @@ tamga_hw_reason tamga_hw_windows_read(tamga_hw_source source, TamgaHwValue *out)
     default:
         return TAMGA_HW_REASON_NOT_ON_THIS_PLATFORM;
     }
+}
+
+tamga_hw_reason tamga_hw_windows_read(tamga_hw_source source, TamgaHwValue *out) {
+    tamga_hw_reason reason;
+
+    tamga_hw_last_os_error = 0;
+    reason = tamga_hw_windows_read_source(source, out);
+    if (reason == TAMGA_HW_REASON_IO_ERROR || reason == TAMGA_HW_REASON_PERMISSION_DENIED) {
+        out->os_error = tamga_hw_last_os_error;
+    }
+    return reason;
 }
 
 #endif /* _WIN32 */

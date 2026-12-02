@@ -28,8 +28,8 @@ static TamgaClient *make_client(const char *account, MockTransport *mock) {
 
 static tamga_hw_fingerprint make_fp(void) {
     tamga_hw_fingerprint fp;
+    tamga_hw_fingerprint_init(&fp);
 
-    memset(&fp, 0, sizeof(fp));
     memset(fp.value, 'b', TAMGA_FINGERPRINT_LENGTH);
     fp.source = TAMGA_HW_SOURCE_BOOT_DISK_SERIAL;
     fp.strength = TAMGA_HW_STRENGTH_HARDWARE;
@@ -41,7 +41,9 @@ TT_TEST(detect_uses_the_clients_account_id_as_the_namespace) {
     MockTransport mock;
     TamgaClient *client;
     tamga_hw_fingerprint client_fp;
+    tamga_hw_fingerprint_init(&client_fp);
     tamga_hw_fingerprint direct_fp;
+    tamga_hw_fingerprint_init(&direct_fp);
     TamgaErrorCode via_client;
     TamgaErrorCode direct;
 
@@ -63,6 +65,7 @@ TT_TEST(detect_refuses_a_client_created_with_a_slug) {
     MockTransport mock;
     TamgaClient *client;
     tamga_hw_fingerprint fp;
+    tamga_hw_fingerprint_init(&fp);
 
     mock_reset(&mock);
     client = make_client("my-account-slug", &mock);
@@ -224,16 +227,17 @@ TT_TEST(an_unfilled_fingerprint_is_refused_before_any_request) {
     MockTransport mock;
     TamgaClient *client;
     tamga_hw_fingerprint fp;
+    tamga_hw_fingerprint_init(&fp);
     TamgaResponse *response = NULL;
 
     mock_reset(&mock);
     client = make_client(ACCOUNT, &mock);
     TT_ASSERT_NOT_NULL(client);
 
-    memset(&fp, 'x', sizeof(fp)); /* no NUL where a 64-character value ends */
+    memset(fp.value, 'x', sizeof(fp.value)); /* no NUL where a 64-character value ends */
     TT_ASSERT_EQ_INT(
         tamga_client_activate_machine_hw(client, LICENSE_ID, &fp, NULL, NULL, true, &response),
-        TAMGA_ERR_NULL_ARGUMENT);
+        TAMGA_ERR_INVALID_FINGERPRINT_COMPONENT);
     TT_ASSERT_EQ_INT(
         tamga_client_activate_machine_hw(client, LICENSE_ID, NULL, NULL, NULL, true, &response),
         TAMGA_ERR_NULL_ARGUMENT);
@@ -260,6 +264,65 @@ TT_TEST(an_edited_fingerprint_is_refused_before_any_request) {
     tamga_client_free(client);
 }
 
+/*
+ * Stamping parses the options, and must not change which error a bad call gets.
+ * For every call that was already an error, the activation answers exactly what
+ * tamga_client_create_machine() answers -- argument checks first, in their order,
+ * then the licence id, then the options -- and an empty or blank options string
+ * is still INVALID_JSON, not "no options".
+ */
+TT_TEST(a_bad_call_gets_the_error_it_always_got_whatever_the_options_hold) {
+    static const char *const options[] = {"", " ", "\n\t", "{", "[]", "\"x\"", "42", "{\"a\":"};
+    static const char *const licenses[] = {NULL, "not-a-uuid", LICENSE_ID};
+    static const char *const fingerprints[] = {NULL, "fp-1"};
+    size_t o;
+    size_t l;
+    size_t f;
+    size_t c;
+
+    for (c = 0u; c < 2u; c++) { /* c == 0: no client at all */
+        for (f = 0u; f < 2u; f++) {
+            for (l = 0u; l < 3u; l++) {
+                for (o = 0u; o < sizeof(options) / sizeof(options[0]); o++) {
+                    MockTransport mock;
+                    TamgaClient *client = NULL;
+                    TamgaResponse *created = NULL;
+                    TamgaResponse *activated = NULL;
+                    TamgaResponse *idem = NULL;
+                    TamgaErrorCode expected;
+                    TamgaErrorCode got;
+                    TamgaErrorCode got_idem;
+
+                    mock_reset(&mock);
+                    if (c == 1u) {
+                        client = make_client(ACCOUNT, &mock);
+                        TT_ASSERT_NOT_NULL(client);
+                    }
+                    expected = tamga_client_create_machine(client, licenses[l], fingerprints[f],
+                                                           options[o], &created);
+                    got = tamga_client_activate_machine(client, licenses[l], fingerprints[f],
+                                                        options[o], NULL, true, &activated);
+                    got_idem = tamga_client_activate_machine_idempotent(
+                        client, licenses[l], fingerprints[f], options[o], NULL, true, &idem);
+                    if (expected == TAMGA_OK || got != expected || got_idem != expected) {
+                        tt_failures_++;
+                        (void)fprintf(
+                            stderr,
+                            "FAIL %s: client=%zu fingerprint=%zu license=%zu options=%zu: "
+                            "create %d, activate %d, idempotent %d\n",
+                            tt_current_, c, f, l, o, (int)expected, (int)got, (int)got_idem);
+                    }
+                    TT_ASSERT_EQ_SIZE(mock.call_count, 0u);
+                    tamga_response_free(created);
+                    tamga_response_free(activated);
+                    tamga_response_free(idem);
+                    tamga_client_free(client);
+                }
+            }
+        }
+    }
+}
+
 int main(void) {
     TT_RUN(detect_uses_the_clients_account_id_as_the_namespace);
     TT_RUN(detect_refuses_a_client_created_with_a_slug);
@@ -271,5 +334,6 @@ int main(void) {
     TT_RUN(a_reserved_key_collision_fails_before_any_request);
     TT_RUN(an_unfilled_fingerprint_is_refused_before_any_request);
     TT_RUN(an_edited_fingerprint_is_refused_before_any_request);
+    TT_RUN(a_bad_call_gets_the_error_it_always_got_whatever_the_options_hold);
     return TT_SUMMARY();
 }

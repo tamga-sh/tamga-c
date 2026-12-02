@@ -38,15 +38,18 @@ static tamga_hw_reason script_read(void *ctx, tamga_hw_source source, TamgaHwVal
     if (script->call_count < SCRIPT_SLOTS) {
         script->calls[script->call_count++] = source;
     }
-    if (script->leave_residue) {
-        (void)snprintf(out->text, sizeof(out->text), "%s", RAW_SECRET);
-        out->len = strlen(out->text);
-    }
     if (script->reason[slot] != TAMGA_HW_OK) {
+        if (script->leave_residue) {
+            /* A reader that fails with a value still in hand. */
+            if (!tamga_hw_value_set(out, RAW_SECRET, strlen(RAW_SECRET))) {
+                return TAMGA_HW_REASON_IO_ERROR;
+            }
+        }
         return script->reason[slot];
     }
-    (void)snprintf(out->text, sizeof(out->text), "%s", script->value[slot]);
-    out->len = strlen(out->text);
+    if (!tamga_hw_value_set(out, script->value[slot], strlen(script->value[slot]))) {
+        return TAMGA_HW_REASON_IO_ERROR;
+    }
     return TAMGA_HW_OK;
 }
 
@@ -92,7 +95,9 @@ static bool is_lower_hex64(const char *text) {
 TT_TEST(the_first_usable_source_in_the_default_order_wins) {
     Script script;
     tamga_hw_fingerprint fp;
+    tamga_hw_fingerprint_init(&fp);
     tamga_hw_report report;
+    tamga_hw_report_init(&report);
 
     script_init(&script);
     script_fail(&script, TAMGA_HW_SOURCE_BOOT_DISK_SERIAL, TAMGA_HW_REASON_MISSING);
@@ -112,7 +117,9 @@ TT_TEST(the_first_usable_source_in_the_default_order_wins) {
 TT_TEST(an_os_install_id_is_not_even_tried_by_default) {
     Script script;
     tamga_hw_fingerprint fp;
+    tamga_hw_fingerprint_init(&fp);
     tamga_hw_report report;
+    tamga_hw_report_init(&report);
 
     script_init(&script);
     script_fail(&script, TAMGA_HW_SOURCE_BOOT_DISK_SERIAL, TAMGA_HW_REASON_MISSING);
@@ -128,6 +135,7 @@ TT_TEST(opting_in_reaches_the_os_install_id_and_labels_it_os_install) {
     Script script;
     tamga_hw_options opt;
     tamga_hw_fingerprint fp;
+    tamga_hw_fingerprint_init(&fp);
 
     script_init(&script);
     script_fail(&script, TAMGA_HW_SOURCE_BOOT_DISK_SERIAL, TAMGA_HW_REASON_MISSING);
@@ -145,6 +153,7 @@ TT_TEST(a_pin_replaces_the_default_order_and_only_listed_sources_are_tried) {
     Script script;
     tamga_hw_options opt;
     tamga_hw_fingerprint fp;
+    tamga_hw_fingerprint_init(&fp);
     const tamga_hw_source pin[] = {TAMGA_HW_SOURCE_SMBIOS_SYSTEM_UUID};
 
     script_init(&script);
@@ -164,7 +173,9 @@ TT_TEST(a_pin_does_not_fall_back_to_another_source) {
     Script script;
     tamga_hw_options opt;
     tamga_hw_fingerprint fp;
+    tamga_hw_fingerprint_init(&fp);
     tamga_hw_report report;
+    tamga_hw_report_init(&report);
     const tamga_hw_source pin[] = {TAMGA_HW_SOURCE_SMBIOS_SYSTEM_UUID};
 
     script_init(&script);
@@ -183,6 +194,7 @@ TT_TEST(a_pin_tries_its_sources_in_the_given_order) {
     Script script;
     tamga_hw_options opt;
     tamga_hw_fingerprint fp;
+    tamga_hw_fingerprint_init(&fp);
     const tamga_hw_source pin[] = {TAMGA_HW_SOURCE_PERMANENT_MAC, TAMGA_HW_SOURCE_BOOT_DISK_SERIAL};
 
     script_init(&script);
@@ -202,6 +214,7 @@ TT_TEST(pinning_the_os_install_id_without_the_opt_in_is_refused_before_any_read)
     Script script;
     tamga_hw_options opt;
     tamga_hw_fingerprint fp;
+    tamga_hw_fingerprint_init(&fp);
     const tamga_hw_source pin[] = {TAMGA_HW_SOURCE_OS_MACHINE_ID};
 
     script_init(&script);
@@ -221,6 +234,7 @@ TT_TEST(malformed_options_are_refused_and_nothing_is_read) {
     Script script;
     tamga_hw_options opt;
     tamga_hw_fingerprint fp;
+    tamga_hw_fingerprint_init(&fp);
     const tamga_hw_source dup[] = {TAMGA_HW_SOURCE_PERMANENT_MAC, TAMGA_HW_SOURCE_PERMANENT_MAC};
     const tamga_hw_source unknown[] = {(tamga_hw_source)99};
     const tamga_hw_source seven[] = {1, 2, 3, 4, 5, 6, 1};
@@ -262,6 +276,7 @@ TT_TEST(an_options_struct_from_an_older_build_is_read_as_a_prefix) {
     Script script;
     tamga_hw_options opt;
     tamga_hw_fingerprint fp;
+    tamga_hw_fingerprint_init(&fp);
 
     script_init(&script);
     script_ok(&script, TAMGA_HW_SOURCE_BOOT_DISK_SERIAL, "disk");
@@ -276,7 +291,9 @@ TT_TEST(an_options_struct_from_an_older_build_is_read_as_a_prefix) {
 TT_TEST(an_empty_default_order_is_no_usable_source_not_a_crash) {
     Script script;
     tamga_hw_fingerprint fp;
+    tamga_hw_fingerprint_init(&fp);
     tamga_hw_report report;
+    tamga_hw_report_init(&report);
 
     script_init(&script);
     TT_ASSERT_EQ_INT(
@@ -291,6 +308,7 @@ TT_TEST(an_empty_default_order_is_no_usable_source_not_a_crash) {
 TT_TEST(a_namespace_must_be_a_lowercase_hyphenated_uuid) {
     Script script;
     tamga_hw_fingerprint fp;
+    tamga_hw_fingerprint_init(&fp);
     const char *const bad[] = {
         NULL,
         "",
@@ -346,6 +364,7 @@ static void expect_hash(const char *ns, const char *label, const char *value, co
 TT_TEST(the_fingerprint_is_compute_over_scheme_ns_source_and_value) {
     Script script;
     tamga_hw_fingerprint fp;
+    tamga_hw_fingerprint_init(&fp);
 
     script_init(&script);
     script_ok(&script, TAMGA_HW_SOURCE_BOOT_DISK_SERIAL, "WD-WX11A12B3456");
@@ -356,9 +375,13 @@ TT_TEST(the_fingerprint_is_compute_over_scheme_ns_source_and_value) {
 TT_TEST(namespace_source_and_value_each_change_the_fingerprint) {
     Script script;
     tamga_hw_fingerprint base;
+    tamga_hw_fingerprint_init(&base);
     tamga_hw_fingerprint other_ns;
+    tamga_hw_fingerprint_init(&other_ns);
     tamga_hw_fingerprint other_value;
+    tamga_hw_fingerprint_init(&other_value);
     tamga_hw_fingerprint other_source;
+    tamga_hw_fingerprint_init(&other_source);
     tamga_hw_options opt;
     const tamga_hw_source pin[] = {TAMGA_HW_SOURCE_PERMANENT_MAC};
 
@@ -384,7 +407,9 @@ TT_TEST(namespace_source_and_value_each_change_the_fingerprint) {
 TT_TEST(detecting_twice_gives_the_same_fingerprint) {
     Script script;
     tamga_hw_fingerprint a;
+    tamga_hw_fingerprint_init(&a);
     tamga_hw_fingerprint b;
+    tamga_hw_fingerprint_init(&b);
 
     script_init(&script);
     script_ok(&script, TAMGA_HW_SOURCE_BOOT_DISK_SERIAL, "SN-1");
@@ -396,11 +421,14 @@ TT_TEST(detecting_twice_gives_the_same_fingerprint) {
 TT_TEST(the_output_is_untouched_on_every_error) {
     Script script;
     tamga_hw_fingerprint fp;
+    tamga_hw_fingerprint_init(&fp);
     tamga_hw_options opt;
     const tamga_hw_source pin[] = {TAMGA_HW_SOURCE_OS_MACHINE_ID};
 
     script_init(&script);
-    memset(&fp, 0x5A, sizeof(fp));
+    memset(fp.value, 0x5A, sizeof(fp.value)); /* struct_size stays valid */
+    fp.source = (tamga_hw_source)0x5A5A;
+    memset(fp.binding, 0x5A, sizeof(fp.binding));
 
     TT_ASSERT_EQ_INT(detect(&script, "slug", NULL, &fp, NULL), TAMGA_ERR_HW_INVALID_NAMESPACE);
     tamga_hw_options_init(&opt);
@@ -410,8 +438,9 @@ TT_TEST(the_output_is_untouched_on_every_error) {
     script_fail(&script, TAMGA_HW_SOURCE_BOOT_DISK_SERIAL, TAMGA_HW_REASON_MISSING);
     script_fail(&script, TAMGA_HW_SOURCE_PERMANENT_MAC, TAMGA_HW_REASON_MISSING);
     TT_ASSERT_EQ_INT(detect(&script, NS, NULL, &fp, NULL), TAMGA_ERR_HW_NO_USABLE_SOURCE);
-    TT_ASSERT_EQ_INT(((unsigned char *)&fp)[0], 0x5A);
-    TT_ASSERT_EQ_INT(((unsigned char *)&fp)[sizeof(fp) - 1u], 0x5A);
+    TT_ASSERT_EQ_INT((unsigned char)fp.value[0], 0x5A);
+    TT_ASSERT_EQ_INT((int)fp.source, 0x5A5A);
+    TT_ASSERT_EQ_INT(fp.binding[7], 0x5A);
 }
 
 TT_TEST(a_null_output_is_a_null_argument_error) {
@@ -426,7 +455,9 @@ TT_TEST(a_null_output_is_a_null_argument_error) {
 TT_TEST(no_message_report_or_description_ever_holds_a_raw_value) {
     Script script;
     tamga_hw_fingerprint fp;
+    tamga_hw_fingerprint_init(&fp);
     tamga_hw_report report;
+    tamga_hw_report_init(&report);
     char text[512];
 
     /* Failure with a reader that leaves the raw value behind in `out`. */
@@ -454,14 +485,14 @@ TT_TEST(no_message_report_or_description_ever_holds_a_raw_value) {
 
 TT_TEST(describing_into_a_small_buffer_truncates_and_terminates) {
     tamga_hw_fingerprint fp;
+    tamga_hw_fingerprint_init(&fp);
     tamga_hw_report report;
+    tamga_hw_report_init(&report);
     char tiny[8];
     char one[1];
 
-    memset(&fp, 0, sizeof(fp));
     fp.source = TAMGA_HW_SOURCE_BOOT_DISK_SERIAL;
     fp.strength = TAMGA_HW_STRENGTH_HARDWARE;
-    memset(&report, 0, sizeof(report));
     report.count = 1u;
     report.attempts[0].source = TAMGA_HW_SOURCE_PERMANENT_MAC;
     report.attempts[0].reason = TAMGA_HW_REASON_IO_ERROR;
@@ -541,6 +572,138 @@ TT_TEST(options_init_sets_the_defaults) {
     tamga_hw_options_init(NULL); /* a no-op, not a crash */
 }
 
+/* --- the result structs are versioned --------------------------------------- */
+
+TT_TEST(the_result_structs_must_be_initialised_before_use) {
+    Script script;
+    tamga_hw_fingerprint fp;
+    tamga_hw_report report;
+
+    script_init(&script);
+    script_ok(&script, TAMGA_HW_SOURCE_BOOT_DISK_SERIAL, "disk");
+
+    memset(&fp, 0, sizeof(fp)); /* struct_size 0: never initialised */
+    tamga_hw_report_init(&report);
+    TT_ASSERT_EQ_INT(detect(&script, NS, NULL, &fp, &report), TAMGA_ERR_LENGTH_INVALID);
+
+    tamga_hw_fingerprint_init(&fp);
+    memset(&report, 0, sizeof(report));
+    TT_ASSERT_EQ_INT(detect(&script, NS, NULL, &fp, &report), TAMGA_ERR_LENGTH_INVALID);
+
+    fp.struct_size = sizeof(fp) - 1u; /* smaller than this library's, and cutting a field */
+    tamga_hw_report_init(&report);
+    TT_ASSERT_EQ_INT(detect(&script, NS, NULL, &fp, &report), TAMGA_ERR_LENGTH_INVALID);
+    TT_ASSERT_EQ_SIZE(script.call_count, 0u);
+
+    tamga_hw_fingerprint_init(&fp);
+    TT_ASSERT_EQ_SIZE(fp.struct_size, sizeof(fp));
+    tamga_hw_report_init(&report);
+    TT_ASSERT_EQ_SIZE(report.struct_size, sizeof(report));
+    TT_ASSERT_EQ_INT(detect(&script, NS, NULL, &fp, &report), TAMGA_OK);
+    tamga_hw_fingerprint_init(NULL); /* no-ops, not crashes */
+    tamga_hw_report_init(NULL);
+}
+
+/* A caller built against a later header has a bigger struct: only what this library
+ * knows is written, and the caller's `struct_size` is kept. */
+TT_TEST(a_bigger_result_struct_gets_only_the_known_prefix_written) {
+    Script script;
+    struct {
+        tamga_hw_fingerprint fp;
+        unsigned char extra[24];
+    } big_fp;
+    struct {
+        tamga_hw_report report;
+        unsigned char extra[24];
+    } big_report;
+    tamga_hw_fingerprint reference;
+
+    script_init(&script);
+    script_ok(&script, TAMGA_HW_SOURCE_BOOT_DISK_SERIAL, "disk");
+    memset(&big_fp, 0x7E, sizeof(big_fp));
+    memset(&big_report, 0x7E, sizeof(big_report));
+    big_fp.fp.struct_size = sizeof(big_fp);
+    big_report.report.struct_size = sizeof(big_report);
+    tamga_hw_fingerprint_init(&reference);
+
+    TT_ASSERT_EQ_INT(detect(&script, NS, NULL, &big_fp.fp, &big_report.report), TAMGA_OK);
+    TT_ASSERT_EQ_SIZE(big_fp.fp.struct_size, sizeof(big_fp));
+    TT_ASSERT_EQ_SIZE(big_report.report.struct_size, sizeof(big_report));
+    TT_ASSERT_EQ_INT(big_fp.fp.source, TAMGA_HW_SOURCE_BOOT_DISK_SERIAL);
+    TT_ASSERT(tamga_hw_fingerprint_is_bound(&big_fp.fp));
+    TT_ASSERT_EQ_INT(big_fp.extra[0], 0x7E);
+    TT_ASSERT_EQ_INT(big_fp.extra[sizeof(big_fp.extra) - 1u], 0x7E);
+    TT_ASSERT_EQ_INT(big_report.extra[0], 0x7E);
+    TT_ASSERT_EQ_INT(big_report.extra[sizeof(big_report.extra) - 1u], 0x7E);
+    TT_ASSERT_EQ_SIZE(big_report.report.count, 0u);
+}
+
+/* The report is cleared first on every call that gets as far as looking at it. */
+TT_TEST(the_report_is_cleared_whatever_the_outcome) {
+    Script script;
+    tamga_hw_fingerprint fp;
+    tamga_hw_report report;
+    const tamga_hw_source dup[] = {TAMGA_HW_SOURCE_PERMANENT_MAC, TAMGA_HW_SOURCE_PERMANENT_MAC};
+    tamga_hw_options opt;
+
+    script_init(&script);
+    tamga_hw_fingerprint_init(&fp);
+    tamga_hw_options_init(&opt);
+
+    tamga_hw_report_init(&report);
+    report.count = 3u;
+    TT_ASSERT_EQ_INT(detect(&script, "slug", NULL, &fp, &report), TAMGA_ERR_HW_INVALID_NAMESPACE);
+    TT_ASSERT_EQ_SIZE(report.count, 0u);
+
+    report.count = 3u;
+    opt.sources = dup;
+    opt.source_count = 2u;
+    TT_ASSERT_EQ_INT(detect(&script, NS, &opt, &fp, &report), TAMGA_ERR_HW_INVALID_OPTIONS);
+    TT_ASSERT_EQ_SIZE(report.count, 0u);
+    TT_ASSERT_EQ_SIZE(report.struct_size, sizeof(report));
+}
+
+/* The attempt carries an OS code for io-error and permission-denied, in the report and
+ * in the text -- a number, never a path. */
+static tamga_hw_reason os_error_reader(void *ctx, tamga_hw_source source, TamgaHwValue *out) {
+    (void)ctx;
+    if (source == TAMGA_HW_SOURCE_BOOT_DISK_SERIAL) {
+        out->os_error = 13; /* EACCES on every platform this runs on */
+        return TAMGA_HW_REASON_PERMISSION_DENIED;
+    }
+    if (source == TAMGA_HW_SOURCE_PERMANENT_MAC) {
+        out->os_error = 5;
+        return TAMGA_HW_REASON_IO_ERROR;
+    }
+    return TAMGA_HW_REASON_MISSING;
+}
+
+TT_TEST(an_attempt_carries_the_os_error_behind_io_error_and_permission_denied) {
+    tamga_hw_fingerprint fp;
+    tamga_hw_report report;
+    char text[512];
+    static const tamga_hw_source order[] = {TAMGA_HW_SOURCE_BOOT_DISK_SERIAL,
+                                            TAMGA_HW_SOURCE_PERMANENT_MAC,
+                                            TAMGA_HW_SOURCE_OS_MACHINE_ID};
+    tamga_hw_options opt;
+
+    tamga_hw_fingerprint_init(&fp);
+    tamga_hw_report_init(&report);
+    tamga_hw_options_init(&opt);
+    opt.allow_os_install_ids = true;
+    TT_ASSERT_EQ_INT(tamga_hw_detect_with(os_error_reader, NULL, order, 3u, NS, &opt, &fp, &report),
+                     TAMGA_ERR_HW_NO_USABLE_SOURCE);
+    TT_ASSERT_EQ_SIZE(report.count, 3u);
+    TT_ASSERT_EQ_INT(report.attempts[0].os_error, 13);
+    TT_ASSERT_EQ_INT(report.attempts[1].os_error, 5);
+    TT_ASSERT_EQ_INT(report.attempts[2].os_error, 0);
+    (void)tamga_hw_report_describe(&report, text, sizeof(text));
+    TT_ASSERT_EQ_STR(text,
+                     "boot-disk-serial: permission-denied (os error 13); permanent-mac: io-error "
+                     "(os error 5); os-machine-id: missing");
+    TT_ASSERT_NOT_NULL(strstr(tamga_last_error_message(), "(os error 13)"));
+}
+
 /* --- the real platform: the smoke test ---------------------------------- */
 
 /*
@@ -552,9 +715,13 @@ TT_TEST(options_init_sets_the_defaults) {
  */
 TT_TEST(the_real_platform_is_stable_or_says_why_not) {
     tamga_hw_fingerprint a;
+    tamga_hw_fingerprint_init(&a);
     tamga_hw_fingerprint b;
+    tamga_hw_fingerprint_init(&b);
     tamga_hw_report report_a;
+    tamga_hw_report_init(&report_a);
     tamga_hw_report report_b;
+    tamga_hw_report_init(&report_b);
     TamgaErrorCode first = tamga_hw_fingerprint_detect(NS, NULL, &a, &report_a);
     TamgaErrorCode second = tamga_hw_fingerprint_detect(NS, NULL, &b, &report_b);
     size_t i;
@@ -587,8 +754,11 @@ TT_TEST(every_source_pinned_alone_is_stable_or_says_why_not) {
         tamga_hw_options opt;
         tamga_hw_source pin[1];
         tamga_hw_fingerprint a;
+        tamga_hw_fingerprint_init(&a);
         tamga_hw_fingerprint b;
+        tamga_hw_fingerprint_init(&b);
         tamga_hw_report report;
+        tamga_hw_report_init(&report);
         TamgaErrorCode first;
         TamgaErrorCode second;
 
@@ -633,6 +803,10 @@ int main(void) {
     TT_RUN(labels_are_the_stable_wire_strings);
     TT_RUN(strength_follows_the_contract_table);
     TT_RUN(options_init_sets_the_defaults);
+    TT_RUN(the_result_structs_must_be_initialised_before_use);
+    TT_RUN(a_bigger_result_struct_gets_only_the_known_prefix_written);
+    TT_RUN(the_report_is_cleared_whatever_the_outcome);
+    TT_RUN(an_attempt_carries_the_os_error_behind_io_error_and_permission_denied);
     TT_RUN(the_real_platform_is_stable_or_says_why_not);
     TT_RUN(every_source_pinned_alone_is_stable_or_says_why_not);
     return TT_SUMMARY();

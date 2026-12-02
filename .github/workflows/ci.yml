@@ -124,6 +124,16 @@ jobs:
           esac
           sh Scripts/hw-smoke.sh "$EXE" $EXPECTED
 
+      # The feature switch on Windows. OFF drops the iphlpapi and advapi32 links
+      # and the Windows reader; it has to configure, build and pass there too, and
+      # this is the only place that proves it (the zero-dependency job is Linux).
+      - name: Hardware fingerprint switched off builds and passes (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          cmake -S . -B build-hw-off -DTAMGA_HARDWARE_FINGERPRINT=OFF -DTAMGA_WARNINGS_AS_ERRORS=ON
+          cmake --build build-hw-off --config Release
+          ctest --test-dir build-hw-off --output-on-failure -C Release
+
       # A consumer's first experience is find_package, so this actually
       # builds one rather than checking that files exist. Checking for files
       # is what let a broken export ship once already: the build tree had a

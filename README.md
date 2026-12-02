@@ -796,6 +796,8 @@ returns its namespaced SHA-256, together with where it came from.
 ```c
 tamga_hw_fingerprint fp;
 tamga_hw_report report;
+tamga_hw_fingerprint_init(&fp);   /* sets struct_size: the library writes at most that much */
+tamga_hw_report_init(&report);
 
 /* `account_uuid` is the account UUID, lowercase and hyphenated. */
 TamgaErrorCode status = tamga_hw_fingerprint_detect(account_uuid, NULL, &fp, &report);
@@ -824,7 +826,9 @@ fingerprint is now recorded as a custom one: the creation request carries
 reserved, so a caller whose own `options_json` already holds that key (any
 value, `null` included) is refused with `TAMGA_ERR_HW_RESERVED_METADATA_KEY`,
 before any request is made, instead of being overwritten or dropped. Other
-metadata keys pass through unchanged. `tamga_client_create_machine()` is the raw
+metadata keys pass through unchanged, a `metadata` that is neither an object nor
+`null` is refused up front (`TAMGA_ERR_INVALID_JSON`) and `"metadata": null` counts
+as no metadata. `tamga_client_create_machine()` is the raw
 call and sends exactly what it is given. `tamga_hw_activation_options()` builds
 the same options for callers who assemble the request themselves.
 
@@ -838,7 +842,7 @@ OS-install id for you.
 **Sources.** One source per fingerprint, never a hash of several, so replacing
 a network card does not cost a seat.
 
-| Label | Strength | Where | Needs root |
+| Label | Strength | Where | Needs root (research, see below) |
 |---|---|---|---|
 | `smbios-system-uuid` | `hardware` | Windows (default), Linux (pinned only) | Linux: yes |
 | `smbios-serial` | `hardware` | Windows, macOS, Linux (pinned only) | Linux: yes |
@@ -846,6 +850,16 @@ a network card does not cost a seat.
 | `boot-disk-serial` | `hardware` | Linux, Windows | no |
 | `permanent-mac` | `hardware-weak` | Linux, Windows | no |
 | `os-machine-id` | `os-install` | Linux, Windows | no |
+
+*Research, not a guarantee.* The "needs root" column and every statement here
+about what is readable without administrator rights come from the plan's research
+(2026-12-02: one VMware Ubuntu 24.04 host as an unprivileged user and in a
+container, plus Microsoft's and Apple's documentation for Windows and macOS). A
+particular kernel, hypervisor or hardening profile can differ, so treat them as
+what to expect and read `report` for what a given machine did. On the first real
+CI runs, windows-latest and macos-15 read every source the table lists for them,
+and ubuntu-latest (unprivileged) read the disk serial, the MAC and the machine id,
+with the two SMBIOS files refused as root-only.
 
 The default order is: Windows `smbios-system-uuid`, `smbios-serial`,
 `boot-disk-serial`, `permanent-mac`; macOS `platform-uuid`, `smbios-serial`;

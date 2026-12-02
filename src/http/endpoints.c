@@ -1064,6 +1064,21 @@ static TamgaErrorCode tamga_activate_after_create(TamgaClient *client, const cha
     return status;
 }
 
+/*
+ * The checks tamga_client_create_machine() makes before it looks at the options,
+ * in its order and with its messages. Stamping parses the options, so it runs
+ * AFTER these: a bad call gets the same error it always got, whatever the
+ * options string holds.
+ */
+TamgaErrorCode tamga_activate_precheck(TamgaClient *client, const char *license_id,
+                                       const char *fingerprint) {
+    if (client == NULL || fingerprint == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT,
+                               "client, fingerprint and out_response are required");
+    }
+    return tamga_require_uuid(license_id, "license_id");
+}
+
 TamgaErrorCode tamga_activate_machine_with_options(TamgaClient *client, const char *license_id,
                                                    const char *fingerprint,
                                                    const char *options_json, const char *scope_json,
@@ -1105,6 +1120,10 @@ TamgaErrorCode tamga_client_activate_machine(TamgaClient *client, const char *li
     tamga_error_clear();
     if (out_response != NULL) {
         *out_response = NULL;
+    }
+    status = tamga_activate_precheck(client, license_id, fingerprint);
+    if (status != TAMGA_OK) {
+        return status;
     }
     status = tamga_hw_activation_options(options_json, NULL, &stamped);
     if (status != TAMGA_OK) {
@@ -1470,6 +1489,10 @@ TamgaErrorCode tamga_client_activate_machine_idempotent(
     tamga_error_clear();
     if (out_response != NULL) {
         *out_response = NULL;
+    }
+    status = tamga_activate_precheck(client, license_id, fingerprint);
+    if (status != TAMGA_OK) {
+        return status;
     }
     status = tamga_hw_activation_options(options_json, NULL, &stamped);
     if (status != TAMGA_OK) {

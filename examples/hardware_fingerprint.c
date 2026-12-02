@@ -27,7 +27,9 @@ int main(int argc, char **argv) {
     tamga_hw_options options;
     tamga_hw_source pinned[TAMGA_HW_MAX_SOURCES];
     tamga_hw_fingerprint fingerprint;
+    tamga_hw_fingerprint_init(&fingerprint);
     tamga_hw_report report;
+    tamga_hw_report_init(&report);
     TamgaErrorCode status;
     size_t pinned_count = 0u;
     int i;

@@ -49,14 +49,19 @@ TamgaErrorCode tamga_client_activate_machine_hw(TamgaClient *client, const char 
     if (fingerprint == NULL) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "fingerprint is required");
     }
-    /* A value that is not a detected fingerprint's 64 hex characters is a
-     * caller mistake, and sending it would register a machine under it. */
+    /* The same argument checks, in the same order, as the plain activation. */
+    status = tamga_activate_precheck(client, license_id, fingerprint->value);
+    if (status != TAMGA_OK) {
+        return status;
+    }
+    /* A value that is not a detected fingerprint's 64 hex characters, or a struct
+     * detect did not produce, is refused with the same code: sending it would
+     * register a machine under a value the claim is not about. */
     if (memchr(fingerprint->value, '\0', sizeof(fingerprint->value)) !=
         &fingerprint->value[TAMGA_FINGERPRINT_LENGTH]) {
-        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT,
-                               "fingerprint was not filled by tamga_hw_fingerprint_detect()");
+        return tamga_error_set(TAMGA_ERR_INVALID_FINGERPRINT_COMPONENT,
+                               "the fingerprint was not filled by tamga_hw_fingerprint_detect()");
     }
-
     status = tamga_hw_activation_options(options_json, fingerprint, &merged);
     if (status != TAMGA_OK) {
         return status;

@@ -17,7 +17,7 @@
 
 /* --- SMBIOS ------------------------------------------------------------- */
 
-static void check_smbios_expect(const char *file, const char *name, const TamgaHwSmbiosResult *r,
+static void check_smbios_expect(const char *file, const char *name, TamgaHwSmbiosResult *r,
                                 const TamgaJson *expect) {
     hwv_check_result(file, name, "system_uuid", r->system_uuid.reason, &r->system_uuid.value,
                      tamga_json_object_get(expect, "system_uuid"));
@@ -290,9 +290,8 @@ static tamga_hw_reason constant_reader(void *ctx, tamga_hw_source source, TamgaH
     if (reads->reason != TAMGA_HW_OK) {
         return reads->reason;
     }
-    (void)snprintf(out->text, sizeof(out->text), "%s", reads->value);
-    out->len = strlen(out->text);
-    return TAMGA_HW_OK;
+    return tamga_hw_value_set(out, reads->value, strlen(reads->value)) ? TAMGA_HW_OK
+                                                                       : TAMGA_HW_REASON_IO_ERROR;
 }
 
 static bool known_label(const char *label) {
@@ -324,6 +323,7 @@ TT_TEST(hash_vectors_and_invalid_namespaces) {
         tamga_hw_source source;
         tamga_hw_options options;
         tamga_hw_fingerprint fp;
+        tamga_hw_fingerprint_init(&fp);
         Reads reads;
         TamgaErrorCode status;
 
@@ -390,6 +390,7 @@ TT_TEST(hash_vectors_and_invalid_namespaces) {
         tamga_hw_source source;
         tamga_hw_options options;
         tamga_hw_fingerprint fp;
+        tamga_hw_fingerprint_init(&fp);
         Reads reads;
         TamgaErrorCode status;
 
@@ -433,6 +434,7 @@ TT_TEST(activation_metadata_vectors) {
         const TamgaJson *expect = tamga_json_object_get(c, "expect");
         const char *kind = hwv_str(input, "kind");
         tamga_hw_fingerprint fp;
+        tamga_hw_fingerprint_init(&fp);
         const tamga_hw_fingerprint *fp_arg = NULL;
         TamgaJson *options = tamga_json_new_object();
         char *options_text;
@@ -447,7 +449,6 @@ TT_TEST(activation_metadata_vectors) {
         if (strcmp(kind, "detected") == 0) {
             tamga_hw_source source;
 
-            memset(&fp, 0, sizeof(fp));
             memset(fp.value, 'a', TAMGA_FINGERPRINT_LENGTH);
             if (!hwv_source(hwv_str(input, "source"), &source)) {
                 hwv_fail("metadata.json", name, "unknown source");
@@ -551,9 +552,9 @@ static void field_from_entry(const TamgaJson *entry, TamgaHwSmbiosField *field) 
 
     memset(field, 0, sizeof(*field));
     if (value != NULL) {
-        (void)snprintf(field->value.text, sizeof(field->value.text), "%s", value);
-        field->value.len = strlen(field->value.text);
-        field->reason = TAMGA_HW_OK;
+        field->reason = tamga_hw_value_set(&field->value, value, strlen(value))
+                            ? TAMGA_HW_OK
+                            : TAMGA_HW_REASON_IO_ERROR;
         return;
     }
     field->reason = TAMGA_HW_REASON_IO_ERROR;
@@ -597,7 +598,13 @@ static tamga_hw_reason detector_reader(void *ctx, tamga_hw_source source, TamgaH
             }
             field_from_entry(board_entry, &board_field);
         }
-        return tamga_hw_serial_fallback(&system_field, &board_field, out);
+        {
+            tamga_hw_reason chain = tamga_hw_serial_fallback(&system_field, &board_field, out);
+
+            tamga_hw_value_wipe(&system_field.value);
+            tamga_hw_value_wipe(&board_field.value);
+            return chain;
+        }
     }
     entry = tamga_json_object_get(reads->readers, label);
     if (entry == NULL) {
@@ -606,9 +613,10 @@ static tamga_hw_reason detector_reader(void *ctx, tamga_hw_source source, TamgaH
     }
     field_from_entry(entry, &field);
     if (field.reason != TAMGA_HW_OK) {
+        tamga_hw_value_wipe(&field.value);
         return field.reason;
     }
-    memcpy(out, &field.value, sizeof(*out));
+    *out = field.value; /* ownership moves to the detector */
     return TAMGA_HW_OK;
 }
 
@@ -635,7 +643,9 @@ TT_TEST(detector_over_mocked_readers) {
         size_t order_count;
         tamga_hw_options options;
         tamga_hw_fingerprint fp;
+        tamga_hw_fingerprint_init(&fp);
         tamga_hw_report report;
+        tamga_hw_report_init(&report);
         Reads reads;
         TamgaErrorCode status;
         bool expressible = true;
@@ -689,7 +699,7 @@ TT_TEST(detector_over_mocked_readers) {
         memset(&reads, 0, sizeof(reads));
         reads.readers = tamga_json_object_get(c, "readers");
         reads.platform = platform;
-        memset(&report, 0xA5, sizeof(report));
+        tamga_hw_report_init(&report);
         status = tamga_hw_detect_with(detector_reader, &reads, order, order_count, ns, &options,
                                       &fp, &report);
 

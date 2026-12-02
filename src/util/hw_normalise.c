@@ -9,6 +9,7 @@
  */
 #include <string.h>
 
+#include "tamga_mem.h"
 #include "util/hw_internal.h"
 
 /* --- byte classes -------------------------------------------------------- */
@@ -45,6 +46,18 @@ static tamga_hw_reason tamga_hw_missing(TamgaHwValue *out) {
     return TAMGA_HW_REASON_MISSING;
 }
 
+/* Allocates `out` with room for `len` bytes and a NUL, or reports io-error. */
+static char *tamga_hw_value_alloc(TamgaHwValue *out, size_t len) {
+    memset(out, 0, sizeof(*out));
+    out->text = (char *)tamga_malloc(len + 1u);
+    if (out->text == NULL) {
+        return NULL;
+    }
+    out->text[len] = '\0';
+    out->len = len;
+    return out->text;
+}
+
 /* --- the kinds ----------------------------------------------------------- */
 
 /* Serial and machine id: trim, then every byte must be printable ASCII. */
@@ -53,9 +66,10 @@ static tamga_hw_reason tamga_hw_text_value(const unsigned char *raw, size_t len,
     size_t start;
     size_t end;
     size_t i;
+    char *text;
 
     tamga_hw_trim_span(raw, len, &start, &end);
-    if (end == start || end - start > TAMGA_HW_VALUE_MAX) {
+    if (end == start) {
         return tamga_hw_missing(out);
     }
     for (i = start; i < end; i++) {
@@ -63,11 +77,13 @@ static tamga_hw_reason tamga_hw_text_value(const unsigned char *raw, size_t len,
             return tamga_hw_missing(out);
         }
     }
-    memset(out, 0, sizeof(*out));
-    for (i = start; i < end; i++) {
-        out->text[i - start] = lowercase ? tamga_hw_lower(raw[i]) : (char)raw[i];
+    text = tamga_hw_value_alloc(out, end - start);
+    if (text == NULL) {
+        return TAMGA_HW_REASON_IO_ERROR;
     }
-    out->len = end - start;
+    for (i = start; i < end; i++) {
+        text[i - start] = lowercase ? tamga_hw_lower(raw[i]) : (char)raw[i];
+    }
     return TAMGA_HW_OK;
 }
 
@@ -76,6 +92,7 @@ static tamga_hw_reason tamga_hw_uuid_text(const unsigned char *raw, size_t len, 
     size_t start;
     size_t end;
     size_t i;
+    char *text;
 
     tamga_hw_trim_span(raw, len, &start, &end);
     if (end - start != 36u) {
@@ -92,27 +109,32 @@ static tamga_hw_reason tamga_hw_uuid_text(const unsigned char *raw, size_t len, 
             return tamga_hw_missing(out);
         }
     }
-    memset(out, 0, sizeof(*out));
-    for (i = 0u; i < 36u; i++) {
-        out->text[i] = tamga_hw_lower(raw[start + i]);
+    text = tamga_hw_value_alloc(out, 36u);
+    if (text == NULL) {
+        return TAMGA_HW_REASON_IO_ERROR;
     }
-    out->len = 36u;
+    for (i = 0u; i < 36u; i++) {
+        text[i] = tamga_hw_lower(raw[start + i]);
+    }
     return TAMGA_HW_OK;
 }
 
-static void tamga_hw_put_mac(const unsigned char *mac, TamgaHwValue *out) {
+static tamga_hw_reason tamga_hw_put_mac(const unsigned char *mac, TamgaHwValue *out) {
     static const char HEX[] = "0123456789abcdef";
+    char *text = tamga_hw_value_alloc(out, (TAMGA_HW_MAC_LEN * 3u) - 1u);
     size_t i;
 
-    memset(out, 0, sizeof(*out));
+    if (text == NULL) {
+        return TAMGA_HW_REASON_IO_ERROR;
+    }
     for (i = 0u; i < TAMGA_HW_MAC_LEN; i++) {
-        out->text[i * 3u] = HEX[mac[i] >> 4];
-        out->text[(i * 3u) + 1u] = HEX[mac[i] & 0x0Fu];
+        text[i * 3u] = HEX[mac[i] >> 4];
+        text[(i * 3u) + 1u] = HEX[mac[i] & 0x0Fu];
         if (i + 1u < TAMGA_HW_MAC_LEN) {
-            out->text[(i * 3u) + 2u] = ':';
+            text[(i * 3u) + 2u] = ':';
         }
     }
-    out->len = (TAMGA_HW_MAC_LEN * 3u) - 1u;
+    return TAMGA_HW_OK;
 }
 
 /* "aa:bb:cc:dd:ee:ff": six groups of two ASCII hex digits, lowercased. */
@@ -120,13 +142,14 @@ static tamga_hw_reason tamga_hw_mac_text(const unsigned char *raw, size_t len, T
     size_t start;
     size_t end;
     size_t i;
-    TamgaHwValue value;
+    char *text;
 
     tamga_hw_trim_span(raw, len, &start, &end);
     if (end - start != 17u) {
         return tamga_hw_missing(out);
     }
-    memset(&value, 0, sizeof(value));
+    /* Validated in full before anything is copied, so a rejected value leaves no
+     * partial copy of itself anywhere. */
     for (i = 0u; i < 17u; i++) {
         unsigned char c = raw[start + i];
 
@@ -137,11 +160,14 @@ static tamga_hw_reason tamga_hw_mac_text(const unsigned char *raw, size_t len, T
         } else if (!tamga_hw_is_hex(c)) {
             return tamga_hw_missing(out);
         }
-        value.text[i] = tamga_hw_lower(c);
     }
-    value.len = 17u;
-    memcpy(out, &value, sizeof(*out));
-    tamga_hw_value_wipe(&value);
+    text = tamga_hw_value_alloc(out, 17u);
+    if (text == NULL) {
+        return TAMGA_HW_REASON_IO_ERROR;
+    }
+    for (i = 0u; i < 17u; i++) {
+        text[i] = tamga_hw_lower(raw[start + i]);
+    }
     return TAMGA_HW_OK;
 }
 
@@ -163,8 +189,7 @@ tamga_hw_reason tamga_hw_normalise_only(TamgaHwValueKind kind, const unsigned ch
         if (len != TAMGA_HW_MAC_LEN) {
             return tamga_hw_missing(out);
         }
-        tamga_hw_put_mac(raw, out);
-        return TAMGA_HW_OK;
+        return tamga_hw_put_mac(raw, out);
     default:
         return tamga_hw_missing(out);
     }
@@ -179,21 +204,24 @@ tamga_hw_reason tamga_hw_uuid_from_smbios_bytes(const unsigned char *bytes, size
     bool swap = major > 2u || (major == 2u && minor >= 6u);
     size_t i;
     size_t at = 0u;
+    char *text;
 
     if (bytes == NULL || len != 16u) {
         return tamga_hw_missing(out);
     }
-    memset(out, 0, sizeof(*out));
+    text = tamga_hw_value_alloc(out, 36u);
+    if (text == NULL) {
+        return TAMGA_HW_REASON_IO_ERROR;
+    }
     for (i = 0u; i < 16u; i++) {
         unsigned char b = bytes[swap ? SWAPPED[i] : i];
 
         if (i == 4u || i == 6u || i == 8u || i == 10u) {
-            out->text[at++] = '-';
+            text[at++] = '-';
         }
-        out->text[at++] = HEX[b >> 4];
-        out->text[at++] = HEX[b & 0x0Fu];
+        text[at++] = HEX[b >> 4];
+        text[at++] = HEX[b & 0x0Fu];
     }
-    out->len = at;
     return TAMGA_HW_OK;
 }
 
