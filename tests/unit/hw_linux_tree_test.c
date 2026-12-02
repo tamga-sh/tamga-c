@@ -28,6 +28,8 @@ int main(void) {
 
 #include <dirent.h>
 #include <errno.h>
+#include <ftw.h>
+#include <stdarg.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -139,34 +141,18 @@ static bool materialise(const char *root, const TamgaJson *manifest) {
     return true;
 }
 
-/* Removes a tree without following symlinks. */
+/* nftw callback: removes whatever it is handed (a file, a symlink as itself, or an
+ * already-emptied directory, since the walk is depth-first). */
+static int remove_entry(const char *path, const struct stat *st, int flag, struct FTW *ftw) {
+    (void)st;
+    (void)flag;
+    (void)ftw;
+    return remove(path);
+}
+
+/* Removes a tree without following symlinks (FTW_PHYS), children before parents. */
 static void remove_tree(const char *path) {
-    struct stat st;
-    DIR *dir;
-    struct dirent *entry;
-
-    if (lstat(path, &st) != 0) {
-        return;
-    }
-    if (!S_ISDIR(st.st_mode)) {
-        (void)unlink(path);
-        return;
-    }
-    dir = opendir(path);
-    if (dir != NULL) {
-        while ((entry = readdir(dir)) != NULL) {
-            char child[2048];
-
-            if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
-                continue;
-            }
-            if (snprintf(child, sizeof(child), "%s/%s", path, entry->d_name) < (int)sizeof(child)) {
-                remove_tree(child);
-            }
-        }
-        (void)closedir(dir);
-    }
-    (void)rmdir(path);
+    (void)nftw(path, remove_entry, 32, FTW_DEPTH | FTW_PHYS);
 }
 
 /* --- running one manifest ------------------------------------------------ */
@@ -366,6 +352,7 @@ static bool put(const char *root, const char *relative, const char *text) {
  */
 TT_TEST(unreadable_and_broken_files_map_to_their_reasons) {
     char root[1024];
+    char root_again[1024];
     char path[1100];
     TamgaHwValue value;
     const char *tmp = getenv("TMPDIR");
@@ -439,16 +426,20 @@ TT_TEST(unreadable_and_broken_files_map_to_their_reasons) {
         TT_ASSERT_EQ_INT(value.len, 0);
         TT_ASSERT_EQ_INT(value.os_error, EACCES);
 
-        /* ... or the first existing candidate's reason when no candidate is usable. */
-        (void)snprintf(path, sizeof(path), "%s/sys/class/dmi/id/product_serial", root);
-        TT_ASSERT_EQ_INT(unlink(path), 0);
-        TT_ASSERT(put(root, "sys/class/dmi/id/product_serial", "x\n"));
+        /* ... or the first existing candidate's reason when no candidate is usable.
+         * A fresh tree, so each file is created once with its final mode. */
+        remove_tree(root);
+        (void)snprintf(root_again, sizeof(root_again), "%s/tamga-hwfail2-XXXXXX",
+                       (tmp != NULL && tmp[0] != '\0') ? tmp : "/tmp");
+        TT_ASSERT_NOT_NULL(mkdtemp(root_again));
+        TT_ASSERT(put(root_again, "sys/class/dmi/id/product_serial", "x\n"));
+        (void)snprintf(path, sizeof(path), "%s/sys/class/dmi/id/product_serial", root_again);
         TT_ASSERT_EQ_INT(chmod(path, 0), 0);
-        (void)snprintf(path, sizeof(path), "%s/sys/class/dmi/id/board_serial", root);
-        TT_ASSERT_EQ_INT(unlink(path), 0);
-        TT_ASSERT(put(root, "sys/class/dmi/id/board_serial", "None\n"));
-        TT_ASSERT_EQ_INT(tamga_hw_linux_read(root, TAMGA_HW_SOURCE_SMBIOS_SERIAL, &value),
+        TT_ASSERT(put(root_again, "sys/class/dmi/id/board_serial", "None\n"));
+        TT_ASSERT_EQ_INT(tamga_hw_linux_read(root_again, TAMGA_HW_SOURCE_SMBIOS_SERIAL, &value),
                          TAMGA_HW_REASON_PERMISSION_DENIED);
+        remove_tree(root_again);
+        return;
     } else {
         (void)printf("running as root: the permission-denied cases are skipped\n");
     }
@@ -527,6 +518,24 @@ static bool build_plain_disk(const char *root, const char *mountinfo, size_t mou
     return build_disk(root, "sda", "8:0\n", mountinfo, mountinfo_len, udev, udev_len);
 }
 
+/* printf into buf[*used..cap): false, and nothing advanced, if it would not fit. */
+static bool append_text(char *buf, size_t cap, size_t *used, const char *fmt, ...)
+    TAMGA_PRINTF(4, 5);
+
+static bool append_text(char *buf, size_t cap, size_t *used, const char *fmt, ...) {
+    va_list args;
+    int n;
+
+    va_start(args, fmt);
+    n = vsnprintf(buf + *used, cap - *used, fmt, args);
+    va_end(args);
+    if (n < 0 || (size_t)n >= cap - *used) {
+        return false;
+    }
+    *used += (size_t)n;
+    return true;
+}
+
 /* Appends `count` ordinary mount lines (none of them the root) to a malloc'd text. */
 static char *many_mounts(size_t count, size_t extra_per_line, size_t *len) {
     size_t cap = count * (extra_per_line + 96u) + 4096u;
@@ -538,14 +547,18 @@ static char *many_mounts(size_t count, size_t extra_per_line, size_t *len) {
         return NULL;
     }
     for (i = 0u; i < count; i++) {
-        int n = snprintf(text + used, cap - used, "%zu 1 0:%zu / /mnt/volume%zu rw,noatime ",
-                         100u + i, i % 4000u, i);
-
-        used += (size_t)n;
+        if (!append_text(text, cap, &used, "%zu 1 0:%zu / /mnt/volume%zu rw,noatime ", 100u + i,
+                         i % 4000u, i) ||
+            extra_per_line >= cap - used) {
+            free(text);
+            return NULL;
+        }
         memset(text + used, 'o', extra_per_line);
         used += extra_per_line;
-        n = snprintf(text + used, cap - used, " - tmpfs tmpfs rw\n");
-        used += (size_t)n;
+        if (!append_text(text, cap, &used, " - tmpfs tmpfs rw\n")) {
+            free(text);
+            return NULL;
+        }
     }
     *len = used;
     return text;
@@ -572,7 +585,6 @@ TT_TEST(a_mountinfo_of_hundreds_of_kilobytes_still_finds_the_root) {
     size_t total;
     size_t used = 0u;
     TamgaHwValue value;
-    int n;
 
     TT_ASSERT_NOT_NULL(before);
     TT_ASSERT_NOT_NULL(after);
@@ -586,16 +598,13 @@ TT_TEST(a_mountinfo_of_hundreds_of_kilobytes_still_finds_the_root) {
     TT_ASSERT_NOT_NULL(mountinfo);
     memcpy(mountinfo + used, before, before_len);
     used += before_len;
-    n = snprintf(mountinfo + used, total - used, "5 1 0:5 / /proc/odd rw %s - proc proc rw\n",
-                 long_line);
-    used += (size_t)n;
+    TT_ASSERT(append_text(mountinfo, total, &used, "5 1 0:5 / /proc/odd rw %s - proc proc rw\n",
+                          long_line));
     /* The real root, its own option string 200 KB long. */
-    n = snprintf(mountinfo + used, total - used, "36 1 8:0 / / rw,%s - ext4 /dev/sda rw\n",
-                 long_line);
-    used += (size_t)n;
-    n = snprintf(mountinfo + used, total - used, "6 1 0:6 / /sys/odd rw %s - sysfs sysfs rw\n",
-                 long_line);
-    used += (size_t)n;
+    TT_ASSERT(
+        append_text(mountinfo, total, &used, "36 1 8:0 / / rw,%s - ext4 /dev/sda rw\n", long_line));
+    TT_ASSERT(append_text(mountinfo, total, &used, "6 1 0:6 / /sys/odd rw %s - sysfs sysfs rw\n",
+                          long_line));
     memcpy(mountinfo + used, after, after_len);
     used += after_len;
     free(before);
