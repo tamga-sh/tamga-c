@@ -112,10 +112,15 @@ jobs:
           fi
           # The sources that must read on each runner are the ones its CI log
           # showed reading; every other source is printed, not asserted.
+          # Evidence: windows-latest read smbios-system-uuid, smbios-serial,
+          # boot-disk-serial, permanent-mac and os-machine-id; macos-15 read
+          # platform-uuid and smbios-serial; ubuntu-latest read boot-disk-serial,
+          # permanent-mac and os-machine-id (its SMBIOS files are root-only, so
+          # those two report permission-denied and are not asserted).
           case "${{ runner.os }}" in
-            Windows) EXPECTED="smbios-system-uuid" ;;
-            macOS) EXPECTED="platform-uuid" ;;
-            *) EXPECTED="boot-disk-serial" ;;
+            Windows) EXPECTED="smbios-system-uuid smbios-serial boot-disk-serial permanent-mac os-machine-id" ;;
+            macOS) EXPECTED="platform-uuid smbios-serial" ;;
+            *) EXPECTED="boot-disk-serial permanent-mac os-machine-id" ;;
           esac
           sh Scripts/hw-smoke.sh "$EXE" $EXPECTED
 
