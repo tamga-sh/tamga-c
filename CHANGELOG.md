@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.0](https://github.com/tamga-sh/tamga-c/compare/v1.5.1...v1.6.0) (2026-12-02)
+
+
+### Features
+
+* **hardware-fingerprint:** detect a hardware fingerprint on Windows, macOS and Linux ([#54](https://github.com/tamga-sh/tamga-c/issues/54)) ([6ff2a18](https://github.com/tamga-sh/tamga-c/commit/6ff2a18bb43364a043a71caaddf8373f6c492ef4))
+
 ## [1.5.1](https://github.com/tamga-sh/tamga-c/compare/v1.5.0...v1.5.1) (2026-12-01)
 
 
