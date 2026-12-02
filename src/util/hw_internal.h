@@ -46,7 +46,6 @@ typedef struct TamgaHwValue {
 /* What a raw read looks like, which decides how it is normalised. */
 typedef enum TamgaHwValueKind {
     TAMGA_HW_KIND_UUID_TEXT = 1, /* sysfs / IOKit text, any case */
-    TAMGA_HW_KIND_UUID_BYTES,    /* 16 bytes already in RFC 4122 order */
     TAMGA_HW_KIND_SERIAL,        /* a serial string */
     TAMGA_HW_KIND_MAC_TEXT,      /* "aa:bb:cc:dd:ee:ff" read from sysfs */
     TAMGA_HW_KIND_MAC_BYTES,     /* 6 raw bytes (Windows physical address) */
@@ -54,15 +53,36 @@ typedef enum TamgaHwValueKind {
 } TamgaHwValueKind;
 
 /*
- * Normalises `raw` per its kind and rejects placeholders.
- *
- * Returns TAMGA_HW_OK and fills `out`, or TAMGA_HW_REASON_MISSING (nothing
- * usable: empty, an embedded control character, wrong length, not hex) or
- * TAMGA_HW_REASON_PLACEHOLDER. On any non-OK result `out` is zeroed. The
- * caller owns wiping `raw`.
+ * Normalises `raw` per its kind (contract 3.4), WITHOUT the placeholder gate.
+ * TAMGA_HW_OK and `out` filled, or TAMGA_HW_REASON_MISSING (empty, a byte
+ * outside 0x20-0x7E, wrong shape). On any non-OK result `out` is zeroed. The
+ * caller owns wiping `raw`. All rules are ASCII-only and byte-based; nothing
+ * here consults the locale.
+ */
+TAMGA_NODISCARD tamga_hw_reason tamga_hw_normalise_only(TamgaHwValueKind kind,
+                                                        const unsigned char *raw, size_t len,
+                                                        TamgaHwValue *out);
+
+/*
+ * The pipeline every reader uses: tamga_hw_normalise_only(), then the
+ * placeholder gate (contract 3.5). Adds TAMGA_HW_REASON_PLACEHOLDER to the
+ * results above.
  */
 TAMGA_NODISCARD tamga_hw_reason tamga_hw_normalise(TamgaHwValueKind kind, const unsigned char *raw,
                                                    size_t len, TamgaHwValue *out);
+
+/*
+ * Raw SMBIOS UUID bytes to lowercase 8-4-4-4-12, applying the byte-order rule:
+ * from version (2, 6), compared as a tuple, the first three fields are
+ * little-endian and are swapped. Not 16 bytes is MISSING. No placeholder gate.
+ */
+TAMGA_NODISCARD tamga_hw_reason tamga_hw_uuid_from_smbios_bytes(const unsigned char *bytes,
+                                                                size_t len, uint8_t major,
+                                                                uint8_t minor, TamgaHwValue *out);
+
+/* The placeholder gate (contract 3.5) on an already-normalised value. */
+bool tamga_hw_is_placeholder_uuid(const char *text);
+bool tamga_hw_is_placeholder_string(const char *text, size_t len);
 
 /*
  * Extracts the serial from a udev database file's text (`E:ID_SERIAL_SHORT=`
@@ -116,8 +136,57 @@ typedef struct TamgaHwSmbiosResult {
 void tamga_hw_smbios_extract(uint8_t major, uint8_t minor, const unsigned char *table,
                              size_t table_len, TamgaHwSmbiosResult *out);
 
+/*
+ * The Windows serial chain (contract 3.3, ordered fallback): the system serial,
+ * then the baseboard serial. Both always exist on Windows, so when neither is
+ * usable the reason is the system serial's. `board` is not read when the system
+ * serial wins, so a caller may pass NULL then.
+ */
+TAMGA_NODISCARD tamga_hw_reason tamga_hw_serial_fallback(const TamgaHwSmbiosField *system,
+                                                         const TamgaHwSmbiosField *board,
+                                                         TamgaHwValue *out);
+
 /* Wipes every value in a result. */
 void tamga_hw_smbios_result_wipe(TamgaHwSmbiosResult *result);
+
+/* --- Windows buffers (pure, so they run and are tested on every OS) -------- */
+
+/*
+ * The serial in an IOCTL_STORAGE_QUERY_PROPERTY result (a STORAGE_DEVICE_DESCRIPTOR
+ * with a 36-byte header): the NUL-terminated string at the u32 at byte 24. An
+ * offset of 0, below 36, at or past `len`, a string with no NUL before `len`, or
+ * a buffer under 36 bytes is MISSING. Then normalisation and the placeholder gate.
+ */
+TAMGA_NODISCARD tamga_hw_reason tamga_hw_storage_descriptor_serial(const unsigned char *buf,
+                                                                   size_t len, TamgaHwValue *out);
+
+/*
+ * The lowest disk number (unsigned) of a VOLUME_DISK_EXTENTS result: a u32 count,
+ * 4 padding bytes, then 24-byte extents whose first u32 is the disk number. A
+ * count of 0, or one whose `8 + 24 * count` does not fit in `len` (computed in 64
+ * bits), is MISSING.
+ */
+TAMGA_NODISCARD tamga_hw_reason tamga_hw_disk_extents_lowest(const unsigned char *buf, size_t len,
+                                                             uint32_t *disk_number);
+
+/*
+ * Adapter selection for permanent-mac: feed every adapter to _consider(), then
+ * _finish(). Only IfType 6 (Ethernet) and 71 (IEEE 802.11) with a six-byte
+ * address that is neither all-zero nor broadcast are kept, and the one whose
+ * name sorts first bytewise wins. `name` must stay valid until _finish().
+ */
+#define TAMGA_HW_MAC_LEN 6u
+typedef struct TamgaHwAdapterPick {
+    bool have;
+    const char *name;
+    unsigned char mac[TAMGA_HW_MAC_LEN];
+} TamgaHwAdapterPick;
+
+void tamga_hw_adapter_pick_init(TamgaHwAdapterPick *pick);
+void tamga_hw_adapter_consider(TamgaHwAdapterPick *pick, const char *name, uint32_t if_type,
+                               const unsigned char *mac, size_t mac_len);
+TAMGA_NODISCARD tamga_hw_reason tamga_hw_adapter_pick_finish(const TamgaHwAdapterPick *pick,
+                                                             TamgaHwValue *out);
 
 /* --- readers ----------------------------------------------------------- */
 

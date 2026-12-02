@@ -1,0 +1,435 @@
+/*
+ * The Linux reader against the shared fake trees (the manifests in vectors/linux-tree/).
+ *
+ * Each manifest describes one fake machine root: directories, files, exact
+ * bytes and relative symlinks. It is materialised into a fresh temporary
+ * directory, the reader is pointed at it as the injectable root, and every
+ * `expect` source and every `detect` entry is checked. The manifests are
+ * enumerated from the directory, so a tree added to the vectors runs without an
+ * edit here.
+ *
+ * POSIX only: the trees need symlinks and file names containing ':' (udev's
+ * b8:0). A Windows runner skips them, and the Linux reader is not used there.
+ */
+#include "hw_vectors.h"
+
+#include "tamga_error.h"
+#include "tamga_mem.h"
+
+#if defined(_WIN32)
+
+int main(void) {
+    (void)printf("hw_linux_tree_test: skipped on Windows (symlinks and ':' in names); "
+                 "the Linux reader is not used there\n");
+    return 0;
+}
+
+#else
+
+#include <dirent.h>
+#include <errno.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define TREE_DIR HWV_DIR "/linux-tree"
+#define MAX_MANIFESTS 512
+
+/* --- materialising a tree ----------------------------------------------- */
+
+static bool make_dirs(const char *root, const char *relative_dir) {
+    char path[2048];
+    size_t i;
+
+    if (snprintf(path, sizeof(path), "%s/%s", root, relative_dir) >= (int)sizeof(path)) {
+        return false;
+    }
+    /* mkdir -p, one segment at a time, below the root. */
+    for (i = strlen(root) + 1u; path[i] != '\0'; i++) {
+        if (path[i] == '/') {
+            path[i] = '\0';
+            if (mkdir(path, 0700) != 0 && errno != EEXIST) {
+                return false;
+            }
+            path[i] = '/';
+        }
+    }
+    return mkdir(path, 0700) == 0 || errno == EEXIST;
+}
+
+/* Creates the parent directory of a relative path. */
+static bool make_parent(const char *root, const char *relative) {
+    char dir[2048];
+    const char *slash = strrchr(relative, '/');
+    size_t n;
+
+    if (slash == NULL) {
+        return true;
+    }
+    n = (size_t)(slash - relative);
+    if (n >= sizeof(dir)) {
+        return false;
+    }
+    memcpy(dir, relative, n);
+    dir[n] = '\0';
+    return make_dirs(root, dir);
+}
+
+static bool write_file(const char *root, const char *relative, const unsigned char *bytes,
+                       size_t len) {
+    char path[2048];
+    FILE *file;
+    bool ok;
+
+    if (!make_parent(root, relative) ||
+        snprintf(path, sizeof(path), "%s/%s", root, relative) >= (int)sizeof(path)) {
+        return false;
+    }
+    file = fopen(path, "wb");
+    if (file == NULL) {
+        return false;
+    }
+    ok = len == 0u || fwrite(bytes, 1u, len, file) == len;
+    return fclose(file) == 0 && ok;
+}
+
+static bool materialise(const char *root, const TamgaJson *manifest) {
+    const TamgaJson *dirs = tamga_json_object_get(manifest, "dirs");
+    const TamgaJson *files = tamga_json_object_get(manifest, "files");
+    const TamgaJson *files_hex = tamga_json_object_get(manifest, "files_hex");
+    const TamgaJson *symlinks = tamga_json_object_get(manifest, "symlinks");
+    size_t i;
+
+    for (i = 0u; i < tamga_json_array_len(dirs); i++) {
+        if (!make_dirs(root, tamga_json_as_string(tamga_json_array_at(dirs, i), NULL))) {
+            return false;
+        }
+    }
+    for (i = 0u; i < tamga_json_object_len(files); i++) {
+        size_t len = 0u;
+        const char *text = tamga_json_as_string(tamga_json_object_value_at(files, i), &len);
+
+        if (text == NULL || !write_file(root, tamga_json_object_key_at(files, i),
+                                        (const unsigned char *)text, len)) {
+            return false;
+        }
+    }
+    for (i = 0u; i < tamga_json_object_len(files_hex); i++) {
+        const char *hex = tamga_json_as_string(tamga_json_object_value_at(files_hex, i), NULL);
+        size_t hex_len = (hex != NULL) ? strlen(hex) : 0u;
+        unsigned char *bytes = (unsigned char *)malloc((hex_len / 2u) + 1u);
+        bool ok = bytes != NULL && hex != NULL && tamga_hex_decode(hex, hex_len, bytes) &&
+                  write_file(root, tamga_json_object_key_at(files_hex, i), bytes, hex_len / 2u);
+
+        free(bytes);
+        if (!ok) {
+            return false;
+        }
+    }
+    for (i = 0u; i < tamga_json_object_len(symlinks); i++) {
+        const char *relative = tamga_json_object_key_at(symlinks, i);
+        const char *target = tamga_json_as_string(tamga_json_object_value_at(symlinks, i), NULL);
+        char path[2048];
+
+        if (target == NULL || !make_parent(root, relative) ||
+            snprintf(path, sizeof(path), "%s/%s", root, relative) >= (int)sizeof(path) ||
+            symlink(target, path) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Removes a tree without following symlinks. */
+static void remove_tree(const char *path) {
+    struct stat st;
+    DIR *dir;
+    struct dirent *entry;
+
+    if (lstat(path, &st) != 0) {
+        return;
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        (void)unlink(path);
+        return;
+    }
+    dir = opendir(path);
+    if (dir != NULL) {
+        while ((entry = readdir(dir)) != NULL) {
+            char child[2048];
+
+            if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
+                continue;
+            }
+            if (snprintf(child, sizeof(child), "%s/%s", path, entry->d_name) < (int)sizeof(child)) {
+                remove_tree(child);
+            }
+        }
+        (void)closedir(dir);
+    }
+    (void)rmdir(path);
+}
+
+/* --- running one manifest ------------------------------------------------ */
+
+static const tamga_hw_source LINUX_ORDER[] = {
+    TAMGA_HW_SOURCE_BOOT_DISK_SERIAL, TAMGA_HW_SOURCE_PERMANENT_MAC, TAMGA_HW_SOURCE_OS_MACHINE_ID};
+
+/* The reader's context is the address of a `const char *` holding the root. */
+static tamga_hw_reason linux_reader(void *ctx, tamga_hw_source source, TamgaHwValue *out) {
+    return tamga_hw_linux_read(*(const char *const *)ctx, source, out);
+}
+
+static void run_detect(const char *file, const char *root, const TamgaJson *entry) {
+    const char *name = hwv_str(entry, "name");
+    const char *ns = hwv_str(entry, "namespace");
+    const TamgaJson *pin = tamga_json_object_get(entry, "sources");
+    const TamgaJson *expect = tamga_json_object_get(entry, "expect");
+    tamga_hw_source pinned[TAMGA_HW_MAX_SOURCES + 2u];
+    size_t pinned_count = 0u;
+    tamga_hw_options options;
+    tamga_hw_fingerprint fp;
+    tamga_hw_report report;
+    TamgaErrorCode status;
+    size_t k;
+
+    if (name == NULL || ns == NULL || expect == NULL) {
+        hwv_fail(file, "?", "malformed detect entry");
+        return;
+    }
+    tamga_hw_options_init(&options);
+    options.allow_os_install_ids =
+        tamga_json_bool_or(tamga_json_object_get(entry, "allow_os_install_ids"), false);
+    if (pin != NULL && !tamga_json_is_null(pin)) {
+        for (k = 0u; k < tamga_json_array_len(pin); k++) {
+            tamga_hw_source source;
+
+            if (!hwv_source(tamga_json_as_string(tamga_json_array_at(pin, k), NULL), &source)) {
+                (void)printf("%s/%s: skipped (a pin label the enum cannot express)\n", file, name);
+                return;
+            }
+            if (pinned_count < sizeof(pinned) / sizeof(pinned[0])) {
+                pinned[pinned_count++] = source;
+            }
+        }
+        options.sources = pinned;
+        options.source_count = pinned_count;
+    }
+    memset(&report, 0, sizeof(report));
+    status = tamga_hw_detect_with(linux_reader, &root, LINUX_ORDER,
+                                  sizeof(LINUX_ORDER) / sizeof(LINUX_ORDER[0]), ns, &options, &fp,
+                                  &report);
+
+    if (hwv_has(expect, "fingerprint")) {
+        if (status != TAMGA_OK) {
+            hwv_fail(file, name, "expected a fingerprint, got %s (%s)", tamga_error_name(status),
+                     tamga_last_error_message());
+        } else if (strcmp(fp.value, hwv_str(expect, "fingerprint")) != 0 ||
+                   strcmp(tamga_hw_source_label(fp.source), hwv_str(expect, "source")) != 0 ||
+                   strcmp(tamga_hw_strength_label(fp.strength), hwv_str(expect, "strength")) != 0) {
+            hwv_fail(file, name, "got %s via %s, want %s via %s", fp.value,
+                     tamga_hw_source_label(fp.source), hwv_str(expect, "fingerprint"),
+                     hwv_str(expect, "source"));
+        }
+        return;
+    }
+    if (strcmp(hwv_str(expect, "error"), "invalid-namespace") == 0) {
+        if (status != TAMGA_ERR_HW_INVALID_NAMESPACE) {
+            hwv_fail(file, name, "expected invalid-namespace, got %s", tamga_error_name(status));
+        }
+    } else if (strcmp(hwv_str(expect, "error"), "invalid-options") == 0) {
+        if (status != TAMGA_ERR_HW_INVALID_OPTIONS) {
+            hwv_fail(file, name, "expected invalid-options, got %s", tamga_error_name(status));
+        }
+    } else {
+        const TamgaJson *reasons = tamga_json_object_get(expect, "reasons");
+
+        if (status != TAMGA_ERR_HW_NO_USABLE_SOURCE ||
+            report.count != tamga_json_array_len(reasons)) {
+            hwv_fail(file, name, "expected no-usable-source with %zu attempts, got %s with %zu",
+                     tamga_json_array_len(reasons), tamga_error_name(status), report.count);
+            return;
+        }
+        for (k = 0u; k < report.count; k++) {
+            const TamgaJson *want = tamga_json_array_at(reasons, k);
+
+            if (strcmp(tamga_hw_source_label(report.attempts[k].source), hwv_str(want, "source")) !=
+                    0 ||
+                strcmp(tamga_hw_reason_label(report.attempts[k].reason), hwv_str(want, "reason")) !=
+                    0) {
+                hwv_fail(file, name, "attempt %zu is %s/%s, want %s/%s", k,
+                         tamga_hw_source_label(report.attempts[k].source),
+                         tamga_hw_reason_label(report.attempts[k].reason), hwv_str(want, "source"),
+                         hwv_str(want, "reason"));
+            }
+        }
+    }
+}
+
+static int compare_names(const void *a, const void *b) {
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+TT_TEST(every_fake_tree_reads_as_the_vector_says) {
+    DIR *dir = opendir(TREE_DIR);
+    char *names[MAX_MANIFESTS];
+    size_t count = 0u;
+    size_t i;
+    size_t sources_checked = 0u;
+    size_t detects_checked = 0u;
+    struct dirent *entry;
+    char template_path[1024];
+    const char *tmp = getenv("TMPDIR");
+
+    TT_ASSERT_NOT_NULL(dir);
+    while ((entry = readdir(dir)) != NULL && count < MAX_MANIFESTS) {
+        size_t n = strlen(entry->d_name);
+
+        if (n > 5u && strcmp(entry->d_name + n - 5u, ".json") == 0) {
+            names[count] = (char *)malloc(n + 1u);
+            TT_ASSERT_NOT_NULL(names[count]);
+            memcpy(names[count], entry->d_name, n + 1u);
+            count++;
+        }
+    }
+    (void)closedir(dir);
+    TT_ASSERT(count > 0u);
+    qsort(names, count, sizeof(names[0]), compare_names);
+
+    (void)snprintf(template_path, sizeof(template_path), "%s/tamga-hwtree-XXXXXX",
+                   (tmp != NULL && tmp[0] != '\0') ? tmp : "/tmp");
+    for (i = 0u; i < count; i++) {
+        char path[1024];
+        char root_template[1100];
+        TamgaJson *manifest;
+        const TamgaJson *expect;
+        const TamgaJson *detect;
+        size_t k;
+
+        (void)snprintf(path, sizeof(path), "%s/%s", TREE_DIR, names[i]);
+        manifest = hwv_load_json_path(path);
+        if (manifest == NULL) {
+            hwv_fail(names[i], "?", "not readable");
+            free(names[i]);
+            continue;
+        }
+        (void)snprintf(root_template, sizeof(root_template), "%s", template_path);
+        if (mkdtemp(root_template) == NULL || !materialise(root_template, manifest)) {
+            hwv_fail(names[i], "?", "could not materialise the tree");
+            remove_tree(root_template);
+            tamga_json_free(manifest);
+            free(names[i]);
+            continue;
+        }
+
+        expect = tamga_json_object_get(manifest, "expect");
+        for (k = 0u; k < tamga_json_object_len(expect); k++) {
+            const char *label = tamga_json_object_key_at(expect, k);
+            tamga_hw_source source;
+            TamgaHwValue value;
+            tamga_hw_reason reason;
+
+            if (!hwv_source(label, &source)) {
+                hwv_fail(names[i], label, "unknown source label");
+                continue;
+            }
+            memset(&value, 0xA5, sizeof(value));
+            reason = tamga_hw_linux_read(root_template, source, &value);
+            hwv_check_result(names[i], label, "reader", reason, &value,
+                             tamga_json_object_value_at(expect, k));
+            sources_checked++;
+        }
+        detect = tamga_json_object_get(manifest, "detect");
+        for (k = 0u; k < tamga_json_array_len(detect); k++) {
+            run_detect(names[i], root_template, tamga_json_array_at(detect, k));
+            detects_checked++;
+        }
+        remove_tree(root_template);
+        tamga_json_free(manifest);
+        free(names[i]);
+    }
+    (void)printf("linux-tree: %zu manifests, %zu source checks, %zu detect checks\n", count,
+                 sources_checked, detects_checked);
+}
+
+/* --- failures the manifests cannot materialise -------------------------- */
+
+static bool put(const char *root, const char *relative, const char *text) {
+    return write_file(root, relative, (const unsigned char *)text, strlen(text));
+}
+
+/*
+ * EACCES and generic I/O errors are not in the shared vectors (a test may run as
+ * root, and a manifest cannot express them). They are built here instead:
+ * a mode-000 file, a directory where a file should be, and a file too big to
+ * be an identifier.
+ */
+TT_TEST(unreadable_and_broken_files_map_to_their_reasons) {
+    char root[1024];
+    char path[1100];
+    TamgaHwValue value;
+    const char *tmp = getenv("TMPDIR");
+    bool is_root = geteuid() == 0;
+    char *big;
+
+    (void)snprintf(root, sizeof(root), "%s/tamga-hwfail-XXXXXX",
+                   (tmp != NULL && tmp[0] != '\0') ? tmp : "/tmp");
+    TT_ASSERT_NOT_NULL(mkdtemp(root));
+
+    /* A directory where /etc/machine-id should be: the read fails with EISDIR. */
+    TT_ASSERT(make_dirs(root, "etc/machine-id"));
+    TT_ASSERT_EQ_INT(tamga_hw_linux_read(root, TAMGA_HW_SOURCE_OS_MACHINE_ID, &value),
+                     TAMGA_HW_REASON_IO_ERROR);
+
+    /* ... and the dbus copy still wins when it is usable (ordered fallback). */
+    TT_ASSERT(put(root, "var/lib/dbus/machine-id", "0123456789ABCDEF\n"));
+    TT_ASSERT_EQ_INT(tamga_hw_linux_read(root, TAMGA_HW_SOURCE_OS_MACHINE_ID, &value), TAMGA_HW_OK);
+    TT_ASSERT_EQ_STR(value.text, "0123456789abcdef");
+
+    /* A file larger than any identifier is io-error, never a prefix. */
+    big = (char *)malloc(8192u);
+    TT_ASSERT_NOT_NULL(big);
+    memset(big, 'a', 8191u);
+    big[8191] = '\0';
+    TT_ASSERT(put(root, "sys/class/dmi/id/product_serial", big));
+    free(big);
+    TT_ASSERT_EQ_INT(tamga_hw_linux_read(root, TAMGA_HW_SOURCE_SMBIOS_SERIAL, &value),
+                     TAMGA_HW_REASON_IO_ERROR);
+    TT_ASSERT(put(root, "sys/class/dmi/id/board_serial", "BOARD-1\n"));
+    /* The first EXISTING candidate decides the reason only when none is usable;
+     * here the second is, so it wins. */
+    TT_ASSERT_EQ_INT(tamga_hw_linux_read(root, TAMGA_HW_SOURCE_SMBIOS_SERIAL, &value), TAMGA_HW_OK);
+    TT_ASSERT_EQ_STR(value.text, "BOARD-1");
+
+    if (!is_root) {
+        /* A refused read is permission-denied, whether it is the whole answer ... */
+        TT_ASSERT(
+            put(root, "sys/class/dmi/id/product_uuid", "4c4c4544-0042-3510-8039-b7c04f594d32\n"));
+        (void)snprintf(path, sizeof(path), "%s/sys/class/dmi/id/product_uuid", root);
+        TT_ASSERT_EQ_INT(chmod(path, 0), 0);
+        TT_ASSERT_EQ_INT(tamga_hw_linux_read(root, TAMGA_HW_SOURCE_SMBIOS_SYSTEM_UUID, &value),
+                         TAMGA_HW_REASON_PERMISSION_DENIED);
+        TT_ASSERT_EQ_INT(value.len, 0);
+
+        /* ... or the first existing candidate's reason when no candidate is usable. */
+        (void)snprintf(path, sizeof(path), "%s/sys/class/dmi/id/product_serial", root);
+        TT_ASSERT_EQ_INT(unlink(path), 0);
+        TT_ASSERT(put(root, "sys/class/dmi/id/product_serial", "x\n"));
+        TT_ASSERT_EQ_INT(chmod(path, 0), 0);
+        (void)snprintf(path, sizeof(path), "%s/sys/class/dmi/id/board_serial", root);
+        TT_ASSERT_EQ_INT(unlink(path), 0);
+        TT_ASSERT(put(root, "sys/class/dmi/id/board_serial", "None\n"));
+        TT_ASSERT_EQ_INT(tamga_hw_linux_read(root, TAMGA_HW_SOURCE_SMBIOS_SERIAL, &value),
+                         TAMGA_HW_REASON_PERMISSION_DENIED);
+    } else {
+        (void)printf("running as root: the permission-denied cases are skipped\n");
+    }
+    remove_tree(root);
+}
+
+int main(void) {
+    TT_RUN(every_fake_tree_reads_as_the_vector_says);
+    TT_RUN(unreadable_and_broken_files_map_to_their_reasons);
+    return TT_SUMMARY();
+}
+
+#endif /* _WIN32 */

@@ -39,9 +39,6 @@
 #define TAMGA_HW_MAX_ADAPTER_BYTES (4u * 1024u * 1024u)
 #define TAMGA_HW_MAX_ADAPTERS 4096u
 #define TAMGA_HW_STORAGE_BUF 4096u
-/* STORAGE_DEVICE_DESCRIPTOR up to and including RawPropertiesLength: contract 3.3. */
-#define TAMGA_HW_DESCRIPTOR_HEADER 36u
-#define TAMGA_HW_MAC_LEN 6u
 
 static tamga_hw_reason tamga_hw_win_reason(DWORD err) {
     switch (err) {
@@ -147,11 +144,10 @@ static tamga_hw_reason tamga_hw_win_system_disk(DWORD *disk_number) {
     /* VOLUME_DISK_EXTENTS ends in a one-element array that is really
      * NumberOfDiskExtents long, so the buffer is sized for many. */
     DWORD64 storage[TAMGA_HW_EXTENTS_QWORDS];
-    VOLUME_DISK_EXTENTS *extents = (VOLUME_DISK_EXTENTS *)storage;
     DWORD returned = 0;
     DWORD length;
-    DWORD i;
-    DWORD lowest;
+    uint32_t lowest = 0u;
+    tamga_hw_reason reason;
     HANDLE handle;
 
     length = GetSystemDirectoryW(system_dir, (UINT)(sizeof(system_dir) / sizeof(system_dir[0])));
@@ -171,26 +167,19 @@ static tamga_hw_reason tamga_hw_win_system_disk(DWORD *disk_number) {
                          (DWORD)sizeof(storage), &returned, NULL)) {
         /* ERROR_MORE_DATA (a volume spanning more disks than the buffer holds)
          * is an error rather than a guess at which disk is lowest. */
-        tamga_hw_reason reason = tamga_hw_win_reason(GetLastError());
+        reason = tamga_hw_win_reason(GetLastError());
         (void)CloseHandle(handle);
         return reason;
     }
     (void)CloseHandle(handle);
 
-    if (returned < offsetof(VOLUME_DISK_EXTENTS, Extents) || extents->NumberOfDiskExtents == 0u ||
-        extents->NumberOfDiskExtents > TAMGA_HW_MAX_EXTENTS ||
-        returned < offsetof(VOLUME_DISK_EXTENTS, Extents) +
-                       (size_t)extents->NumberOfDiskExtents * sizeof(DISK_EXTENT)) {
-        return TAMGA_HW_REASON_MISSING;
+    /* The count and every extent are checked against `returned`. */
+    reason = tamga_hw_disk_extents_lowest((const unsigned char *)storage,
+                                          (returned > sizeof(storage)) ? 0u : returned, &lowest);
+    if (reason == TAMGA_HW_OK) {
+        *disk_number = lowest;
     }
-    lowest = extents->Extents[0].DiskNumber;
-    for (i = 1u; i < extents->NumberOfDiskExtents; i++) {
-        if (extents->Extents[i].DiskNumber < lowest) {
-            lowest = extents->Extents[i].DiskNumber;
-        }
-    }
-    *disk_number = lowest;
-    return TAMGA_HW_OK;
+    return reason;
 }
 
 static tamga_hw_reason tamga_hw_win_boot_disk_serial(TamgaHwValue *out) {
@@ -199,13 +188,9 @@ static tamga_hw_reason tamga_hw_win_boot_disk_serial(TamgaHwValue *out) {
     STORAGE_PROPERTY_QUERY query;
     DWORD64 storage[TAMGA_HW_STORAGE_BUF / sizeof(DWORD64)];
     unsigned char *bytes = (unsigned char *)storage;
-    const STORAGE_DEVICE_DESCRIPTOR *descriptor = (const STORAGE_DEVICE_DESCRIPTOR *)storage;
     DWORD returned = 0;
-    DWORD offset;
     HANDLE handle;
     tamga_hw_reason reason;
-    size_t room;
-    size_t serial_len;
     int written;
 
     reason = tamga_hw_win_system_disk(&disk);
@@ -236,49 +221,15 @@ static tamga_hw_reason tamga_hw_win_boot_disk_serial(TamgaHwValue *out) {
     }
     (void)CloseHandle(handle);
 
-    if (returned < TAMGA_HW_DESCRIPTOR_HEADER || returned > sizeof(storage)) {
-        tamga_secure_zero(storage, sizeof(storage));
-        return TAMGA_HW_REASON_MISSING;
-    }
-    offset = descriptor->SerialNumberOffset;
-    /* 0 means "no serial", and an offset inside the header is not a string.
-     * Anything at or past the bytes returned is a driver handing back an offset
-     * it did not fill (some use 0xFFFFFFFF). */
-    if (offset < TAMGA_HW_DESCRIPTOR_HEADER || (size_t)offset >= returned) {
-        tamga_secure_zero(storage, sizeof(storage));
-        return TAMGA_HW_REASON_MISSING;
-    }
-    room = (size_t)returned - (size_t)offset;
-    serial_len = 0u;
-    while (serial_len < room && bytes[offset + serial_len] != 0u) {
-        serial_len++;
-    }
-    if (serial_len == room) {
-        /* No terminator inside what was returned. */
-        tamga_secure_zero(storage, sizeof(storage));
-        return TAMGA_HW_REASON_MISSING;
-    }
-    /* The string is used exactly as returned: a driver that byte-swaps ATA
-     * serials is not corrected for, so every SDK agrees with the vectors rather
-     * than with the drive's label. */
-    reason = tamga_hw_normalise(TAMGA_HW_KIND_SERIAL, bytes + offset, serial_len, out);
+    /* The parser checks every offset against `returned`, the bytes the driver
+     * actually filled. */
+    reason = tamga_hw_storage_descriptor_serial(bytes, (returned > sizeof(storage)) ? 0u : returned,
+                                                out);
     tamga_secure_zero(storage, sizeof(storage));
     return reason;
 }
 
 /* --- permanent-mac ------------------------------------------------------ */
-
-static bool tamga_hw_win_mac_is_filler(const unsigned char *mac) {
-    unsigned char all_zero = 0u;
-    unsigned char all_ff = 0xFFu;
-    size_t i;
-
-    for (i = 0u; i < TAMGA_HW_MAC_LEN; i++) {
-        all_zero = (unsigned char)(all_zero | mac[i]);
-        all_ff = (unsigned char)(all_ff & mac[i]);
-    }
-    return all_zero == 0u || all_ff == 0xFFu;
-}
 
 static tamga_hw_reason tamga_hw_win_adapters(IP_ADAPTER_ADDRESSES **out_list, ULONG *out_size) {
     ULONG size = 15000u;
@@ -314,8 +265,7 @@ static tamga_hw_reason tamga_hw_win_permanent_mac(TamgaHwValue *out) {
     IP_ADAPTER_ADDRESSES *list = NULL;
     ULONG list_size = 0;
     const IP_ADAPTER_ADDRESSES *cursor;
-    const IP_ADAPTER_ADDRESSES *best = NULL;
-    unsigned char mac[TAMGA_HW_MAC_LEN];
+    TamgaHwAdapterPick pick;
     unsigned count = 0u;
     tamga_hw_reason reason;
 
@@ -323,28 +273,16 @@ static tamga_hw_reason tamga_hw_win_permanent_mac(TamgaHwValue *out) {
     if (reason != TAMGA_HW_OK) {
         return reason;
     }
+    tamga_hw_adapter_pick_init(&pick);
     for (cursor = list; cursor != NULL && count < TAMGA_HW_MAX_ADAPTERS;
          cursor = cursor->Next, count++) {
-        /* Ethernet and 802.11 only; loopback and tunnel types never match. */
-        if ((cursor->IfType != IF_TYPE_ETHERNET_CSMACD && cursor->IfType != IF_TYPE_IEEE80211) ||
-            cursor->PhysicalAddressLength != TAMGA_HW_MAC_LEN || cursor->AdapterName == NULL ||
-            tamga_hw_win_mac_is_filler(cursor->PhysicalAddress)) {
-            continue;
-        }
-        /* The adapter GUID, not IfIndex: the index is not stable across boots.
-         * strcmp compares as unsigned char. */
-        if (best == NULL || strcmp(cursor->AdapterName, best->AdapterName) < 0) {
-            best = cursor;
-        }
+        /* The selection rule (types, address, bytewise name order) lives in the
+         * portable parser, where it is tested on every platform. */
+        tamga_hw_adapter_consider(&pick, cursor->AdapterName, (uint32_t)cursor->IfType,
+                                  cursor->PhysicalAddress, (size_t)cursor->PhysicalAddressLength);
     }
-    if (best == NULL) {
-        tamga_secure_free(list, list_size);
-        return TAMGA_HW_REASON_MISSING;
-    }
-    memcpy(mac, best->PhysicalAddress, sizeof(mac));
+    reason = tamga_hw_adapter_pick_finish(&pick, out);
     tamga_secure_free(list, list_size);
-    reason = tamga_hw_normalise(TAMGA_HW_KIND_MAC_BYTES, mac, sizeof(mac), out);
-    tamga_secure_zero(mac, sizeof(mac));
     return reason;
 }
 

@@ -20,6 +20,16 @@ tamga_add_test(test_unit_fingerprint fingerprint_test.c)
 tamga_add_test(test_unit_hw_detect hw_detect_test.c)
 tamga_add_test(test_unit_hw_metadata hw_metadata_test.c)
 tamga_add_test(test_unit_hw_smbios hw_smbios_test.c)
+tamga_add_test(test_unit_hw_vectors hw_vectors_test.c)
+
+# The fake-tree test needs symlink, mkdtemp and lstat, which glibc hides under a
+# strict -std=c11 (the same reason hw_linux.c gets this definition).
+tamga_add_test(test_unit_hw_linux_tree hw_linux_tree_test.c)
+target_compile_definitions(test_unit_hw_linux_tree PRIVATE _XOPEN_SOURCE=700)
+if(APPLE)
+    # Apple declares mkdtemp only at its full feature level.
+    target_compile_definitions(test_unit_hw_linux_tree PRIVATE _DARWIN_C_SOURCE)
+endif()
 
 # Whitebox: the component comparator is static, and its two most dangerous
 # properties -- unsigned byte order and the prefix tiebreak -- are unreachable

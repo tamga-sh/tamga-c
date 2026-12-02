@@ -689,6 +689,15 @@ that are easy to break:
   checked against the buffer actually received; `tests/fuzz/smbios_fuzz.c`
   drives the walker and the header split.
 
+The shared vectors live in `tests/fixtures/hardware-fingerprint/`, a byte-for-byte
+copy (see its `PROVENANCE.md`; verify with `shasum -a 256 -c MANIFEST.sha256`).
+**Never edit them**: a change bumps the scheme string and needs the plan owner.
+`tests/unit/hw_vectors_test.c` and `hw_linux_tree_test.c` iterate the files, so a
+new case needs no test edit; the Linux trees are skipped on Windows (symlinks, `:`
+in names). The Windows SMBIOS walker and buffer parsers (`hw_smbios.c`,
+`hw_winbuf.c`) are portable on purpose, so they run on every OS and under the
+fuzzer; `tests/fuzz/corpus/smbios/` is those vectors as bytes.
+
 ### The permission a licence key has decides which read route works
 
 `Role::LicenseToken::default_permissions()` (`shared/authz/mod.rs`) is the

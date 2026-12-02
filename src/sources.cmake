@@ -27,6 +27,7 @@ set(TAMGA_SOURCES
     src/util/hw_normalise.c
     src/util/hw_udev.c
     src/util/hw_smbios.c
+    src/util/hw_winbuf.c
     src/util/hw_linux.c
 
     # --- crypto: hashes, MAC, KDF ------------------------------------

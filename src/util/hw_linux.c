@@ -375,9 +375,9 @@ static tamga_hw_reason tamga_hw_chain_step(char *devdir, bool *physical) {
 }
 
 static tamga_hw_reason tamga_hw_resolve_physical_disk(char *devdir) {
-    int depth;
+    int hops = 0;
 
-    for (depth = 0; depth < TAMGA_HW_MAX_STACK_DEPTH; depth++) {
+    for (;;) {
         bool physical = false;
         tamga_hw_reason reason = tamga_hw_chain_step(devdir, &physical);
 
@@ -387,8 +387,12 @@ static tamga_hw_reason tamga_hw_resolve_physical_disk(char *devdir) {
         if (physical) {
             return TAMGA_HW_OK;
         }
+        /* One hop per partition-to-disk or dm/md-to-slave step; finding the disk
+         * is not a hop. More than the bound is a loop or an absurd stack. */
+        if (++hops > TAMGA_HW_MAX_STACK_DEPTH) {
+            return TAMGA_HW_REASON_IO_ERROR;
+        }
     }
-    return TAMGA_HW_REASON_IO_ERROR;
 }
 
 /* "nvme<N>n<M>" (digits only) -> "nvme<N>". Multipath names such as nvme0c1n1
