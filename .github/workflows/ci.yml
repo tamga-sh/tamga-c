@@ -96,6 +96,19 @@ jobs:
       # fails on a crash, an unstable result or a malformed line, not on the
       # absence of a hardware id. Runs on all three operating systems because
       # each has its own native reader (Win32, IOKit, sysfs).
+      # Windows runner VMs vary: some disk descriptors carry no serial, so
+      # boot-disk-serial is not asserted to read there. This test makes the same two
+      # native calls itself and requires either a fingerprint equal to one recomputed
+      # from the descriptor's own bytes, or the reason those bytes call for. It prints
+      # numbers only (no serial, no hash), so the log shows what each runner had.
+      - name: Windows boot-disk-serial, checked against the descriptor
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -eu
+          EXE=$(find build -name 'test_unit_hw_windows_disk.exe' | head -1)
+          "$EXE"
+
       - name: Hardware fingerprint smoke test
         shell: bash
         run: |
@@ -113,12 +126,14 @@ jobs:
           # The sources that must read on each runner are the ones its CI log
           # showed reading; every other source is printed, not asserted.
           # Evidence: windows-latest read smbios-system-uuid, smbios-serial,
-          # boot-disk-serial, permanent-mac and os-machine-id; macos-15 read
+          # permanent-mac and os-machine-id (and boot-disk-serial on the VMs whose
+          # disk descriptor carries a serial; others have none, so that one is
+          # checked structurally by test_unit_hw_windows_disk instead); macos-15 read
           # platform-uuid and smbios-serial; ubuntu-latest read boot-disk-serial,
           # permanent-mac and os-machine-id (its SMBIOS files are root-only, so
           # those two report permission-denied and are not asserted).
           case "${{ runner.os }}" in
-            Windows) EXPECTED="smbios-system-uuid smbios-serial boot-disk-serial permanent-mac os-machine-id" ;;
+            Windows) EXPECTED="smbios-system-uuid smbios-serial permanent-mac os-machine-id" ;;
             macOS) EXPECTED="platform-uuid smbios-serial" ;;
             *) EXPECTED="boot-disk-serial permanent-mac os-machine-id" ;;
           esac

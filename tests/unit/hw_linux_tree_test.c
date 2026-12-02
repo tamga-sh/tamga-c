@@ -459,8 +459,8 @@ TT_TEST(unreadable_and_broken_files_map_to_their_reasons) {
 
 /*
  * Contract 3.3 and 3.8, literally: ENOENT is missing, EACCES is permission-denied,
- * every other errno is io-error -- EPERM too. (ENOTDIR is the missing file it
- * amounts to.) The reason also reports the code for the failures that have one.
+ * every other errno is io-error -- EPERM and ENOTDIR too. The reason also reports the code for the
+ * failures that have one.
  */
 TT_TEST(the_errno_mapping_follows_the_contract) {
     TamgaHwValue value;
@@ -468,7 +468,7 @@ TT_TEST(the_errno_mapping_follows_the_contract) {
     const char *tmp = getenv("TMPDIR");
 
     TT_ASSERT_EQ_INT(tamga_hw_linux_errno_reason(ENOENT), TAMGA_HW_REASON_MISSING);
-    TT_ASSERT_EQ_INT(tamga_hw_linux_errno_reason(ENOTDIR), TAMGA_HW_REASON_MISSING);
+    TT_ASSERT_EQ_INT(tamga_hw_linux_errno_reason(ENOTDIR), TAMGA_HW_REASON_IO_ERROR);
     TT_ASSERT_EQ_INT(tamga_hw_linux_errno_reason(EACCES), TAMGA_HW_REASON_PERMISSION_DENIED);
     TT_ASSERT_EQ_INT(tamga_hw_linux_errno_reason(EPERM), TAMGA_HW_REASON_IO_ERROR);
     TT_ASSERT_EQ_INT(tamga_hw_linux_errno_reason(EIO), TAMGA_HW_REASON_IO_ERROR);

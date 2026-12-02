@@ -228,6 +228,30 @@ tamga_hw_reason tamga_hw_linux_errno_reason(int err);
 
 #if defined(_WIN32)
 tamga_hw_reason tamga_hw_windows_read(tamga_hw_source source, TamgaHwValue *out);
+
+/*
+ * The structural facts behind boot-disk-serial on this machine, for a test that
+ * must tell "this disk has no serial" from "the reader failed to read one": every
+ * field but `serial` is a number. `serial` is the raw string in the descriptor
+ * (heap, NUL-terminated) for the caller to hash; it is never printed, and
+ * tamga_hw_disk_probe_wipe() wipes and frees it.
+ */
+typedef struct TamgaHwDiskProbe {
+    bool volume_ok;         /* the extents call and its parse worked */
+    bool descriptor_ok;     /* the descriptor query worked */
+    tamga_hw_reason failed; /* reason of the step that failed, or TAMGA_HW_OK */
+    int os_error;           /* its OS code, 0 when none */
+    uint32_t disk_number;
+    uint32_t returned;        /* bytes the driver returned */
+    uint32_t descriptor_size; /* the descriptor's own Size field */
+    uint32_t serial_offset;   /* SerialNumberOffset; 0 means the disk has no serial */
+    uint32_t bus_type;
+    unsigned char *serial; /* raw serial string, or NULL */
+    size_t serial_len;
+} TamgaHwDiskProbe;
+
+bool tamga_hw_disk_probe(TamgaHwDiskProbe *probe);
+void tamga_hw_disk_probe_wipe(TamgaHwDiskProbe *probe);
 #endif
 #if defined(__APPLE__)
 tamga_hw_reason tamga_hw_macos_read(tamga_hw_source source, TamgaHwValue *out);

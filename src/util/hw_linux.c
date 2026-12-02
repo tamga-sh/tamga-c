@@ -66,10 +66,8 @@ static TAMGA_THREAD_LOCAL int tamga_hw_last_os_error;
 
 /*
  * Contract 3.3 and 3.8, literally: ENOENT is `missing`, EACCES is
- * `permission-denied`, and every other errno is `io-error` -- EPERM included,
- * which the contract does not name. ENOTDIR (a path component that is not a
- * directory, so the file cannot exist at that path) is treated as the missing
- * file it amounts to.
+ * `permission-denied`, and every other errno is `io-error` -- EPERM and ENOTDIR
+ * included, which the contract does not name.
  */
 tamga_hw_reason tamga_hw_linux_errno_reason(int err) {
     switch (err) {
@@ -77,7 +75,6 @@ tamga_hw_reason tamga_hw_linux_errno_reason(int err) {
         tamga_hw_last_os_error = err;
         return TAMGA_HW_REASON_PERMISSION_DENIED;
     case ENOENT:
-    case ENOTDIR:
         return TAMGA_HW_REASON_MISSING;
     default:
         tamga_hw_last_os_error = err;
@@ -125,7 +122,7 @@ static void tamga_hw_trim_span(const unsigned char *buf, size_t len, size_t *sta
  * Reads a whole file into `buf` (a TamgaBuf, which wipes whatever it releases).
  * `max_bytes` bounds it (a larger file is io-error, never a prefix); 0 means no
  * limit, which only the mountinfo and the udev record use. `*absent` is set when
- * the file does not exist at all (ENOENT, ENOTDIR): the ordered fallbacks of
+ * the file does not exist at all (ENOENT): the ordered fallbacks of
  * contract 3.3 skip such a candidate and keep the reason of the first one that
  * does exist. The caller frees `buf` with tamga_buf_free() on every path.
  */
@@ -140,7 +137,7 @@ static tamga_hw_reason tamga_hw_read_file_dyn(const char *path, size_t max_bytes
     if (fd < 0) {
         int err = errno;
         if (absent != NULL) {
-            *absent = (err == ENOENT || err == ENOTDIR);
+            *absent = (err == ENOENT);
         }
         return tamga_hw_linux_errno_reason(err);
     }

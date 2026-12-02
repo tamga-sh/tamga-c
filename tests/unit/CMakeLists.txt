@@ -21,6 +21,12 @@ tamga_add_test(test_unit_hw_detect hw_detect_test.c)
 tamga_add_test(test_unit_hw_metadata hw_metadata_test.c)
 tamga_add_test(test_unit_hw_smbios hw_smbios_test.c)
 tamga_add_test(test_unit_hw_vectors hw_vectors_test.c)
+
+# Windows only: boot-disk-serial against the real machine's disk descriptor.
+tamga_add_test(test_unit_hw_windows_disk hw_windows_disk_test.c)
+if(WIN32 AND TAMGA_HARDWARE_FINGERPRINT)
+    target_compile_definitions(test_unit_hw_windows_disk PRIVATE TAMGA_TEST_WINDOWS_DISK=1)
+endif()
 tamga_add_test(test_unit_hw_redaction hw_redaction_test.c)
 
 # The fake-tree test needs symlink, mkdtemp and lstat, which glibc hides under a

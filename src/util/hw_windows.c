@@ -48,6 +48,8 @@
 #define TAMGA_HW_MAX_ADAPTER_BYTES (4u * 1024u * 1024u)
 #define TAMGA_HW_MAX_ADAPTERS 4096u
 #define TAMGA_HW_STORAGE_BUF 4096u
+/* STORAGE_DEVICE_DESCRIPTOR up to and including RawPropertiesLength. */
+#define TAMGA_HW_DESCRIPTOR_HEADER_BYTES 36u
 
 /* The OS code behind the last io-error or permission-denied this thread produced,
  * so it rides along with the reason (contract 3.8). A number, never a path. */
@@ -194,21 +196,18 @@ static tamga_hw_reason tamga_hw_win_system_disk(DWORD *disk_number) {
     return reason;
 }
 
-static tamga_hw_reason tamga_hw_win_boot_disk_serial(TamgaHwValue *out) {
-    DWORD disk = 0;
+/*
+ * Queries the storage descriptor of physical disk `disk` into `storage`. Used by
+ * the reader and by the structural probe below, so both look at the same bytes.
+ */
+static tamga_hw_reason tamga_hw_win_descriptor(DWORD disk, void *storage, DWORD capacity,
+                                               DWORD *returned) {
     wchar_t device[48];
     STORAGE_PROPERTY_QUERY query;
-    DWORD64 storage[TAMGA_HW_STORAGE_BUF / sizeof(DWORD64)];
-    unsigned char *bytes = (unsigned char *)storage;
-    DWORD returned = 0;
     HANDLE handle;
-    tamga_hw_reason reason;
+    tamga_hw_reason reason = TAMGA_HW_OK;
     int written;
 
-    reason = tamga_hw_win_system_disk(&disk);
-    if (reason != TAMGA_HW_OK) {
-        return reason;
-    }
     written = swprintf(device, sizeof(device) / sizeof(device[0]), L"\\\\.\\PhysicalDrive%lu",
                        (unsigned long)disk);
     if (written < 0) {
@@ -222,24 +221,101 @@ static tamga_hw_reason tamga_hw_win_boot_disk_serial(TamgaHwValue *out) {
     memset(&query, 0, sizeof(query));
     query.PropertyId = StorageDeviceProperty;
     query.QueryType = PropertyStandardQuery;
-    memset(storage, 0, sizeof(storage));
-    /* SAFETY: the output buffer is `sizeof(storage)` bytes and that is the size
-     * passed; the input is a fully initialised query of its true size. */
+    memset(storage, 0, capacity);
+    /* SAFETY: the output buffer is `capacity` bytes and that is the size passed;
+     * the input is a fully initialised query of its true size. */
     if (!DeviceIoControl(handle, IOCTL_STORAGE_QUERY_PROPERTY, &query, (DWORD)sizeof(query),
-                         storage, (DWORD)sizeof(storage), &returned, NULL)) {
+                         storage, capacity, returned, NULL)) {
         reason = tamga_hw_win_reason(GetLastError());
-        (void)CloseHandle(handle);
-        tamga_secure_zero(storage, sizeof(storage));
-        return reason;
+        tamga_secure_zero(storage, capacity);
     }
     (void)CloseHandle(handle);
+    return reason;
+}
+
+static tamga_hw_reason tamga_hw_win_boot_disk_serial(TamgaHwValue *out) {
+    DWORD disk = 0;
+    DWORD64 storage[TAMGA_HW_STORAGE_BUF / sizeof(DWORD64)];
+    DWORD returned = 0;
+    tamga_hw_reason reason;
+
+    reason = tamga_hw_win_system_disk(&disk);
+    if (reason != TAMGA_HW_OK) {
+        return reason;
+    }
+    reason = tamga_hw_win_descriptor(disk, storage, (DWORD)sizeof(storage), &returned);
+    if (reason != TAMGA_HW_OK) {
+        return reason;
+    }
 
     /* The parser checks every offset against `returned`, the bytes the driver
      * actually filled. */
-    reason = tamga_hw_storage_descriptor_serial(bytes, (returned > sizeof(storage)) ? 0u : returned,
-                                                out);
+    reason = tamga_hw_storage_descriptor_serial((const unsigned char *)storage,
+                                                (returned > sizeof(storage)) ? 0u : returned, out);
     tamga_secure_zero(storage, sizeof(storage));
     return reason;
+}
+
+void tamga_hw_disk_probe_wipe(TamgaHwDiskProbe *probe) {
+    if (probe->serial != NULL) {
+        tamga_secure_free(probe->serial, probe->serial_len + 1u);
+    }
+    memset(probe, 0, sizeof(*probe));
+}
+
+/*
+ * The structural facts behind boot-disk-serial, gathered through the same two
+ * calls the reader makes. A runner VM may have a disk descriptor with NO serial
+ * (SerialNumberOffset 0): the source is then rightly `missing`, and this is how a
+ * test tells that apart from a reader that failed to read one that is there. Every
+ * field is a number; the serial bytes, when there are any, are the raw string the
+ * descriptor holds, for the caller to hash and wipe -- never to print.
+ */
+bool tamga_hw_disk_probe(TamgaHwDiskProbe *probe) {
+    DWORD64 storage[TAMGA_HW_STORAGE_BUF / sizeof(DWORD64)];
+    DWORD returned = 0;
+    DWORD disk = 0;
+    const STORAGE_DEVICE_DESCRIPTOR *descriptor = (const STORAGE_DEVICE_DESCRIPTOR *)storage;
+    const unsigned char *bytes = (const unsigned char *)storage;
+
+    memset(probe, 0, sizeof(*probe));
+    tamga_hw_last_os_error = 0;
+    probe->failed = tamga_hw_win_system_disk(&disk);
+    if (probe->failed != TAMGA_HW_OK) {
+        probe->os_error = tamga_hw_last_os_error;
+        return false;
+    }
+    probe->volume_ok = true;
+    probe->disk_number = (uint32_t)disk;
+    probe->failed = tamga_hw_win_descriptor(disk, storage, (DWORD)sizeof(storage), &returned);
+    if (probe->failed != TAMGA_HW_OK) {
+        probe->os_error = tamga_hw_last_os_error;
+        return false;
+    }
+    probe->descriptor_ok = true;
+    probe->returned = (uint32_t)returned;
+    if (returned >= TAMGA_HW_DESCRIPTOR_HEADER_BYTES && returned <= sizeof(storage)) {
+        size_t end;
+
+        probe->descriptor_size = (uint32_t)descriptor->Size;
+        probe->serial_offset = (uint32_t)descriptor->SerialNumberOffset;
+        probe->bus_type = (uint32_t)descriptor->BusType;
+        if (probe->serial_offset >= TAMGA_HW_DESCRIPTOR_HEADER_BYTES &&
+            probe->serial_offset < returned) {
+            for (end = probe->serial_offset; end < returned && bytes[end] != 0u; end++) {
+            }
+            if (end < returned) {
+                probe->serial_len = end - probe->serial_offset;
+                probe->serial = (unsigned char *)tamga_malloc(probe->serial_len + 1u);
+                if (probe->serial != NULL) {
+                    memcpy(probe->serial, bytes + probe->serial_offset, probe->serial_len);
+                    probe->serial[probe->serial_len] = 0u;
+                }
+            }
+        }
+    }
+    tamga_secure_zero(storage, sizeof(storage));
+    return true;
 }
 
 /* --- permanent-mac ------------------------------------------------------ */
