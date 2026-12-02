@@ -684,6 +684,14 @@ that are easy to break:
   given to that one file by `tamga_configure_hardware()` per target directory.
   Any target that compiles the file must call that function. Do not put the
   `#define` back in the source: its reserved spelling is a clang-tidy finding.
+- **A result's claim is bound to its value.** `tamga_hw_fingerprint.binding`
+  covers value, source and strength; `tamga_hw_activation_options()` refuses a
+  struct that detect did not produce or that was edited afterwards, so the
+  `metadata.fingerprint` claim cannot go stale. Tests that build one by hand call
+  `tamga_hw_fingerprint_bind()`.
+- **No size limit on what the disk walk reads** (mountinfo, the udev record):
+  a cap silently drops a busy host to a weaker source. Fields are split on the
+  ASCII space byte only. Every maj:min is validated before it becomes a path.
 - **Firmware and kernel bytes are untrusted.** Every offset and length in the
   SMBIOS walker, the `RSMB` header, the storage descriptor and the sysfs walk is
   checked against the buffer actually received; `tests/fuzz/smbios_fuzz.c`

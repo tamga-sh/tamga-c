@@ -8,6 +8,7 @@
 
 #include "mock_transport.h"
 #include "tamga_error.h"
+#include "util/hw_internal.h"
 
 static const char ACCOUNT[] = "01926b3e-0000-7000-8000-0000000000aa";
 static const char LICENSE_ID[] = "01926b3e-0000-7000-8000-000000000001";
@@ -32,6 +33,7 @@ static tamga_hw_fingerprint make_fp(void) {
     memset(fp.value, 'b', TAMGA_FINGERPRINT_LENGTH);
     fp.source = TAMGA_HW_SOURCE_BOOT_DISK_SERIAL;
     fp.strength = TAMGA_HW_STRENGTH_HARDWARE;
+    tamga_hw_fingerprint_bind(&fp);
     return fp;
 }
 
@@ -239,6 +241,25 @@ TT_TEST(an_unfilled_fingerprint_is_refused_before_any_request) {
     tamga_client_free(client);
 }
 
+TT_TEST(an_edited_fingerprint_is_refused_before_any_request) {
+    MockTransport mock;
+    TamgaClient *client;
+    tamga_hw_fingerprint fp = make_fp();
+    TamgaResponse *response = NULL;
+
+    mock_reset(&mock);
+    client = make_client(ACCOUNT, &mock);
+    TT_ASSERT_NOT_NULL(client);
+
+    fp.source = TAMGA_HW_SOURCE_SMBIOS_SYSTEM_UUID; /* the claim no longer matches the value */
+    TT_ASSERT_EQ_INT(
+        tamga_client_activate_machine_hw(client, LICENSE_ID, &fp, NULL, NULL, true, &response),
+        TAMGA_ERR_INVALID_FINGERPRINT_COMPONENT);
+    TT_ASSERT_NULL(response);
+    TT_ASSERT_EQ_SIZE(mock.call_count, 0u);
+    tamga_client_free(client);
+}
+
 int main(void) {
     TT_RUN(detect_uses_the_clients_account_id_as_the_namespace);
     TT_RUN(detect_refuses_a_client_created_with_a_slug);
@@ -249,5 +270,6 @@ int main(void) {
     TT_RUN(the_idempotent_activation_records_a_custom_fingerprint_too);
     TT_RUN(a_reserved_key_collision_fails_before_any_request);
     TT_RUN(an_unfilled_fingerprint_is_refused_before_any_request);
+    TT_RUN(an_edited_fingerprint_is_refused_before_any_request);
     return TT_SUMMARY();
 }

@@ -428,19 +428,38 @@ TT_TEST(unreadable_and_broken_files_map_to_their_reasons) {
 
 /* --- no size limit on the files the disk walk reads ---------------------- */
 
-/* A plain disk, with the mountinfo and the udev record supplied by the caller. */
-static bool build_plain_disk(const char *root, const char *mountinfo, size_t mountinfo_len,
-                             const char *udev, size_t udev_len) {
+/*
+ * A disk called `disk` (devices/pci0/block/<disk>, number 8:0) with the mountinfo
+ * and the udev record supplied by the caller. `dev_text` is the content of the
+ * disk's own `dev` file. A NULL udev record means none.
+ */
+static bool build_disk(const char *root, const char *disk, const char *dev_text,
+                       const char *mountinfo, size_t mountinfo_len, const char *udev,
+                       size_t udev_len) {
     char path[2048];
+    char rel[512];
 
-    if (!make_dirs(root, "sys/devices/pci0/block/sda") || !make_dirs(root, "sys/dev/block") ||
-        !put(root, "sys/devices/pci0/block/sda/dev", "8:0\n") ||
-        !write_file(root, "proc/self/mountinfo", (const unsigned char *)mountinfo, mountinfo_len) ||
+    (void)snprintf(rel, sizeof(rel), "sys/devices/pci0/block/%s", disk);
+    if (!make_dirs(root, rel) || !make_dirs(root, "sys/dev/block")) {
+        return false;
+    }
+    (void)snprintf(rel, sizeof(rel), "sys/devices/pci0/block/%s/dev", disk);
+    if (!put(root, rel, dev_text) ||
+        !write_file(root, "proc/self/mountinfo", (const unsigned char *)mountinfo, mountinfo_len)) {
+        return false;
+    }
+    if (udev != NULL &&
         !write_file(root, "run/udev/data/b8:0", (const unsigned char *)udev, udev_len)) {
         return false;
     }
     (void)snprintf(path, sizeof(path), "%s/sys/dev/block/8:0", root);
-    return symlink("../../devices/pci0/block/sda", path) == 0;
+    (void)snprintf(rel, sizeof(rel), "../../devices/pci0/block/%s", disk);
+    return symlink(rel, path) == 0;
+}
+
+static bool build_plain_disk(const char *root, const char *mountinfo, size_t mountinfo_len,
+                             const char *udev, size_t udev_len) {
+    return build_disk(root, "sda", "8:0\n", mountinfo, mountinfo_len, udev, udev_len);
 }
 
 /* Appends `count` ordinary mount lines (none of them the root) to a malloc'd text. */
@@ -565,11 +584,214 @@ TT_TEST(a_udev_record_of_hundreds_of_kilobytes_still_yields_its_serial) {
     remove_tree(root);
 }
 
+static tamga_hw_reason linux_reader_for_ro(void *ctx, tamga_hw_source source, TamgaHwValue *out) {
+    return tamga_hw_linux_read(*(const char *const *)ctx, source, out);
+}
+
+/* --- mountinfo fields are split on the ASCII space byte and nothing else ---- */
+
+/*
+ * mountinfo escapes only space, tab, newline and backslash, so any other byte
+ * -- a non-breaking space (U+00A0), a Unicode line or paragraph separator, a NEL
+ * -- is part of a path and must not split a field. A reader that split on
+ * "whitespace" in the Unicode or locale sense would miscount the fields of such a
+ * line, miss the root mount, and silently fall through to a weaker source.
+ */
+TT_TEST(mountinfo_fields_split_on_the_ascii_space_byte_only) {
+    static const char *const paths[] = {
+        "/a\xC2\xA0"
+        "b", /* U+00A0 NO-BREAK SPACE */
+        "/a\xE2\x80\xA8"
+        "b", /* U+2028 LINE SEPARATOR */
+        "/a\xE2\x80\xA9"
+        "b", /* U+2029 PARAGRAPH SEPARATOR */
+        "/a\xC2\x85"
+        "b", /* U+0085 NEL */
+        "/a\xE3\x80\x80"
+        "b", /* U+3000 IDEOGRAPHIC SPACE */
+        "/a\x0b"
+        "b", /* VT, which isspace() accepts */
+        "/a\x0c"
+        "b", /* FF */
+        "/a\r"
+        "b",        /* a lone CR */
+        "/a\\040b", /* an escaped space, as the kernel writes it */
+    };
+    size_t i;
+
+    for (i = 0u; i < sizeof(paths) / sizeof(paths[0]); i++) {
+        char root[1024];
+        char line[256];
+        const char *tmp = getenv("TMPDIR");
+        TamgaHwValue value;
+        int n = snprintf(line, sizeof(line), "36 35 8:0 %s / rw - ext4 /dev/sda1 rw\n", paths[i]);
+
+        (void)snprintf(root, sizeof(root), "%s/tamga-hwsplit-XXXXXX",
+                       (tmp != NULL && tmp[0] != '\0') ? tmp : "/tmp");
+        TT_ASSERT_NOT_NULL(mkdtemp(root));
+        TT_ASSERT(build_plain_disk(root, line, (size_t)n, "E:ID_SERIAL_SHORT=SN-SPLIT\n",
+                                   strlen("E:ID_SERIAL_SHORT=SN-SPLIT\n")));
+        TT_ASSERT_EQ_INT(tamga_hw_linux_read(root, TAMGA_HW_SOURCE_BOOT_DISK_SERIAL, &value),
+                         TAMGA_HW_OK);
+        TT_ASSERT_EQ_STR(value.text, "SN-SPLIT");
+        remove_tree(root);
+    }
+}
+
+/* --- the maj:min guards ----------------------------------------------------- */
+
+/*
+ * A maj:min read from the machine is used to build a path (`sys/dev/block/<maj:min>`,
+ * `run/udev/data/b<maj:min>`), so it is checked before it is: digits, one colon,
+ * digits, a bounded length. Each bad shape below is offered once as the mountinfo
+ * device number and once as the disk's `dev` file, and must give `missing` -- and
+ * for the traversal shapes a decoy placed where an unchecked path would land must
+ * stay unread (`outside:0` is a symlink to a valid disk whose udev record has a
+ * serial, so a reader that followed `../../outside:0` would return it).
+ */
+TT_TEST(a_malformed_device_number_is_missing_and_never_becomes_a_path) {
+    static const char *const bad[] = {
+        "",
+        "8",
+        "8:",
+        ":0",
+        "8:0:1",
+        "8::0",
+        "a:b",
+        "-1:0",
+        "../../outside:0",
+        "../outside:0",
+        "8:0/../../outside:0",
+        "8/../../x:0",
+        "0x8:0",
+        "8:0\x01",
+        "1234567890123456789012345678901:1",
+        "12345678901234567890123456789012345:1",
+    };
+    size_t i;
+    size_t where;
+
+    for (where = 0u; where < 2u; where++) {
+        for (i = 0u; i < sizeof(bad) / sizeof(bad[0]); i++) {
+            char root[1024];
+            char link[2048];
+            char line[256];
+            char devfile[128];
+            const char *tmp = getenv("TMPDIR");
+            TamgaHwValue value;
+            int n;
+
+            /* where 0: bad number in mountinfo; where 1: bad number in the dev file. */
+            n = snprintf(line, sizeof(line), "36 35 %s %s / rw - ext4 /dev/sda1 rw\n",
+                         (where == 0u) ? bad[i] : "8:0", "/");
+            (void)snprintf(devfile, sizeof(devfile), "%s\n", (where == 1u) ? bad[i] : "8:0");
+            (void)snprintf(root, sizeof(root), "%s/tamga-hwdev-XXXXXX",
+                           (tmp != NULL && tmp[0] != '\0') ? tmp : "/tmp");
+            TT_ASSERT_NOT_NULL(mkdtemp(root));
+            TT_ASSERT(build_disk(root, "sda", devfile, line, (size_t)n,
+                                 "E:ID_SERIAL_SHORT=SN-MUST-NOT-BE-READ\n",
+                                 strlen("E:ID_SERIAL_SHORT=SN-MUST-NOT-BE-READ\n")));
+            /* The decoy: what an unchecked "../../outside:0" would resolve to. */
+            (void)snprintf(link, sizeof(link), "%s/outside:0", root);
+            TT_ASSERT_EQ_INT(symlink("sys/devices/pci0/block/sda", link), 0);
+            memset(&value, 0xA5, sizeof(value));
+            if (tamga_hw_linux_read(root, TAMGA_HW_SOURCE_BOOT_DISK_SERIAL, &value) !=
+                TAMGA_HW_REASON_MISSING) {
+                hwv_fail("devnum-guard", bad[i], "%s: not missing",
+                         (where == 0u) ? "mountinfo" : "dev file");
+            }
+            TT_ASSERT_FALSE(strstr(value.text, "MUST-NOT") != NULL);
+            remove_tree(root);
+        }
+    }
+}
+
+/* --- a refused udev file falls through to the NVMe serial ------------------- */
+
+TT_TEST(an_unreadable_udev_record_falls_through_to_the_nvme_serial) {
+    char root[1024];
+    char path[2048];
+    const char *tmp = getenv("TMPDIR");
+    TamgaHwValue value;
+
+    if (geteuid() == 0) {
+        (void)printf("running as root: the unreadable-udev case is skipped\n");
+        return;
+    }
+    (void)snprintf(root, sizeof(root), "%s/tamga-hwnvme-XXXXXX",
+                   (tmp != NULL && tmp[0] != '\0') ? tmp : "/tmp");
+    TT_ASSERT_NOT_NULL(mkdtemp(root));
+    TT_ASSERT(build_disk(root, "nvme0n1", "8:0\n", "36 35 8:0 / / rw - ext4 /dev/nvme0n1p1 rw\n",
+                         strlen("36 35 8:0 / / rw - ext4 /dev/nvme0n1p1 rw\n"),
+                         "E:ID_SERIAL_SHORT=SN-FROM-UDEV\n",
+                         strlen("E:ID_SERIAL_SHORT=SN-FROM-UDEV\n")));
+    TT_ASSERT(put(root, "sys/class/nvme/nvme0/serial", "NVME-SN-1\n"));
+
+    /* Readable: udev wins, being first. */
+    TT_ASSERT_EQ_INT(tamga_hw_linux_read(root, TAMGA_HW_SOURCE_BOOT_DISK_SERIAL, &value),
+                     TAMGA_HW_OK);
+    TT_ASSERT_EQ_STR(value.text, "SN-FROM-UDEV");
+
+    /* Refused: the record cannot be read, so the next candidate answers. */
+    (void)snprintf(path, sizeof(path), "%s/run/udev/data/b8:0", root);
+    TT_ASSERT_EQ_INT(chmod(path, 0), 0);
+    TT_ASSERT_EQ_INT(tamga_hw_linux_read(root, TAMGA_HW_SOURCE_BOOT_DISK_SERIAL, &value),
+                     TAMGA_HW_OK);
+    TT_ASSERT_EQ_STR(value.text, "NVME-SN-1");
+
+    /* Refused, and no NVMe serial either: the first existing candidate's reason. */
+    (void)snprintf(path, sizeof(path), "%s/sys/class/nvme/nvme0/serial", root);
+    TT_ASSERT_EQ_INT(unlink(path), 0);
+    TT_ASSERT_EQ_INT(tamga_hw_linux_read(root, TAMGA_HW_SOURCE_BOOT_DISK_SERIAL, &value),
+                     TAMGA_HW_REASON_PERMISSION_DENIED);
+    remove_tree(root);
+}
+
+/* --- the reader never modifies what it is given ----------------------------- */
+
+TT_TEST(detection_leaves_the_callers_inputs_untouched) {
+    char ns[] = "01926b3e-0000-7000-8000-0000000000aa";
+    char ns_copy[sizeof(ns)];
+    tamga_hw_source pin[2] = {TAMGA_HW_SOURCE_BOOT_DISK_SERIAL, TAMGA_HW_SOURCE_PERMANENT_MAC};
+    tamga_hw_source pin_copy[2];
+    tamga_hw_options options;
+    tamga_hw_options options_copy;
+    tamga_hw_fingerprint fp;
+    tamga_hw_report report;
+    char root[1024];
+    const char *tmp = getenv("TMPDIR");
+
+    memcpy(ns_copy, ns, sizeof(ns));
+    memcpy(pin_copy, pin, sizeof(pin));
+    tamga_hw_options_init(&options);
+    options.sources = pin;
+    options.source_count = 2u;
+    memcpy(&options_copy, &options, sizeof(options));
+
+    (void)snprintf(root, sizeof(root), "%s/tamga-hwro-XXXXXX",
+                   (tmp != NULL && tmp[0] != '\0') ? tmp : "/tmp");
+    TT_ASSERT_NOT_NULL(mkdtemp(root));
+    TT_ASSERT(build_plain_disk(root, "36 35 8:0 / / rw - ext4 /dev/sda1 rw\n",
+                               strlen("36 35 8:0 / / rw - ext4 /dev/sda1 rw\n"),
+                               "E:ID_SERIAL_SHORT=SN-RO\n", strlen("E:ID_SERIAL_SHORT=SN-RO\n")));
+    TT_ASSERT_EQ_INT(tamga_hw_detect_with(linux_reader_for_ro, &(const char *){root}, NULL, 0u, ns,
+                                          &options, &fp, &report),
+                     TAMGA_OK);
+    TT_ASSERT_EQ_STR(ns, ns_copy);
+    TT_ASSERT_EQ_MEM(pin, pin_copy, sizeof(pin));
+    TT_ASSERT_EQ_MEM(&options, &options_copy, sizeof(options));
+    remove_tree(root);
+}
+
 int main(void) {
     TT_RUN(every_fake_tree_reads_as_the_vector_says);
     TT_RUN(unreadable_and_broken_files_map_to_their_reasons);
     TT_RUN(a_mountinfo_of_hundreds_of_kilobytes_still_finds_the_root);
     TT_RUN(a_udev_record_of_hundreds_of_kilobytes_still_yields_its_serial);
+    TT_RUN(mountinfo_fields_split_on_the_ascii_space_byte_only);
+    TT_RUN(a_malformed_device_number_is_missing_and_never_becomes_a_path);
+    TT_RUN(an_unreadable_udev_record_falls_through_to_the_nvme_serial);
+    TT_RUN(detection_leaves_the_callers_inputs_untouched);
     return TT_SUMMARY();
 }
 

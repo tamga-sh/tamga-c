@@ -80,6 +80,10 @@ void tamga_hw_adapter_pick_init(TamgaHwAdapterPick *pick) {
     memset(pick, 0, sizeof(*pick));
 }
 
+void tamga_hw_adapter_pick_wipe(TamgaHwAdapterPick *pick) {
+    tamga_secure_zero(pick, sizeof(*pick));
+}
+
 static bool tamga_hw_mac_is_filler(const unsigned char *mac) {
     unsigned char any = 0u;
     unsigned char all = 0xFFu;

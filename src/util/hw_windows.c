@@ -238,6 +238,9 @@ static tamga_hw_reason tamga_hw_win_adapters(IP_ADAPTER_ADDRESSES **out_list, UL
 
     for (attempt = 0; attempt < 4; attempt++) {
         IP_ADAPTER_ADDRESSES *list = (IP_ADAPTER_ADDRESSES *)tamga_malloc(size);
+        /* `size` is overwritten with the size the call WANTS, so what was
+         * allocated is kept to wipe exactly that much. */
+        const ULONG allocated = size;
         ULONG rc;
 
         if (list == NULL) {
@@ -251,10 +254,11 @@ static tamga_hw_reason tamga_hw_win_adapters(IP_ADAPTER_ADDRESSES **out_list, UL
             NULL, list, &size);
         if (rc == NO_ERROR) {
             *out_list = list;
-            *out_size = size;
+            *out_size = allocated;
             return TAMGA_HW_OK;
         }
-        tamga_free(list);
+        /* Whatever the failed call wrote is wiped too: it can hold MACs. */
+        tamga_secure_free(list, allocated);
         if (rc == ERROR_NO_DATA) {
             /* No adapter at all: nothing eligible, which is `missing`. */
             return TAMGA_HW_REASON_MISSING;
@@ -287,6 +291,8 @@ static tamga_hw_reason tamga_hw_win_permanent_mac(TamgaHwValue *out) {
                                   cursor->PhysicalAddress, (size_t)cursor->PhysicalAddressLength);
     }
     reason = tamga_hw_adapter_pick_finish(&pick, out);
+    /* The list holds every adapter's MAC and `pick` a copy of the chosen one. */
+    tamga_hw_adapter_pick_wipe(&pick);
     tamga_secure_free(list, list_size);
     return reason;
 }

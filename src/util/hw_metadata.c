@@ -88,6 +88,11 @@ TamgaErrorCode tamga_hw_activation_options(const char *options_json,
     if (out_options_json == NULL) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "out_options_json is required");
     }
+    if (fingerprint != NULL && !tamga_hw_fingerprint_is_bound(fingerprint)) {
+        return tamga_error_set(TAMGA_ERR_INVALID_FINGERPRINT_COMPONENT,
+                               "the fingerprint was not produced by tamga_hw_fingerprint_detect(), "
+                               "or was changed after it was");
+    }
     if (fingerprint != NULL && (tamga_hw_source_label(fingerprint->source) == NULL ||
                                 tamga_hw_strength_label(fingerprint->strength) == NULL)) {
         return tamga_error_set(TAMGA_ERR_INVALID_FINGERPRINT_COMPONENT,

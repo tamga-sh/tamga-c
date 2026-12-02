@@ -183,6 +183,8 @@ typedef struct TamgaHwAdapterPick {
 } TamgaHwAdapterPick;
 
 void tamga_hw_adapter_pick_init(TamgaHwAdapterPick *pick);
+/* Wipes the copied address (and the name pointer). */
+void tamga_hw_adapter_pick_wipe(TamgaHwAdapterPick *pick);
 void tamga_hw_adapter_consider(TamgaHwAdapterPick *pick, const char *name, uint32_t if_type,
                                const unsigned char *mac, size_t mac_len);
 TAMGA_NODISCARD tamga_hw_reason tamga_hw_adapter_pick_finish(const TamgaHwAdapterPick *pick,
@@ -230,6 +232,14 @@ TAMGA_NODISCARD TamgaErrorCode tamga_hw_detect_with(TamgaHwReadFn read, void *ct
                                                     const tamga_hw_options *opt,
                                                     tamga_hw_fingerprint *out,
                                                     tamga_hw_report *report);
+
+/*
+ * Binds a fingerprint's source and strength to its value (the `binding` field):
+ * detect does it, and the metadata code refuses a struct for which it does not
+ * hold. Tests that build a struct by hand call tamga_hw_fingerprint_bind().
+ */
+void tamga_hw_fingerprint_bind(tamga_hw_fingerprint *fingerprint);
+bool tamga_hw_fingerprint_is_bound(const tamga_hw_fingerprint *fingerprint);
 
 /* True for a lowercase hyphenated 8-4-4-4-12 UUID and nothing else. */
 bool tamga_hw_namespace_is_valid(const char *ns);

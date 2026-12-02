@@ -1,6 +1,7 @@
 #include <string.h>
 
 #include "checkout/verify_options.h"
+#include "crypto/ct.h"
 #include "crypto/sha256.h"
 #include "tamga_error.h"
 #include "tamga_mem.h"
@@ -294,6 +295,37 @@ static TamgaErrorCode tamga_hw_hash(const char *ns, const char *label, const cha
     return TAMGA_OK;
 }
 
+/* --- the binding of a result's claim to its value ------------------------ */
+
+static void tamga_hw_binding_compute(const tamga_hw_fingerprint *fingerprint,
+                                     unsigned char out[sizeof(fingerprint->binding)]) {
+    static const char DOMAIN[] = "tamga-hw-binding-v1";
+    unsigned char digest[TAMGA_SHA256_DIGEST_LEN];
+    TamgaSha256 ctx;
+    unsigned char fields[3];
+
+    fields[0] = 0u;
+    fields[1] = (unsigned char)fingerprint->source;
+    fields[2] = (unsigned char)fingerprint->strength;
+    tamga_sha256_init(&ctx);
+    tamga_sha256_update(&ctx, DOMAIN, sizeof(DOMAIN) - 1u);
+    tamga_sha256_update(&ctx, fields, sizeof(fields));
+    tamga_sha256_update(&ctx, fingerprint->value, sizeof(fingerprint->value));
+    tamga_sha256_final(&ctx, digest);
+    memcpy(out, digest, sizeof(fingerprint->binding));
+}
+
+void tamga_hw_fingerprint_bind(tamga_hw_fingerprint *fingerprint) {
+    tamga_hw_binding_compute(fingerprint, fingerprint->binding);
+}
+
+bool tamga_hw_fingerprint_is_bound(const tamga_hw_fingerprint *fingerprint) {
+    unsigned char expected[sizeof(fingerprint->binding)];
+
+    tamga_hw_binding_compute(fingerprint, expected);
+    return tamga_ct_memeq(expected, fingerprint->binding, sizeof(expected));
+}
+
 /* --- options ------------------------------------------------------------ */
 
 void tamga_hw_options_init(tamga_hw_options *options) {
@@ -447,6 +479,7 @@ TamgaErrorCode tamga_hw_detect_with(TamgaHwReadFn read, void *ctx,
         }
         out->source = order[i];
         out->strength = tamga_hw_source_strength(order[i]);
+        tamga_hw_fingerprint_bind(out);
         return TAMGA_OK;
     }
     return tamga_hw_no_usable_source(rep);

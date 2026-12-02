@@ -456,6 +456,7 @@ TT_TEST(activation_metadata_vectors) {
             }
             fp.source = source;
             fp.strength = tamga_hw_source_strength(source);
+            tamga_hw_fingerprint_bind(&fp);
             if (strcmp(tamga_hw_strength_label(fp.strength), hwv_str(input, "strength")) != 0) {
                 hwv_fail("metadata.json", name, "the vector's strength is not the source's");
             }

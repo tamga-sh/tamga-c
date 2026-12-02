@@ -1694,13 +1694,26 @@ typedef struct tamga_hw_options {
 /** Sets `options` to the defaults (default order, OS-install ids refused). */
 TAMGA_API void tamga_hw_options_init(tamga_hw_options *options);
 
-/** A detected fingerprint. Contains no raw machine value. */
+/**
+ * A detected fingerprint. Contains no raw machine value.
+ *
+ * Read-only for the caller. `source` and `strength` are what the activation
+ * metadata claims about `value`, so they are bound to it: `binding` is a check
+ * over all three, set by tamga_hw_fingerprint_detect(), and the functions that
+ * record the claim (tamga_hw_activation_options(),
+ * tamga_client_activate_machine_hw()) refuse a struct that was not produced by
+ * detect or was edited afterwards, with `TAMGA_ERR_INVALID_FINGERPRINT_COMPONENT`.
+ * That catches a stale or mixed-up struct; it is not a defence against a caller
+ * who computes the check themselves (nothing is, in a client library).
+ */
 typedef struct tamga_hw_fingerprint {
     /** 64 lowercase hex characters plus NUL: what to send as the machine's
      *  fingerprint. */
     char value[TAMGA_FINGERPRINT_SIZE];
     tamga_hw_source source;
     tamga_hw_strength strength;
+    /** Private: the check that binds the three fields above. Do not touch. */
+    unsigned char binding[8];
 } tamga_hw_fingerprint;
 
 /**
@@ -1786,7 +1799,10 @@ TAMGA_API size_t tamga_hw_report_describe(const tamga_hw_report *report, char *b
  * options already hold it this fails with
  * `TAMGA_ERR_HW_RESERVED_METADATA_KEY` instead of overwriting or dropping it.
  * Malformed JSON, a non-object, or a non-object `metadata` is
- * `TAMGA_ERR_INVALID_JSON`.
+ * `TAMGA_ERR_INVALID_JSON`. A `fingerprint` that was not produced by
+ * tamga_hw_fingerprint_detect(), or was changed after it was, is
+ * `TAMGA_ERR_INVALID_FINGERPRINT_COMPONENT`: the claim must be about the value it
+ * is sent with. `options_json` is never modified.
  *
  * On `TAMGA_OK`, `*out_options_json` is an owned string released with
  * tamga_string_free(). Nothing is written on any other outcome.
