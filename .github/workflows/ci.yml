@@ -90,6 +90,22 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure -C Release
 
+      # Hardware fingerprint detection against the real machine this runner
+      # is. A runner is an unprivileged process in a VM, so "nothing usable,
+      # with a reason for every source" is as valid as a value: the script
+      # fails on a crash, an unstable result or a malformed line, not on the
+      # absence of a hardware id. Runs on all three operating systems because
+      # each has its own native reader (Win32, IOKit, sysfs).
+      - name: Hardware fingerprint smoke test
+        shell: bash
+        run: |
+          set -eu
+          cmake -S . -B build -DTAMGA_C_BUILD_EXAMPLES=ON
+          cmake --build build --config Release --target hardware_fingerprint
+          EXE=$(find build -name 'hardware_fingerprint' -o -name 'hardware_fingerprint.exe' | grep -E 'examples' | head -1)
+          echo "using $EXE"
+          sh Scripts/hw-smoke.sh "$EXE"
+
       # A consumer's first experience is find_package, so this actually
       # builds one rather than checking that files exist. Checking for files
       # is what let a broken export ship once already: the build tree had a
@@ -215,6 +231,18 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build-none --output-on-failure
+
+      # The feature switch. OFF has to build and pass on its own: it is the
+      # configuration for a vendor who does not want the Windows and macOS
+      # system-library links, and every source then reports
+      # not-on-this-platform instead of failing the link.
+      - name: Hardware fingerprint switched off builds and passes
+        run: |
+          cmake -S . -B build-hw-off -DCMAKE_BUILD_TYPE=Release \
+            -DTAMGA_HTTP=none -DTAMGA_HARDWARE_FINGERPRINT=OFF \
+            -DTAMGA_WARNINGS_AS_ERRORS=ON
+          cmake --build build-hw-off
+          ctest --test-dir build-hw-off --output-on-failure
 
       - name: Assert the library links against libc and nothing else
         run: |

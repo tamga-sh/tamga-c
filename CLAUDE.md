@@ -35,7 +35,8 @@ tamga-c/
 │   ├── tamga_error.c       # the per-thread last-error slot
 │   ├── tamga_mem.c         # overflow-checked allocation, DSE-resistant erase
 │   ├── util/               # buf, base64, hex, uuid, rfc3339, fingerprint,
-│   │                       #   json (parse + two writers)
+│   │                       #   json (parse + two writers), hardware_fingerprint
+│   │                       #   + hw_* (readers, SMBIOS/udev/normalise parsers)
 │   ├── crypto/             # sha256/512, hmac, hkdf, aes, gcm, ed25519+fe25519,
 │   │                       #   bn, rsa, p256, ecdsa, der, ct
 │   ├── checkout/           # pem, cert, claims, license_file, machine_file
@@ -611,7 +612,9 @@ returns `lowercase_hex(SHA-256(canonical))`. It deliberately does **not** read
 hardware identifiers, and must not grow the ability to: what identifies a
 machine is a product decision -- a cloned VM template shares them, a container
 has none, a replaced motherboard changes them -- and no default is right for
-both a desktop application and a Kubernetes sidecar.
+both a desktop application and a Kubernetes sidecar. Reading the machine is a
+separate, opt-in call (`tamga_hw_fingerprint_detect`, see "Hardware
+fingerprints" below) that uses this function for the hashing and nothing else.
 
 What it does fix is measured: all eight SDKs sent the caller's string byte for
 byte, and the server stores `fingerprint TEXT NOT NULL` with no length limit,
@@ -642,6 +645,40 @@ eight `rejected` cases in `tests/fixtures/fingerprint/fingerprint.json` return
 
 The vectors were produced outside this SDK family. In the file the separator is
 written as the literal text `<US>` for diffability; the byte hashed is `0x1f`.
+
+### Hardware fingerprints: one source, opt-in OS ids, never a raw value
+
+`tamga_hw_fingerprint_detect()` (contract: `docs/plans/2026-12-02-hardware-fingerprint/`
+in the SDK workspace, scheme `tamga-hw-v1`) reads ONE hardware identifier and
+hashes it as `tamga_fingerprint_compute([scheme, ns, source, value])`. The rules
+that are easy to break:
+
+- **Three layers.** Readers (`hw_linux.c`, `hw_windows.c`, `hw_macos.c`) turn a
+  source into a normalised value or a reason; the pure parsers (`hw_smbios.c`,
+  `hw_udev.c`, `hw_normalise.c`) take bytes and are compiled -- and fuzzed -- on
+  every platform; the orchestrator (`hardware_fingerprint.c`) applies the order,
+  the pin and the opt-in. `hw_linux.c` is plain POSIX and compiles on macOS too,
+  because its tests run it against a fake tree; only the dispatch decides
+  whether it is used for real.
+- **Native calls live in exactly one file per platform**, each block with a
+  `SAFETY:` comment. The Windows and macOS files are compiled only on their OS
+  and only with `TAMGA_HARDWARE_FINGERPRINT=ON`.
+- **No subprocess, no `PATH`, no raw value outside the reader.** A raw value
+  lives in a `TamgaHwValue` or a local buffer and is wiped with
+  `tamga_secure_zero()` before the function returns. Nothing a reader read may
+  appear in an error message, a report or a log -- `hw_detect_test.c` has a
+  reader that leaves a secret in its output buffer to prove it.
+- **The default Linux order never uses SMBIOS** (root-only), so a root run and a
+  user run agree. SMBIOS on Linux is reachable only by pinning.
+- **An OS-install id is opt-in**, and pinning it without the opt-in is an
+  error, not a quiet skip.
+- **`tamga_client_activate_machine()` is unchanged** (the ABI is frozen) and
+  sends no `metadata.fingerprint`; `tamga_client_activate_machine_hw()` is the
+  detected-fingerprint path.
+- **Firmware and kernel bytes are untrusted.** Every offset and length in the
+  SMBIOS walker, the `RSMB` header, the storage descriptor and the sysfs walk is
+  checked against the buffer actually received; `tests/fuzz/smbios_fuzz.c`
+  drives the walker and the header split.
 
 ### The permission a licence key has decides which read route works
 

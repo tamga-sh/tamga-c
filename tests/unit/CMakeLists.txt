@@ -17,6 +17,9 @@ tamga_add_test(test_unit_rsa     rsa_test.c)
 tamga_add_test(test_unit_ecdsa   ecdsa_test.c)
 tamga_add_test(test_unit_signing_key signing_key_test.c)
 tamga_add_test(test_unit_fingerprint fingerprint_test.c)
+tamga_add_test(test_unit_hw_detect hw_detect_test.c)
+tamga_add_test(test_unit_hw_metadata hw_metadata_test.c)
+tamga_add_test(test_unit_hw_smbios hw_smbios_test.c)
 
 # Whitebox: the component comparator is static, and its two most dangerous
 # properties -- unsigned byte order and the prefix tiebreak -- are unreachable
@@ -40,5 +43,6 @@ list(FILTER TAMGA_ALLOC_FAILURE_SOURCES EXCLUDE REGEX "src/tamga_mem\\.c$")
 tamga_add_whitebox_test(test_unit_alloc_failure alloc_failure_test.c
     DEPS ${TAMGA_ALLOC_FAILURE_SOURCES} ${CMAKE_SOURCE_DIR}/tests/support/failing_alloc.c)
 tamga_configure_http(test_unit_alloc_failure)
+tamga_configure_hardware(test_unit_alloc_failure)
 tamga_add_test(test_unit_api     api_test.c)
 tamga_add_test(test_unit_docs    docs_test.c)

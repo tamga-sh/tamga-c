@@ -181,6 +181,14 @@ const char *tamga_error_name(TamgaErrorCode code) {
         return "TAMGA_ERR_ACTIVATION_ROLLBACK_FAILED";
     case TAMGA_ERR_PROOF_MISMATCH:
         return "TAMGA_ERR_PROOF_MISMATCH";
+    case TAMGA_ERR_HW_INVALID_NAMESPACE:
+        return "TAMGA_ERR_HW_INVALID_NAMESPACE";
+    case TAMGA_ERR_HW_NO_USABLE_SOURCE:
+        return "TAMGA_ERR_HW_NO_USABLE_SOURCE";
+    case TAMGA_ERR_HW_INVALID_OPTIONS:
+        return "TAMGA_ERR_HW_INVALID_OPTIONS";
+    case TAMGA_ERR_HW_RESERVED_METADATA_KEY:
+        return "TAMGA_ERR_HW_RESERVED_METADATA_KEY";
     default:
         return "TAMGA_ERR_UNKNOWN";
     }

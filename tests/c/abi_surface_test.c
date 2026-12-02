@@ -74,6 +74,28 @@ _Static_assert(TAMGA_ERR_SECRET_KEY_MISSING == 42, "appended ABI value changed")
  */
 _Static_assert(TAMGA_ERR_METER_LIMIT_EXCEEDED == 43, "appended ABI value changed");
 
+/*
+ * The hardware-fingerprint block, appended in 1.6.0 after the proof block
+ * (which ends at TAMGA_ERR_PROOF_MISMATCH == 59). Both ends pinned, for the
+ * same reason every block above pins its ends.
+ */
+_Static_assert(TAMGA_ERR_PROOF_MISMATCH == 59, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_HW_INVALID_NAMESPACE == 60, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_HW_RESERVED_METADATA_KEY == 63, "appended ABI value changed");
+
+/*
+ * The source, strength and reason numbers are wire-adjacent: the labels are the
+ * contract, but a binary compiled against an older header passes these numbers
+ * across the ABI.
+ */
+_Static_assert(TAMGA_HW_SOURCE_SMBIOS_SYSTEM_UUID == 1, "appended ABI value changed");
+_Static_assert(TAMGA_HW_SOURCE_OS_MACHINE_ID == 6, "appended ABI value changed");
+_Static_assert(TAMGA_HW_STRENGTH_HARDWARE == 1, "appended ABI value changed");
+_Static_assert(TAMGA_HW_STRENGTH_OS_INSTALL == 3, "appended ABI value changed");
+_Static_assert(TAMGA_HW_REASON_NOT_ON_THIS_PLATFORM == 1, "appended ABI value changed");
+_Static_assert(TAMGA_HW_REASON_IO_ERROR == 5, "appended ABI value changed");
+_Static_assert(TAMGA_HW_MAX_SOURCES == 6, "the report array is sized by this");
+
 /* --- the fingerprint shape ---------------------------------------------- */
 /*
  * 64 hex characters, being the whole SHA-256 digest -- unlike a `kid`, which
@@ -142,6 +164,19 @@ int main(void) {
         (AnyFn)tamga_signing_key_set_count,
         (AnyFn)tamga_license_file_verify_with_key_set,
         (AnyFn)tamga_machine_file_verify_with_key_set,
+        /* Appended in 1.6.0: hardware fingerprint detection. */
+        (AnyFn)tamga_hw_options_init,
+        (AnyFn)tamga_hw_fingerprint_detect,
+        (AnyFn)tamga_hw_source_label,
+        (AnyFn)tamga_hw_source_from_label,
+        (AnyFn)tamga_hw_source_strength,
+        (AnyFn)tamga_hw_strength_label,
+        (AnyFn)tamga_hw_reason_label,
+        (AnyFn)tamga_hw_fingerprint_describe,
+        (AnyFn)tamga_hw_report_describe,
+        (AnyFn)tamga_hw_activation_options,
+        (AnyFn)tamga_client_detect_fingerprint,
+        (AnyFn)tamga_client_activate_machine_hw,
     };
     size_t i;
     int failures = 0;

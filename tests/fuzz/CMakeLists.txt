@@ -44,6 +44,7 @@ target_link_options(tamga_fuzz_lib PUBLIC -fsanitize=address,undefined)
 # it is a static consumer and must say so.
 target_compile_definitions(tamga_fuzz_lib PUBLIC TAMGA_STATIC_LIB=1)
 tamga_configure_http(tamga_fuzz_lib)
+tamga_configure_hardware(tamga_fuzz_lib)
 
 function(tamga_add_fuzzer NAME SOURCE)
     add_executable(${NAME} ${SOURCE})
@@ -69,3 +70,4 @@ tamga_add_fuzzer(fuzz_machine_file_keyset machine_file_keyset_fuzz.c)
 tamga_add_fuzzer(fuzz_license_file_ex license_file_ex_fuzz.c)
 tamga_add_fuzzer(fuzz_machine_file_ex machine_file_ex_fuzz.c)
 tamga_add_fuzzer(fuzz_proof_v2 proof_v2_fuzz.c)
+tamga_add_fuzzer(fuzz_smbios smbios_fuzz.c)

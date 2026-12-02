@@ -1,0 +1,170 @@
+/*
+ * The two client conveniences around hardware fingerprint detection: the
+ * namespace comes from the client's account id, and activation sends the
+ * detected value with `metadata.fingerprint` -- both asserted on the request
+ * that would go over the wire.
+ */
+#include "tamga_test.h"
+
+#include "mock_transport.h"
+#include "tamga_error.h"
+
+static const char ACCOUNT[] = "01926b3e-0000-7000-8000-0000000000aa";
+static const char LICENSE_ID[] = "01926b3e-0000-7000-8000-000000000001";
+
+static TamgaClient *make_client(const char *account, MockTransport *mock) {
+    TamgaClient *client = NULL;
+    if (tamga_client_new(account, "api.tamga.sh", &client) != TAMGA_OK) {
+        return NULL;
+    }
+    if (tamga_client_set_auth(client, TAMGA_AUTH_BEARER, "tok", NULL) != TAMGA_OK ||
+        tamga_client_set_transport(client, mock_perform, mock, NULL) != TAMGA_OK) {
+        tamga_client_free(client);
+        return NULL;
+    }
+    return client;
+}
+
+static tamga_hw_fingerprint make_fp(void) {
+    tamga_hw_fingerprint fp;
+
+    memset(&fp, 0, sizeof(fp));
+    memset(fp.value, 'b', TAMGA_FINGERPRINT_LENGTH);
+    fp.source = TAMGA_HW_SOURCE_BOOT_DISK_SERIAL;
+    fp.strength = TAMGA_HW_STRENGTH_HARDWARE;
+    return fp;
+}
+
+TT_TEST(detect_uses_the_clients_account_id_as_the_namespace) {
+    MockTransport mock;
+    TamgaClient *client;
+    tamga_hw_fingerprint client_fp;
+    tamga_hw_fingerprint direct_fp;
+    TamgaErrorCode via_client;
+    TamgaErrorCode direct;
+
+    mock_reset(&mock);
+    client = make_client(ACCOUNT, &mock);
+    TT_ASSERT_NOT_NULL(client);
+
+    via_client = tamga_client_detect_fingerprint(client, NULL, &client_fp, NULL);
+    direct = tamga_hw_fingerprint_detect(ACCOUNT, NULL, &direct_fp, NULL);
+    TT_ASSERT_EQ_INT(via_client, direct);
+    if (direct == TAMGA_OK) {
+        TT_ASSERT_EQ_STR(client_fp.value, direct_fp.value);
+    }
+    TT_ASSERT_EQ_SIZE(mock.call_count, 0u); /* detection never touches the network */
+    tamga_client_free(client);
+}
+
+TT_TEST(detect_refuses_a_client_created_with_a_slug) {
+    MockTransport mock;
+    TamgaClient *client;
+    tamga_hw_fingerprint fp;
+
+    mock_reset(&mock);
+    client = make_client("my-account-slug", &mock);
+    TT_ASSERT_NOT_NULL(client);
+    TT_ASSERT_EQ_INT(tamga_client_detect_fingerprint(client, NULL, &fp, NULL),
+                     TAMGA_ERR_HW_INVALID_NAMESPACE);
+    TT_ASSERT_NOT_NULL(strstr(tamga_last_error_message(), "tamga_hw_fingerprint_detect"));
+    tamga_client_free(client);
+    TT_ASSERT_EQ_INT(tamga_client_detect_fingerprint(NULL, NULL, &fp, NULL),
+                     TAMGA_ERR_NULL_ARGUMENT);
+}
+
+TT_TEST(activation_sends_the_detected_value_and_the_metadata_claim) {
+    MockTransport mock;
+    TamgaClient *client;
+    TamgaResponse *response = NULL;
+    tamga_hw_fingerprint fp = make_fp();
+
+    mock_reset(&mock);
+    mock_reply(&mock, 201, "{\"data\":{\"id\":\"01926b3e-0000-7000-8000-000000000002\"}}");
+    mock_reply(&mock, 200, "{\"data\":{},\"meta\":{\"valid\":true,\"code\":\"VALID\"}}");
+    client = make_client(ACCOUNT, &mock);
+    TT_ASSERT_NOT_NULL(client);
+
+    TT_ASSERT_EQ_INT(tamga_client_activate_machine_hw(client, LICENSE_ID, &fp, "{\"name\":\"box\"}",
+                                                      NULL, true, &response),
+                     TAMGA_OK);
+    TT_ASSERT_EQ_SIZE(mock.call_count, 2u);
+    TT_ASSERT_EQ_STR(mock.calls[0].method, "POST");
+    TT_ASSERT_NOT_NULL(strstr(mock.calls[0].body, fp.value));
+    TT_ASSERT_NOT_NULL(strstr(mock.calls[0].body, "\"name\":\"box\""));
+    TT_ASSERT_NOT_NULL(strstr(
+        mock.calls[0].body,
+        "\"metadata\":{\"fingerprint\":{\"scheme\":\"tamga-hw-v1\",\"source\":\"boot-disk-serial\","
+        "\"strength\":\"hardware\"}}"));
+    tamga_response_free(response);
+    tamga_client_free(client);
+}
+
+TT_TEST(the_plain_activation_still_sends_no_metadata_claim) {
+    MockTransport mock;
+    TamgaClient *client;
+    TamgaResponse *response = NULL;
+
+    mock_reset(&mock);
+    mock_reply(&mock, 201, "{\"data\":{\"id\":\"01926b3e-0000-7000-8000-000000000002\"}}");
+    mock_reply(&mock, 200, "{\"data\":{},\"meta\":{\"valid\":true,\"code\":\"VALID\"}}");
+    client = make_client(ACCOUNT, &mock);
+    TT_ASSERT_NOT_NULL(client);
+
+    TT_ASSERT_EQ_INT(
+        tamga_client_activate_machine(client, LICENSE_ID, "custom-1", NULL, NULL, true, &response),
+        TAMGA_OK);
+    TT_ASSERT_NULL(strstr(mock.calls[0].body, "metadata"));
+    tamga_response_free(response);
+    tamga_client_free(client);
+}
+
+TT_TEST(a_reserved_key_collision_fails_before_any_request) {
+    MockTransport mock;
+    TamgaClient *client;
+    TamgaResponse *response = (TamgaResponse *)&mock; /* must be reset to NULL */
+    tamga_hw_fingerprint fp = make_fp();
+
+    mock_reset(&mock);
+    client = make_client(ACCOUNT, &mock);
+    TT_ASSERT_NOT_NULL(client);
+
+    TT_ASSERT_EQ_INT(tamga_client_activate_machine_hw(client, LICENSE_ID, &fp,
+                                                      "{\"metadata\":{\"fingerprint\":\"mine\"}}",
+                                                      NULL, true, &response),
+                     TAMGA_ERR_HW_RESERVED_METADATA_KEY);
+    TT_ASSERT_NULL(response);
+    TT_ASSERT_EQ_SIZE(mock.call_count, 0u);
+    tamga_client_free(client);
+}
+
+TT_TEST(an_unfilled_fingerprint_is_refused_before_any_request) {
+    MockTransport mock;
+    TamgaClient *client;
+    tamga_hw_fingerprint fp;
+    TamgaResponse *response = NULL;
+
+    mock_reset(&mock);
+    client = make_client(ACCOUNT, &mock);
+    TT_ASSERT_NOT_NULL(client);
+
+    memset(&fp, 'x', sizeof(fp)); /* no NUL where a 64-character value ends */
+    TT_ASSERT_EQ_INT(
+        tamga_client_activate_machine_hw(client, LICENSE_ID, &fp, NULL, NULL, true, &response),
+        TAMGA_ERR_NULL_ARGUMENT);
+    TT_ASSERT_EQ_INT(
+        tamga_client_activate_machine_hw(client, LICENSE_ID, NULL, NULL, NULL, true, &response),
+        TAMGA_ERR_NULL_ARGUMENT);
+    TT_ASSERT_EQ_SIZE(mock.call_count, 0u);
+    tamga_client_free(client);
+}
+
+int main(void) {
+    TT_RUN(detect_uses_the_clients_account_id_as_the_namespace);
+    TT_RUN(detect_refuses_a_client_created_with_a_slug);
+    TT_RUN(activation_sends_the_detected_value_and_the_metadata_claim);
+    TT_RUN(the_plain_activation_still_sends_no_metadata_claim);
+    TT_RUN(a_reserved_key_collision_fails_before_any_request);
+    TT_RUN(an_unfilled_fingerprint_is_refused_before_any_request);
+    return TT_SUMMARY();
+}
