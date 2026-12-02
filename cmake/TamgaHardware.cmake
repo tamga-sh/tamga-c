@@ -14,7 +14,19 @@ option(TAMGA_HARDWARE_FINGERPRINT
 
 # Adds the definition and the OS libraries to one target that contains the
 # library's sources (the library itself, and the tests that compile them).
+#
+# hw_linux.c needs _XOPEN_SOURCE=700 under glibc's strict -std=c11: realpath is
+# an X/Open function that _POSIX_C_SOURCE alone does not declare. The macro is
+# given to that one file from here -- per target directory, because a source
+# file property is otherwise visible only in the directory that set it, and the
+# whitebox tests and the fuzz library compile this file from their own
+# directories -- instead of being #defined in the source, where its reserved
+# spelling is a clang-tidy finding. Every target that compiles hw_linux.c must
+# call this function.
 function(tamga_configure_hardware TARGET)
+    set_source_files_properties(${TAMGA_PROJECT_ROOT}/src/util/hw_linux.c
+        TARGET_DIRECTORY ${TARGET}
+        PROPERTIES COMPILE_DEFINITIONS _XOPEN_SOURCE=700)
     if(TAMGA_HARDWARE_FINGERPRINT)
         target_compile_definitions(${TARGET} PRIVATE TAMGA_HW_ENABLED=1)
         if(WIN32)

@@ -39,6 +39,8 @@
 #define TAMGA_HW_MAX_ADAPTER_BYTES (4u * 1024u * 1024u)
 #define TAMGA_HW_MAX_ADAPTERS 4096u
 #define TAMGA_HW_STORAGE_BUF 4096u
+/* STORAGE_DEVICE_DESCRIPTOR up to and including RawPropertiesLength: contract 3.3. */
+#define TAMGA_HW_DESCRIPTOR_HEADER 36u
 #define TAMGA_HW_MAC_LEN 6u
 
 static tamga_hw_reason tamga_hw_win_reason(DWORD err) {
@@ -47,8 +49,6 @@ static tamga_hw_reason tamga_hw_win_reason(DWORD err) {
         return TAMGA_HW_REASON_PERMISSION_DENIED;
     case ERROR_FILE_NOT_FOUND:
     case ERROR_PATH_NOT_FOUND:
-    case ERROR_NOT_SUPPORTED:
-    case ERROR_INVALID_FUNCTION:
         return TAMGA_HW_REASON_MISSING;
     default:
         return TAMGA_HW_REASON_IO_ERROR;
@@ -116,11 +116,16 @@ static tamga_hw_reason tamga_hw_win_smbios_source(tamga_hw_source source, TamgaH
         if (source == TAMGA_HW_SOURCE_SMBIOS_SYSTEM_UUID) {
             reason = tamga_hw_win_copy_field(&result.system_uuid, out);
         } else {
-            /* System serial, then baseboard serial; the reason of the last one
-             * tried is the one reported when neither is usable. */
+            /* System serial, then baseboard serial (contract 3.3). Both always
+             * exist on Windows, so when neither is usable the reason is the
+             * system serial's. */
             reason = tamga_hw_win_copy_field(&result.system_serial, out);
             if (reason != TAMGA_HW_OK) {
-                reason = tamga_hw_win_copy_field(&result.board_serial, out);
+                tamga_hw_reason board = tamga_hw_win_copy_field(&result.board_serial, out);
+
+                if (board == TAMGA_HW_OK) {
+                    reason = TAMGA_HW_OK;
+                }
             }
         }
     }
@@ -231,14 +236,15 @@ static tamga_hw_reason tamga_hw_win_boot_disk_serial(TamgaHwValue *out) {
     }
     (void)CloseHandle(handle);
 
-    if (returned < sizeof(STORAGE_DEVICE_DESCRIPTOR) || returned > sizeof(storage)) {
+    if (returned < TAMGA_HW_DESCRIPTOR_HEADER || returned > sizeof(storage)) {
         tamga_secure_zero(storage, sizeof(storage));
         return TAMGA_HW_REASON_MISSING;
     }
     offset = descriptor->SerialNumberOffset;
-    /* 0 means "no serial". Anything at or past the bytes returned is a driver
-     * handing back an offset it did not fill (some use 0xFFFFFFFF). */
-    if (offset == 0u || (size_t)offset >= returned) {
+    /* 0 means "no serial", and an offset inside the header is not a string.
+     * Anything at or past the bytes returned is a driver handing back an offset
+     * it did not fill (some use 0xFFFFFFFF). */
+    if (offset < TAMGA_HW_DESCRIPTOR_HEADER || (size_t)offset >= returned) {
         tamga_secure_zero(storage, sizeof(storage));
         return TAMGA_HW_REASON_MISSING;
     }
@@ -288,10 +294,9 @@ static tamga_hw_reason tamga_hw_win_adapters(IP_ADAPTER_ADDRESSES **out_list, UL
         /* SAFETY: `list` has `size` writable bytes and `size` is passed by
          * pointer, so the call reports a too-small buffer instead of writing
          * past it. */
-        rc = GetAdaptersAddresses(AF_UNSPEC,
-                                  GAA_FLAG_SKIP_UNICAST | GAA_FLAG_SKIP_ANYCAST |
-                                      GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
-                                  NULL, list, &size);
+        rc = GetAdaptersAddresses(
+            AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
+            NULL, list, &size);
         if (rc == NO_ERROR) {
             *out_list = list;
             *out_size = size;

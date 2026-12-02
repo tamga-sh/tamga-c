@@ -43,7 +43,7 @@ TT_TEST(a_well_formed_blob_splits_into_version_and_table) {
     TT_ASSERT(table == blob + 8);
 }
 
-TT_TEST(a_length_smaller_than_the_buffer_is_believed_only_as_far_as_declared) {
+TT_TEST(a_length_smaller_than_the_buffer_bounds_the_table) {
     unsigned char blob[64];
     const unsigned char *table = NULL;
     size_t table_len = 0u;
@@ -67,7 +67,7 @@ TT_TEST(an_empty_table_is_a_valid_split) {
     TT_ASSERT_EQ_SIZE(table_len, 0u);
 }
 
-TT_TEST(a_length_larger_than_the_buffer_is_refused) {
+TT_TEST(a_length_larger_than_the_buffer_is_clamped_to_what_is_present) {
     unsigned char blob[64];
     const unsigned char *table = NULL;
     size_t table_len = 0u;
@@ -75,11 +75,14 @@ TT_TEST(a_length_larger_than_the_buffer_is_refused) {
     uint8_t minor = 0;
     size_t len = make_blob(blob, 3, 0, 17u, 16u);
 
-    TT_ASSERT_FALSE(tamga_hw_smbios_split_raw(blob, len, &major, &minor, &table, &table_len));
+    TT_ASSERT(tamga_hw_smbios_split_raw(blob, len, &major, &minor, &table, &table_len));
+    TT_ASSERT_EQ_SIZE(table_len, 16u);
     len = make_blob(blob, 3, 0, 0xFFFFFFFFu, 16u);
-    TT_ASSERT_FALSE(tamga_hw_smbios_split_raw(blob, len, &major, &minor, &table, &table_len));
-    len = make_blob(blob, 3, 0, 0x80000000u, 16u);
-    TT_ASSERT_FALSE(tamga_hw_smbios_split_raw(blob, len, &major, &minor, &table, &table_len));
+    TT_ASSERT(tamga_hw_smbios_split_raw(blob, len, &major, &minor, &table, &table_len));
+    TT_ASSERT_EQ_SIZE(table_len, 16u);
+    len = make_blob(blob, 3, 0, 0x80000000u, 0u);
+    TT_ASSERT(tamga_hw_smbios_split_raw(blob, len, &major, &minor, &table, &table_len));
+    TT_ASSERT_EQ_SIZE(table_len, 0u);
 }
 
 TT_TEST(a_blob_shorter_than_its_header_is_refused_at_every_length) {
@@ -113,9 +116,9 @@ TT_TEST(null_arguments_are_refused) {
 
 int main(void) {
     TT_RUN(a_well_formed_blob_splits_into_version_and_table);
-    TT_RUN(a_length_smaller_than_the_buffer_is_believed_only_as_far_as_declared);
+    TT_RUN(a_length_smaller_than_the_buffer_bounds_the_table);
     TT_RUN(an_empty_table_is_a_valid_split);
-    TT_RUN(a_length_larger_than_the_buffer_is_refused);
+    TT_RUN(a_length_larger_than_the_buffer_is_clamped_to_what_is_present);
     TT_RUN(a_blob_shorter_than_its_header_is_refused_at_every_length);
     TT_RUN(null_arguments_are_refused);
     return TT_SUMMARY();

@@ -672,9 +672,18 @@ that are easy to break:
   user run agree. SMBIOS on Linux is reachable only by pinning.
 - **An OS-install id is opt-in**, and pinning it without the opt-in is an
   error, not a quiet skip.
-- **`tamga_client_activate_machine()` is unchanged** (the ABI is frozen) and
-  sends no `metadata.fingerprint`; `tamga_client_activate_machine_hw()` is the
-  detected-fingerprint path.
+- **A plain string fingerprint is stamped custom.** `tamga_client_activate_machine()`
+  and `_idempotent()` keep their signatures but add
+  `metadata.fingerprint = {"scheme":"custom"}` and refuse a caller's own
+  `fingerprint` key before any request (owner decision, a behaviour change that
+  the release notes must say). `tamga_client_create_machine()` stays raw.
+  `tamga_client_activate_machine_hw()` stamps the detected claim through the same
+  `tamga_activate_machine_with_options()` core, which stamps nothing itself.
+- **No suppression for the Linux reader's feature macro.** `hw_linux.c` needs
+  `_XOPEN_SOURCE=700` under glibc's strict `-std=c11` (`realpath` is XSI); it is
+  given to that one file by `tamga_configure_hardware()` per target directory.
+  Any target that compiles the file must call that function. Do not put the
+  `#define` back in the source: its reserved spelling is a clang-tidy finding.
 - **Firmware and kernel bytes are untrusted.** Every offset and length in the
   SMBIOS walker, the `RSMB` header, the storage descriptor and the sysfs walk is
   checked against the buffer actually received; `tests/fuzz/smbios_fuzz.c`

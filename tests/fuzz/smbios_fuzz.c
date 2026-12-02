@@ -10,11 +10,6 @@
  * carries a usable value of a bounded length or carries a reason, never both
  * and never neither.
  */
-/* strnlen is POSIX; glibc hides it under a strict -std=c11 (see hw_linux.c). */
-#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
-#define _POSIX_C_SOURCE 200809L
-#endif
-
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,9 +20,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 
 static void check_field(const TamgaHwSmbiosField *field) {
     if (field->reason == TAMGA_HW_OK) {
-        size_t len = strnlen(field->value.text, sizeof(field->value.text));
+        const char *nul = memchr(field->value.text, '\0', sizeof(field->value.text));
+        size_t len = (nul != NULL) ? (size_t)(nul - field->value.text) : sizeof(field->value.text);
 
-        if (len == sizeof(field->value.text) || len != field->value.len || len == 0u) {
+        if (nul == NULL || len != field->value.len || len == 0u) {
             abort();
         }
     } else if (field->value.len != 0u || field->value.text[0] != '\0') {

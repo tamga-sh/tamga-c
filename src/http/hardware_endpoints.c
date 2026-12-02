@@ -5,8 +5,8 @@
  * Kept out of endpoints.c on purpose: nothing here is a server endpoint of its
  * own. It reads the client's account id, and it routes the creation request's
  * options through tamga_hw_activation_options() before handing the lot to the
- * existing tamga_client_activate_machine(), so the limits, the rollback and
- * the error model stay in exactly one place.
+ * shared activation core (the one tamga_client_activate_machine() also uses), so the limits, the
+ * rollback and the error model stay in exactly one place.
  */
 #include <string.h>
 
@@ -61,8 +61,8 @@ TamgaErrorCode tamga_client_activate_machine_hw(TamgaClient *client, const char 
     if (status != TAMGA_OK) {
         return status;
     }
-    status = tamga_client_activate_machine(client, license_id, fingerprint->value, merged,
-                                           scope_json, auto_delete_on_overage, out_response);
+    status = tamga_activate_machine_with_options(client, license_id, fingerprint->value, merged,
+                                                 scope_json, auto_delete_on_overage, out_response);
     tamga_string_free(merged);
     return status;
 }

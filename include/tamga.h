@@ -1776,8 +1776,9 @@ TAMGA_API size_t tamga_hw_report_describe(const tamga_hw_report *report, char *b
  *                                    "strength": "hardware" } }
  *
  * `fingerprint` NULL means a custom fingerprint and records
- * `{"scheme": "custom"}`. The server derives machine columns from this and
- * only FLAGS a fingerprint below the policy minimum; it never refuses one.
+ * `{"scheme": "custom"}` (what tamga_client_activate_machine() does for you). The server derives
+ * machine columns from this and only FLAGS a fingerprint below the policy minimum; it never refuses
+ * one.
  *
  * `options_json` is the caller's own options object (or NULL / empty for
  * none). Every other key, `metadata`'s other keys included, passes through
@@ -2642,6 +2643,17 @@ TAMGA_API TamgaErrorCode tamga_client_create_machine(TamgaClient *client, const 
  * tamga_client_validate_by_id() for what the server enforces. Binding
  * `fingerprint` into it makes the validation assert that this machine is
  * registered, which is the anti-key-sharing check.
+ *
+ * ⚠️ **Behaviour change in 1.6.0 (the signature is unchanged).** A plain string
+ * fingerprint is a CUSTOM one, and this call now records that: it adds
+ * `metadata.fingerprint = {"scheme": "custom"}` to the creation request, and it
+ * refuses a caller whose own `options_json` already holds `metadata.fingerprint`
+ * (any value, `null` included) with `TAMGA_ERR_HW_RESERVED_METADATA_KEY`,
+ * before any request is made. Malformed `options_json` is
+ * `TAMGA_ERR_INVALID_JSON` on the same early path. The same applies to
+ * tamga_client_activate_machine_idempotent(). tamga_client_create_machine() is
+ * the raw creation call and sends exactly what it is given. For a fingerprint
+ * from tamga_hw_fingerprint_detect() use tamga_client_activate_machine_hw().
  */
 TAMGA_API TamgaErrorCode tamga_client_activate_machine(
     TamgaClient *client, const char *license_id, const char *fingerprint, const char *options_json,
@@ -2668,10 +2680,8 @@ TAMGA_API TamgaErrorCode tamga_client_detect_fingerprint(const TamgaClient *clie
  * `TAMGA_ERR_HW_RESERVED_METADATA_KEY` and `TAMGA_ERR_INVALID_JSON` from the
  * metadata merge, which fail before any request is made.
  *
- * tamga_client_activate_machine() itself is unchanged and sends no
- * `metadata.fingerprint`: it remains the call for a custom fingerprint. To
- * record `{"scheme": "custom"}` as well, pass its `options_json` through
- * tamga_hw_activation_options() with a NULL fingerprint first.
+ * tamga_client_activate_machine() is the call for a custom string
+ * fingerprint and records `{"scheme": "custom"}` itself.
  */
 TAMGA_API TamgaErrorCode tamga_client_activate_machine_hw(
     TamgaClient *client, const char *license_id, const tamga_hw_fingerprint *fingerprint,
@@ -2777,6 +2787,11 @@ TAMGA_API TamgaErrorCode tamga_client_find_machine_by_fingerprint(TamgaClient *c
  * tamga_response_json() on a tamga_client_create_machine() failure.
  *
  * Needs `machine.read` on top of what tamga_client_activate_machine() needs.
+ *
+ * Like tamga_client_activate_machine() since 1.6.0, it records
+ * `metadata.fingerprint = {"scheme": "custom"}` and refuses a caller's own
+ * `metadata.fingerprint` (`TAMGA_ERR_HW_RESERVED_METADATA_KEY`) before any
+ * request is made.
  */
 TAMGA_API TamgaErrorCode tamga_client_activate_machine_idempotent(
     TamgaClient *client, const char *license_id, const char *fingerprint, const char *options_json,

@@ -14,17 +14,16 @@ bool tamga_hw_smbios_split_raw(const unsigned char *blob, size_t blob_len, uint8
     }
     /* Bytes 0 and 3 (Used20CallingMethod, DmiRevision) are not needed. `Length`
      * is a little-endian u32 and is the firmware's claim about the table that
-     * follows; it is believed only as far as the buffer actually extends. */
+     * follows. The table is BOUNDED by it -- bytes past `Length` are never read
+     * -- and a `Length` larger than the bytes present is clamped to what is
+     * present rather than believed. */
     declared = (uint32_t)blob[4] | ((uint32_t)blob[5] << 8) | ((uint32_t)blob[6] << 16) |
                ((uint32_t)blob[7] << 24);
     available = blob_len - TAMGA_HW_RAW_SMBIOS_HEADER_LEN;
-    if ((size_t)declared > available) {
-        return false;
-    }
     *major = blob[1];
     *minor = blob[2];
     *table = blob + TAMGA_HW_RAW_SMBIOS_HEADER_LEN;
-    *table_len = (size_t)declared;
+    *table_len = ((size_t)declared < available) ? (size_t)declared : available;
     return true;
 }
 

@@ -27,12 +27,9 @@ static TamgaJson *tamga_hw_fingerprint_object(const tamga_hw_fingerprint *finger
         }
         return object;
     }
+    /* Both labels were checked by the caller before any allocation. */
     source = tamga_hw_source_label(fingerprint->source);
     strength = tamga_hw_strength_label(fingerprint->strength);
-    if (source == NULL || strength == NULL) {
-        tamga_json_free(object);
-        return NULL;
-    }
     if (!tamga_json_object_set(object, "scheme", tamga_hw_json_string("tamga-hw-v1")) ||
         !tamga_json_object_set(object, "source", tamga_hw_json_string(source)) ||
         !tamga_json_object_set(object, "strength", tamga_hw_json_string(strength))) {
@@ -91,6 +88,11 @@ TamgaErrorCode tamga_hw_activation_options(const char *options_json,
     if (out_options_json == NULL) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "out_options_json is required");
     }
+    if (fingerprint != NULL && (tamga_hw_source_label(fingerprint->source) == NULL ||
+                                tamga_hw_strength_label(fingerprint->strength) == NULL)) {
+        return tamga_error_set(TAMGA_ERR_INVALID_FINGERPRINT_COMPONENT,
+                               "the fingerprint carries an unknown source or strength");
+    }
     status = tamga_hw_parse_options(options_json, &root);
     if (status != TAMGA_OK) {
         return status;
@@ -120,8 +122,7 @@ TamgaErrorCode tamga_hw_activation_options(const char *options_json,
     if (claim == NULL) {
         tamga_json_free(metadata);
         tamga_json_free(root);
-        return tamga_error_set(TAMGA_ERR_INVALID_FINGERPRINT_COMPONENT,
-                               "the fingerprint carries an unknown source or strength");
+        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not build the options");
     }
     if (!tamga_json_object_set(metadata, TAMGA_HW_METADATA_KEY, claim)) {
         tamga_json_free(metadata);

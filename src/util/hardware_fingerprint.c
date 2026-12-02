@@ -51,8 +51,15 @@ static const tamga_hw_source TAMGA_HW_DEFAULT_ORDER[] = {
     TAMGA_HW_SOURCE_PERMANENT_MAC,
     TAMGA_HW_SOURCE_OS_MACHINE_ID,
 };
+#elif defined(__ANDROID__) || (defined(__APPLE__) && defined(TARGET_OS_IOS) && TARGET_OS_IOS)
+/* iOS and Android: the only source in the contract is the OS-install id, which
+ * this library has no reader for, so with the opt-in it is tried and reports
+ * not-on-this-platform. */
+static const tamga_hw_source TAMGA_HW_DEFAULT_ORDER[] = {TAMGA_HW_SOURCE_OS_MACHINE_ID};
 #else
-/* Browsers, iOS, Android and anything else: no source exists. */
+/* Browsers and anything else: no source exists, so nothing is tried and the
+ * attempts list is empty (contract 3.2). The entry only keeps the array
+ * non-empty. */
 static const tamga_hw_source TAMGA_HW_DEFAULT_ORDER[] = {TAMGA_HW_SOURCE_OS_MACHINE_ID};
 #define TAMGA_HW_NO_DEFAULT_SOURCES 1
 #endif
@@ -65,9 +72,7 @@ static tamga_hw_reason tamga_hw_platform_read(void *ctx, tamga_hw_source source,
 #elif TAMGA_HW_ENABLED && defined(TAMGA_HW_PLATFORM_MACOS)
     return tamga_hw_macos_read(source, out);
 #elif TAMGA_HW_ENABLED && defined(TAMGA_HW_PLATFORM_LINUX)
-    TamgaHwLinuxRoots roots;
-    tamga_hw_linux_default_roots(&roots);
-    return tamga_hw_linux_read(&roots, source, out);
+    return tamga_hw_linux_read("", source, out);
 #else
     (void)source;
     (void)out;

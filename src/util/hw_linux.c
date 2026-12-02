@@ -2,10 +2,10 @@
  * hw_linux.c -- the Linux hardware-fingerprint reader: file reads only.
  *
  * Nothing here spawns a process or consults PATH. Every path is built under an
- * injectable root (TamgaHwLinuxRoots), so the whole reader runs against a fake
- * tree in tests. It also compiles on macOS and other POSIX systems for exactly
- * that reason; only the dispatch in hardware_fingerprint.c decides whether it
- * is used for real.
+ * injectable root prefix (contract 3.3: `/sys` is read as `<root>/sys`, and so
+ * on), so the whole reader runs against a fake tree in tests. It also compiles on macOS and other
+ * POSIX systems for exactly that reason; only the dispatch in hardware_fingerprint.c decides
+ * whether it is used for real.
  *
  * What is read comes from the kernel and from udev, i.e. from the machine, so
  * no name, length or number in it is trusted: every path is built with a
@@ -14,18 +14,15 @@
  */
 /*
  * realpath (X/Open), readlink, fdopen and O_CLOEXEC (POSIX 2008) are hidden by
- * glibc under a strict -std=c11 unless a feature-test macro asks for them.
- * _XOPEN_SOURCE 700 is the one that covers all of them: realpath is XSI, so
- * _POSIX_C_SOURCE alone does not declare it. Apple's
- * headers expose them regardless, so a macOS-only build never notices. It has to
- * precede every include, because the macro only takes effect before the first
- * system header is pulled in. Kept in the source rather than passed from CMake
- * so the file is still correct when a test compiles it directly; the same
- * pattern, for the same reason, is at the top of src/http/client.c.
+ * glibc under a strict -std=c11 unless a feature-test macro asks for them, and
+ * _POSIX_C_SOURCE alone does not declare realpath (it is XSI). The build passes
+ * `_XOPEN_SOURCE=700` for this one file (cmake/TamgaHardware.cmake), rather than
+ * defining a reserved identifier here. A target that compiles this file itself
+ * must call tamga_configure_hardware().
  */
-#if !defined(_WIN32) && !defined(_XOPEN_SOURCE)
-/* NOLINTNEXTLINE(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp) */
-#define _XOPEN_SOURCE 700
+#if defined(__GLIBC__) && defined(__STRICT_ANSI__) && !defined(_XOPEN_SOURCE) &&                   \
+    !defined(_GNU_SOURCE) && !defined(_DEFAULT_SOURCE)
+#error "hw_linux.c needs _XOPEN_SOURCE=700; build it through cmake/TamgaHardware.cmake"
 #endif
 
 #include "util/hw_internal.h"
@@ -55,18 +52,10 @@
 #define TAMGA_HW_UDEV_FILE 16384u
 /* One line of /proc/self/mountinfo. Longer lines are skipped whole. */
 #define TAMGA_HW_MOUNTINFO_LINE 8192u
-/* dm-on-dm-on-partition stacks are a handful deep; this only stops a cycle. */
-#define TAMGA_HW_MAX_STACK_DEPTH 8
+/* Contract 3.3: more than this many hops down a device chain is io-error. */
+#define TAMGA_HW_MAX_STACK_DEPTH 32
 /* "maj:min" with generous room for the digits. */
 #define TAMGA_HW_DEVNUM_MAX 32u
-
-void tamga_hw_linux_default_roots(TamgaHwLinuxRoots *roots) {
-    roots->proc = "/proc";
-    roots->sys = "/sys";
-    roots->run = "/run";
-    roots->etc = "/etc";
-    roots->var = "/var";
-}
 
 /* --- small helpers ------------------------------------------------------ */
 
@@ -118,17 +107,27 @@ static void tamga_hw_trim(char *buf, size_t *len) {
 
 /*
  * Reads a whole file into buf (NUL-terminated, so cap includes the NUL).
- * A file that does not fit is io-error, never a prefix.
+ * A file that does not fit is io-error, never a prefix. `*absent` (optional)
+ * is set when the file does not exist at all (ENOENT, ENOTDIR): the ordered
+ * fallbacks of contract 3.3 skip such a candidate and keep the reason of the
+ * first one that does exist.
  */
-static tamga_hw_reason tamga_hw_read_file(const char *path, char *buf, size_t cap,
-                                          size_t *out_len) {
+static tamga_hw_reason tamga_hw_read_file(const char *path, char *buf, size_t cap, size_t *out_len,
+                                          bool *absent) {
     size_t used = 0u;
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     char probe = 0;
     ssize_t n;
 
+    if (absent != NULL) {
+        *absent = false;
+    }
     if (fd < 0) {
-        return tamga_hw_errno_reason(errno);
+        int err = errno;
+        if (absent != NULL) {
+            *absent = (err == ENOENT || err == ENOTDIR);
+        }
+        return tamga_hw_errno_reason(err);
     }
     while (used + 1u < cap) {
         n = read(fd, buf + used, cap - 1u - used);
@@ -164,10 +163,10 @@ static tamga_hw_reason tamga_hw_read_file(const char *path, char *buf, size_t ca
 
 /* Reads `path` and normalises it per `kind`. The raw buffer is wiped. */
 static tamga_hw_reason tamga_hw_read_normalised(const char *path, TamgaHwValueKind kind,
-                                                TamgaHwValue *out) {
+                                                TamgaHwValue *out, bool *absent) {
     char raw[TAMGA_HW_SMALL_FILE];
     size_t len = 0u;
-    tamga_hw_reason reason = tamga_hw_read_file(path, raw, sizeof(raw), &len);
+    tamga_hw_reason reason = tamga_hw_read_file(path, raw, sizeof(raw), &len, absent);
 
     if (reason == TAMGA_HW_OK) {
         reason = tamga_hw_normalise(kind, (const unsigned char *)raw, len, out);
@@ -221,11 +220,10 @@ static bool tamga_hw_devnum_is_valid(const char *text, size_t len) {
 
 /*
  * Finds the device number of the mount whose mount point is "/". When more
- * than one line claims "/" (a mount stacked over the root), the last one is the
- * one that is visible, so the last one wins.
+ * than one line claims "/" (a mount stacked over the root, an initramfs
+ * rootfs), the last one is the one that is visible, so the last one wins.
  */
-static tamga_hw_reason tamga_hw_root_devnum(const TamgaHwLinuxRoots *roots, char *devnum,
-                                            size_t cap) {
+static tamga_hw_reason tamga_hw_root_devnum(const char *prefix, char *devnum, size_t cap) {
     char path[PATH_MAX];
     char line[TAMGA_HW_MOUNTINFO_LINE];
     bool found = false;
@@ -233,7 +231,7 @@ static tamga_hw_reason tamga_hw_root_devnum(const TamgaHwLinuxRoots *roots, char
     FILE *file;
     int fd;
 
-    if (!tamga_hw_join(path, sizeof(path), roots->proc, "/self/mountinfo")) {
+    if (!tamga_hw_join3(path, sizeof(path), prefix, "/proc", "/self/mountinfo")) {
         return TAMGA_HW_REASON_IO_ERROR;
     }
     fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -290,7 +288,7 @@ static tamga_hw_reason tamga_hw_root_devnum(const TamgaHwLinuxRoots *roots, char
     return found ? TAMGA_HW_OK : TAMGA_HW_REASON_MISSING;
 }
 
-/* The lexicographically first entry of `dir`, or MISSING when it has none. */
+/* The bytewise-first entry of `dir`, or MISSING when it has none. */
 static tamga_hw_reason tamga_hw_first_entry(const char *dir, char *name, size_t cap) {
     DIR *handle = opendir(dir);
     struct dirent *entry;
@@ -321,84 +319,110 @@ static tamga_hw_reason tamga_hw_realpath(const char *path, char *resolved) {
 }
 
 /*
- * Follows partitions to their disk and dm/md devices to their first slave until
- * a physical disk is reached. `devdir` holds the resolved sysfs directory of
- * the starting device on entry and of the physical disk on success.
+ * One hop down the device chain, by marker and never by name: a directory with a
+ * file `partition` is a partition (continue with its parent, the disk); one with
+ * a subdirectory `dm` or `md` is stacked (continue with the first slave); anything
+ * else is the physical disk. `devdir` holds the resolved sysfs directory of the
+ * current device and is replaced by the next one. Sets `*physical` when `devdir`
+ * is the disk.
  */
+static tamga_hw_reason tamga_hw_chain_step(char *devdir, bool *physical) {
+    char marker[PATH_MAX];
+    char other[PATH_MAX];
+    char name[256];
+    char slave_real[PATH_MAX];
+    tamga_hw_reason reason;
+
+    *physical = false;
+    if (!tamga_hw_join(marker, sizeof(marker), devdir, "/partition")) {
+        return TAMGA_HW_REASON_IO_ERROR;
+    }
+    if (tamga_hw_path_exists(marker)) {
+        /* A partition's directory sits inside its disk's. */
+        char *slash = strrchr(devdir, '/');
+        if (slash == NULL || slash == devdir) {
+            return TAMGA_HW_REASON_MISSING;
+        }
+        *slash = '\0';
+        return TAMGA_HW_OK;
+    }
+
+    if (!tamga_hw_join(marker, sizeof(marker), devdir, "/dm") ||
+        !tamga_hw_join(other, sizeof(other), devdir, "/md")) {
+        return TAMGA_HW_REASON_IO_ERROR;
+    }
+    if (!tamga_hw_path_is_dir(marker) && !tamga_hw_path_is_dir(other)) {
+        *physical = true;
+        return TAMGA_HW_OK;
+    }
+
+    if (!tamga_hw_join(marker, sizeof(marker), devdir, "/slaves")) {
+        return TAMGA_HW_REASON_IO_ERROR;
+    }
+    reason = tamga_hw_first_entry(marker, name, sizeof(name));
+    if (reason != TAMGA_HW_OK) {
+        return reason;
+    }
+    if (!tamga_hw_join3(other, sizeof(other), marker, "/", name)) {
+        return TAMGA_HW_REASON_IO_ERROR;
+    }
+    reason = tamga_hw_realpath(other, slave_real);
+    if (reason != TAMGA_HW_OK) {
+        return reason;
+    }
+    memcpy(devdir, slave_real, strlen(slave_real) + 1u);
+    return TAMGA_HW_OK;
+}
+
 static tamga_hw_reason tamga_hw_resolve_physical_disk(char *devdir) {
     int depth;
 
     for (depth = 0; depth < TAMGA_HW_MAX_STACK_DEPTH; depth++) {
-        char probe[PATH_MAX];
-        char name[256];
-        char slave[PATH_MAX];
-        char slave_real[PATH_MAX];
-        tamga_hw_reason reason;
-        bool stacked;
+        bool physical = false;
+        tamga_hw_reason reason = tamga_hw_chain_step(devdir, &physical);
 
-        if (!tamga_hw_join(probe, sizeof(probe), devdir, "/partition")) {
-            return TAMGA_HW_REASON_IO_ERROR;
+        if (reason != TAMGA_HW_OK) {
+            return reason;
         }
-        if (tamga_hw_path_exists(probe)) {
-            /* A partition's directory sits inside its disk's. */
-            char *slash = strrchr(devdir, '/');
-            if (slash == NULL || slash == devdir) {
-                return TAMGA_HW_REASON_MISSING;
-            }
-            *slash = '\0';
-            continue;
-        }
-
-        if (!tamga_hw_join(probe, sizeof(probe), devdir, "/dm") ||
-            !tamga_hw_join(slave, sizeof(slave), devdir, "/md")) {
-            return TAMGA_HW_REASON_IO_ERROR;
-        }
-        stacked = tamga_hw_path_is_dir(probe) || tamga_hw_path_is_dir(slave);
-        if (!stacked) {
+        if (physical) {
             return TAMGA_HW_OK;
         }
-
-        if (!tamga_hw_join(probe, sizeof(probe), devdir, "/slaves")) {
-            return TAMGA_HW_REASON_IO_ERROR;
-        }
-        reason = tamga_hw_first_entry(probe, name, sizeof(name));
-        if (reason != TAMGA_HW_OK) {
-            return reason;
-        }
-        if (!tamga_hw_join3(slave, sizeof(slave), probe, "/", name)) {
-            return TAMGA_HW_REASON_IO_ERROR;
-        }
-        reason = tamga_hw_realpath(slave, slave_real);
-        if (reason != TAMGA_HW_OK) {
-            return reason;
-        }
-        memcpy(devdir, slave_real, strlen(slave_real) + 1u);
     }
-    return TAMGA_HW_REASON_MISSING;
+    return TAMGA_HW_REASON_IO_ERROR;
 }
 
-/* "nvme0n1" -> "nvme0". False for any other name. */
+/* "nvme<N>n<M>" (digits only) -> "nvme<N>". Multipath names such as nvme0c1n1
+ * and every other name do not match. */
 static bool tamga_hw_nvme_controller(const char *disk, char *ctrl, size_t cap) {
     size_t i = 4u;
-    size_t digits;
+    size_t controller_end;
 
     if (strncmp(disk, "nvme", 4u) != 0) {
         return false;
     }
-    digits = i;
     while (disk[i] >= '0' && disk[i] <= '9') {
         i++;
     }
-    if (i == digits || disk[i] != 'n' || i + 1u >= cap) {
+    if (i == 4u || disk[i] != 'n' || i >= cap) {
         return false;
     }
-    memcpy(ctrl, disk, i);
-    ctrl[i] = '\0';
+    controller_end = i;
+    i++;
+    {
+        size_t namespace_start = i;
+        while (disk[i] >= '0' && disk[i] <= '9') {
+            i++;
+        }
+        if (i == namespace_start || disk[i] != '\0') {
+            return false;
+        }
+    }
+    memcpy(ctrl, disk, controller_end);
+    ctrl[controller_end] = '\0';
     return true;
 }
 
-static tamga_hw_reason tamga_hw_boot_disk_serial(const TamgaHwLinuxRoots *roots,
-                                                 TamgaHwValue *out) {
+static tamga_hw_reason tamga_hw_boot_disk_serial(const char *prefix, TamgaHwValue *out) {
     char devnum[TAMGA_HW_DEVNUM_MAX];
     char link[PATH_MAX];
     char devdir[PATH_MAX];
@@ -407,13 +431,17 @@ static tamga_hw_reason tamga_hw_boot_disk_serial(const TamgaHwLinuxRoots *roots,
     char physical[TAMGA_HW_SMALL_FILE];
     size_t len = 0u;
     tamga_hw_reason reason;
-    tamga_hw_reason result = TAMGA_HW_REASON_MISSING;
+    tamga_hw_reason first = TAMGA_HW_REASON_MISSING;
+    bool seen = false;
+    bool absent = false;
+    int n;
 
-    reason = tamga_hw_root_devnum(roots, devnum, sizeof(devnum));
+    reason = tamga_hw_root_devnum(prefix, devnum, sizeof(devnum));
     if (reason != TAMGA_HW_OK) {
         return reason;
     }
-    if (!tamga_hw_join3(link, sizeof(link), roots->sys, "/dev/block/", devnum)) {
+    n = snprintf(link, sizeof(link), "%s/sys/dev/block/%s", prefix, devnum);
+    if (n < 0 || (size_t)n >= sizeof(link)) {
         return TAMGA_HW_REASON_IO_ERROR;
     }
     reason = tamga_hw_realpath(link, devdir);
@@ -429,7 +457,7 @@ static tamga_hw_reason tamga_hw_boot_disk_serial(const TamgaHwLinuxRoots *roots,
     if (!tamga_hw_join(path, sizeof(path), devdir, "/dev")) {
         return TAMGA_HW_REASON_IO_ERROR;
     }
-    reason = tamga_hw_read_file(path, physical, sizeof(physical), &len);
+    reason = tamga_hw_read_file(path, physical, sizeof(physical), &len, NULL);
     if (reason != TAMGA_HW_OK) {
         return reason;
     }
@@ -438,19 +466,29 @@ static tamga_hw_reason tamga_hw_boot_disk_serial(const TamgaHwLinuxRoots *roots,
         return TAMGA_HW_REASON_MISSING;
     }
 
-    if (!tamga_hw_join3(path, sizeof(path), roots->run, "/udev/data/b", physical)) {
+    /* Candidates, in order: the udev keys, then the NVMe serial file. A
+     * candidate that does not exist is skipped; the first existing one decides
+     * the reason when none is usable. */
+    n = snprintf(path, sizeof(path), "%s/run/udev/data/b%s", prefix, physical);
+    if (n < 0 || (size_t)n >= sizeof(path)) {
         return TAMGA_HW_REASON_IO_ERROR;
     }
-    reason = tamga_hw_read_file(path, text, sizeof(text), &len);
+    reason = tamga_hw_read_file(path, text, sizeof(text), &len, &absent);
     if (reason == TAMGA_HW_OK) {
-        reason = tamga_hw_udev_serial(text, len, out);
+        bool any_key = false;
+
+        reason = tamga_hw_udev_serial(text, len, out, &any_key);
         tamga_secure_zero(text, sizeof(text));
         if (reason == TAMGA_HW_OK) {
             return TAMGA_HW_OK;
         }
-        result = reason;
-    } else if (reason != TAMGA_HW_REASON_MISSING) {
-        return reason;
+        if (any_key) {
+            seen = true;
+            first = reason;
+        }
+    } else if (!absent) {
+        seen = true;
+        first = reason;
     }
 
     {
@@ -458,58 +496,46 @@ static tamga_hw_reason tamga_hw_boot_disk_serial(const TamgaHwLinuxRoots *roots,
         const char *disk = tamga_hw_basename(devdir);
 
         if (tamga_hw_nvme_controller(disk, ctrl, sizeof(ctrl))) {
-            int n = snprintf(path, sizeof(path), "%s/class/nvme/%s/serial", roots->sys, ctrl);
-
+            n = snprintf(path, sizeof(path), "%s/sys/class/nvme/%s/serial", prefix, ctrl);
             if (n < 0 || (size_t)n >= sizeof(path)) {
                 return TAMGA_HW_REASON_IO_ERROR;
             }
-            reason = tamga_hw_read_normalised(path, TAMGA_HW_KIND_SERIAL, out);
+            reason = tamga_hw_read_normalised(path, TAMGA_HW_KIND_SERIAL, out, &absent);
             if (reason == TAMGA_HW_OK) {
                 return TAMGA_HW_OK;
             }
-            if (reason != TAMGA_HW_REASON_MISSING || result == TAMGA_HW_REASON_MISSING) {
-                result = reason;
+            if (!absent && !seen) {
+                seen = true;
+                first = reason;
             }
         }
     }
-    return result;
+    return seen ? first : TAMGA_HW_REASON_MISSING;
 }
 
 /* --- permanent-mac ------------------------------------------------------ */
 
-static bool tamga_hw_mac_is_all(const char *mac, char digit) {
-    size_t i;
-
-    if (strlen(mac) != 17u) {
-        return false;
-    }
-    for (i = 0u; i < 17u; i++) {
-        char c = mac[i];
-        if ((i % 3u) == 2u) {
-            if (c != ':') {
-                return false;
-            }
-        } else if (c != digit && !(digit == 'f' && c == 'F')) {
-            return false;
-        }
-    }
-    return true;
+static bool tamga_hw_is_symlink(const char *path) {
+    struct stat st;
+    return lstat(path, &st) == 0 && S_ISLNK(st.st_mode);
 }
 
 /*
- * Does this interface qualify: a permanent address (addr_assign_type 0), a
- * backing `device` that is not USB. Fills `mac` with its trimmed address when
- * it does.
+ * Is this interface eligible (contract 3.3): not `lo`; `addr_assign_type`
+ * exists and is 0; `device` is a symlink and `device/subsystem` a symlink whose
+ * target does not end in `usb`; `address` exists, is a valid MAC, and is neither
+ * all-zero nor broadcast. Fills `mac` with the normalised address when it is.
  */
-static bool tamga_hw_nic_qualifies(const char *ifdir, char *mac, size_t cap) {
+static bool tamga_hw_nic_eligible(const char *ifdir, TamgaHwValue *mac) {
     char path[PATH_MAX];
     char attr[TAMGA_HW_SMALL_FILE];
     char target[PATH_MAX];
     size_t len = 0u;
     ssize_t n;
+    bool ok;
 
     if (!tamga_hw_join(path, sizeof(path), ifdir, "/addr_assign_type") ||
-        tamga_hw_read_file(path, attr, sizeof(attr), &len) != TAMGA_HW_OK) {
+        tamga_hw_read_file(path, attr, sizeof(attr), &len, NULL) != TAMGA_HW_OK) {
         return false;
     }
     tamga_hw_trim(attr, &len);
@@ -517,45 +543,53 @@ static bool tamga_hw_nic_qualifies(const char *ifdir, char *mac, size_t cap) {
         return false;
     }
 
-    if (!tamga_hw_join(path, sizeof(path), ifdir, "/device") || !tamga_hw_path_exists(path)) {
+    if (!tamga_hw_join(path, sizeof(path), ifdir, "/device") || !tamga_hw_is_symlink(path)) {
         return false;
     }
     if (!tamga_hw_join(path, sizeof(path), ifdir, "/device/subsystem")) {
         return false;
     }
     n = readlink(path, target, sizeof(target) - 1u);
-    if (n > 0) {
-        target[n] = '\0';
-        if (strcmp(tamga_hw_basename(target), "usb") == 0) {
-            return false;
-        }
+    if (n <= 0) {
+        return false;
+    }
+    target[n] = '\0';
+    while (n > 1 && target[n - 1] == '/') {
+        target[--n] = '\0';
+    }
+    if (strcmp(tamga_hw_basename(target), "usb") == 0) {
+        return false;
     }
 
     if (!tamga_hw_join(path, sizeof(path), ifdir, "/address") ||
-        tamga_hw_read_file(path, attr, sizeof(attr), &len) != TAMGA_HW_OK) {
+        tamga_hw_read_file(path, attr, sizeof(attr), &len, NULL) != TAMGA_HW_OK) {
         return false;
     }
-    tamga_hw_trim(attr, &len);
-    if (len == 0u || len >= cap || tamga_hw_mac_is_all(attr, '0') ||
-        tamga_hw_mac_is_all(attr, 'f')) {
-        tamga_secure_zero(attr, sizeof(attr));
-        return false;
-    }
-    memcpy(mac, attr, len + 1u);
+    ok = tamga_hw_normalise(TAMGA_HW_KIND_MAC_TEXT, (const unsigned char *)attr, len, mac) ==
+         TAMGA_HW_OK;
     tamga_secure_zero(attr, sizeof(attr));
-    return true;
+    if (ok && (strcmp(mac->text, "00:00:00:00:00:00") == 0 ||
+               strcmp(mac->text, "ff:ff:ff:ff:ff:ff") == 0)) {
+        ok = false;
+    }
+    if (!ok) {
+        tamga_hw_value_wipe(mac);
+    }
+    return ok;
 }
 
-static tamga_hw_reason tamga_hw_permanent_mac(const TamgaHwLinuxRoots *roots, TamgaHwValue *out) {
+static tamga_hw_reason tamga_hw_permanent_mac(const char *prefix, TamgaHwValue *out) {
     char netdir[PATH_MAX];
     char best_name[256];
-    char best_mac[64];
+    TamgaHwValue candidate;
     bool have = false;
     DIR *handle;
     struct dirent *entry;
-    tamga_hw_reason reason;
+    int n;
 
-    if (!tamga_hw_join(netdir, sizeof(netdir), roots->sys, "/class/net")) {
+    memset(&candidate, 0, sizeof(candidate));
+    n = snprintf(netdir, sizeof(netdir), "%s/sys/class/net", prefix);
+    if (n < 0 || (size_t)n >= sizeof(netdir)) {
         return TAMGA_HW_REASON_IO_ERROR;
     }
     handle = opendir(netdir);
@@ -564,7 +598,6 @@ static tamga_hw_reason tamga_hw_permanent_mac(const TamgaHwLinuxRoots *roots, Ta
     }
     while ((entry = readdir(handle)) != NULL) {
         char ifdir[PATH_MAX];
-        char mac[64];
         const char *name = entry->d_name;
 
         if (tamga_hw_skip_dot_entry(name) || strcmp(name, "lo") == 0 ||
@@ -574,51 +607,57 @@ static tamga_hw_reason tamga_hw_permanent_mac(const TamgaHwLinuxRoots *roots, Ta
         if (have && strcmp(name, best_name) >= 0) {
             continue; /* cannot beat the current best, skip the reads */
         }
+        memset(&candidate, 0, sizeof(candidate));
         if (!tamga_hw_join3(ifdir, sizeof(ifdir), netdir, "/", name) ||
-            !tamga_hw_nic_qualifies(ifdir, mac, sizeof(mac))) {
+            !tamga_hw_nic_eligible(ifdir, &candidate)) {
             continue;
         }
         memcpy(best_name, name, strlen(name) + 1u);
-        memcpy(best_mac, mac, strlen(mac) + 1u);
+        memcpy(out, &candidate, sizeof(*out));
         have = true;
     }
     (void)closedir(handle);
-    if (!have) {
-        return TAMGA_HW_REASON_MISSING;
-    }
-    reason = tamga_hw_normalise(TAMGA_HW_KIND_MAC_TEXT, (const unsigned char *)best_mac,
-                                strlen(best_mac), out);
-    tamga_secure_zero(best_mac, sizeof(best_mac));
-    return reason;
+    tamga_hw_value_wipe(&candidate);
+    return have ? TAMGA_HW_OK : TAMGA_HW_REASON_MISSING;
 }
 
 /* --- the single-file sources -------------------------------------------- */
 
-/* Tries each path in turn; the first that yields a value wins, and when none
- * does the reason is the last one's. */
+/*
+ * The ordered fallback of contract 3.3: candidates are tried in order, one that
+ * does not exist is skipped, and the first that yields a usable value wins. When
+ * none does the reason is the first EXISTING candidate's, or `missing` when none
+ * exists.
+ */
 static tamga_hw_reason tamga_hw_first_usable(const char *const *paths, size_t count,
                                              TamgaHwValueKind kind, TamgaHwValue *out) {
-    tamga_hw_reason reason = TAMGA_HW_REASON_MISSING;
+    tamga_hw_reason first = TAMGA_HW_REASON_MISSING;
+    bool seen = false;
     size_t i;
 
     for (i = 0u; i < count; i++) {
-        reason = tamga_hw_read_normalised(paths[i], kind, out);
+        bool absent = false;
+        tamga_hw_reason reason = tamga_hw_read_normalised(paths[i], kind, out, &absent);
+
         if (reason == TAMGA_HW_OK) {
             return TAMGA_HW_OK;
         }
+        if (!absent && !seen) {
+            seen = true;
+            first = reason;
+        }
     }
-    return reason;
+    return first;
 }
 
-static tamga_hw_reason tamga_hw_read_two(const char *root_a, const char *rel_a, const char *root_b,
-                                         const char *rel_b, TamgaHwValueKind kind,
-                                         TamgaHwValue *out) {
+static tamga_hw_reason tamga_hw_read_two(const char *prefix, const char *rel_a, const char *rel_b,
+                                         TamgaHwValueKind kind, TamgaHwValue *out) {
     char a[PATH_MAX];
     char b[PATH_MAX];
     const char *paths[2];
 
-    if (!tamga_hw_join(a, sizeof(a), root_a, rel_a) ||
-        !tamga_hw_join(b, sizeof(b), root_b, rel_b)) {
+    if (!tamga_hw_join(a, sizeof(a), prefix, rel_a) ||
+        !tamga_hw_join(b, sizeof(b), prefix, rel_b)) {
         return TAMGA_HW_REASON_IO_ERROR;
     }
     paths[0] = a;
@@ -626,28 +665,42 @@ static tamga_hw_reason tamga_hw_read_two(const char *root_a, const char *rel_a, 
     return tamga_hw_first_usable(paths, 2u, kind, out);
 }
 
-tamga_hw_reason tamga_hw_linux_read(const TamgaHwLinuxRoots *roots, tamga_hw_source source,
-                                    TamgaHwValue *out) {
+tamga_hw_reason tamga_hw_linux_read(const char *root, tamga_hw_source source, TamgaHwValue *out) {
+    char prefix[PATH_MAX];
     char path[PATH_MAX];
+    size_t len = (root != NULL) ? strlen(root) : 0u;
 
     memset(out, 0, sizeof(*out));
+    if (len >= sizeof(prefix)) {
+        return TAMGA_HW_REASON_IO_ERROR;
+    }
+    if (len > 0u) {
+        memcpy(prefix, root, len);
+    }
+    /* The prefix joins paths that start with '/', so none is kept at its end
+     * ("/" and "" both mean the real root). */
+    while (len > 0u && prefix[len - 1u] == '/') {
+        len--;
+    }
+    prefix[len] = '\0';
+
     switch (source) {
     case TAMGA_HW_SOURCE_BOOT_DISK_SERIAL:
-        return tamga_hw_boot_disk_serial(roots, out);
+        return tamga_hw_boot_disk_serial(prefix, out);
     case TAMGA_HW_SOURCE_PERMANENT_MAC:
-        return tamga_hw_permanent_mac(roots, out);
+        return tamga_hw_permanent_mac(prefix, out);
     case TAMGA_HW_SOURCE_SMBIOS_SYSTEM_UUID:
         /* Root-only on a stock kernel: EACCES is permission-denied, and the
          * default order never reaches this source. */
-        if (!tamga_hw_join(path, sizeof(path), roots->sys, "/class/dmi/id/product_uuid")) {
+        if (!tamga_hw_join(path, sizeof(path), prefix, "/sys/class/dmi/id/product_uuid")) {
             return TAMGA_HW_REASON_IO_ERROR;
         }
-        return tamga_hw_read_normalised(path, TAMGA_HW_KIND_UUID_TEXT, out);
+        return tamga_hw_read_normalised(path, TAMGA_HW_KIND_UUID_TEXT, out, NULL);
     case TAMGA_HW_SOURCE_SMBIOS_SERIAL:
-        return tamga_hw_read_two(roots->sys, "/class/dmi/id/product_serial", roots->sys,
-                                 "/class/dmi/id/board_serial", TAMGA_HW_KIND_SERIAL, out);
+        return tamga_hw_read_two(prefix, "/sys/class/dmi/id/product_serial",
+                                 "/sys/class/dmi/id/board_serial", TAMGA_HW_KIND_SERIAL, out);
     case TAMGA_HW_SOURCE_OS_MACHINE_ID:
-        return tamga_hw_read_two(roots->etc, "/machine-id", roots->var, "/lib/dbus/machine-id",
+        return tamga_hw_read_two(prefix, "/etc/machine-id", "/var/lib/dbus/machine-id",
                                  TAMGA_HW_KIND_MACHINE_ID, out);
     case TAMGA_HW_SOURCE_PLATFORM_UUID:
     default:

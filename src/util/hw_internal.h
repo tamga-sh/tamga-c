@@ -67,11 +67,14 @@ TAMGA_NODISCARD tamga_hw_reason tamga_hw_normalise(TamgaHwValueKind kind, const 
 /*
  * Extracts the serial from a udev database file's text (`E:ID_SERIAL_SHORT=`
  * first, then `E:ID_SCSI_SERIAL=`), normalised.
- * TAMGA_HW_OK, or TAMGA_HW_REASON_MISSING when neither key yields a usable
- * serial, or TAMGA_HW_REASON_PLACEHOLDER.
+ * TAMGA_HW_OK, or the reason of the FIRST candidate key that is present when
+ * none is usable (an empty, invalid or placeholder key falls through to the
+ * next one). `*any_candidate` says whether at least one key was present at all:
+ * when it is false the record contributed no candidate to the ordered fallback
+ * of contract 3.3, and the reason must not be used.
  */
 TAMGA_NODISCARD tamga_hw_reason tamga_hw_udev_serial(const char *text, size_t len,
-                                                     TamgaHwValue *out);
+                                                     TamgaHwValue *out, bool *any_candidate);
 
 /* --- SMBIOS ------------------------------------------------------------- */
 
@@ -79,10 +82,11 @@ TAMGA_NODISCARD tamga_hw_reason tamga_hw_udev_serial(const char *text, size_t le
 #define TAMGA_HW_RAW_SMBIOS_HEADER_LEN 8u
 
 /*
- * Splits a RawSMBIOSData blob into its version and table. The `Length` field
- * is firmware-supplied and is checked against the bytes actually present; a
- * blob whose header lies about its length is `false`, never an over-read.
- * `*table` points into `blob`.
+ * Splits a RawSMBIOSData blob into its version and table. The table is bounded
+ * by the firmware-supplied `Length` field and clamped to the bytes actually
+ * present, so a header that lies about its length can never cause an over-read.
+ * False only for a blob shorter than the 8-byte header. `*table` points into
+ * `blob`.
  */
 TAMGA_NODISCARD bool tamga_hw_smbios_split_raw(const unsigned char *blob, size_t blob_len,
                                                uint8_t *major, uint8_t *minor,
@@ -121,23 +125,12 @@ void tamga_hw_smbios_result_wipe(TamgaHwSmbiosResult *result);
 typedef tamga_hw_reason (*TamgaHwReadFn)(void *ctx, tamga_hw_source source, TamgaHwValue *out);
 
 /*
- * The Linux reader's filesystem roots. Injectable so tests can point it at a
- * fake tree; production uses the real ones (tamga_hw_linux_default_roots()).
- * Each is the directory that holds what is normally mounted at /proc, /sys,
- * /run, /etc and /var respectively.
+ * The Linux reader reads `/sys`, `/run`, `/proc`, `/etc` and `/var` under one
+ * injectable root prefix: with `root` = "/fake" it reads `/fake/sys/...`. NULL,
+ * "" and "/" all mean the real root. Tests point it at a fake tree.
  */
-typedef struct TamgaHwLinuxRoots {
-    const char *proc;
-    const char *sys;
-    const char *run;
-    const char *etc;
-    const char *var;
-} TamgaHwLinuxRoots;
-
 #if !defined(_WIN32)
-void tamga_hw_linux_default_roots(TamgaHwLinuxRoots *roots);
-tamga_hw_reason tamga_hw_linux_read(const TamgaHwLinuxRoots *roots, tamga_hw_source source,
-                                    TamgaHwValue *out);
+tamga_hw_reason tamga_hw_linux_read(const char *root, tamga_hw_source source, TamgaHwValue *out);
 #endif
 
 #if defined(_WIN32)

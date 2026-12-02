@@ -814,11 +814,19 @@ account id, and `tamga_client_activate_machine_hw()` sends the value and
 records how it was made in the machine's `metadata.fingerprint`
 (`{"scheme":"tamga-hw-v1","source":"boot-disk-serial","strength":"hardware"}`).
 The server only *flags* a fingerprint below the policy's minimum strength; it
-never refuses one. Pass your own options through
-`tamga_hw_activation_options()` to build the same metadata for a custom
-fingerprint (`{"scheme":"custom"}`) -- `metadata.fingerprint` is reserved, and an
-options object that already holds it is refused (`TAMGA_ERR_HW_RESERVED_METADATA_KEY`)
-rather than overwritten.
+never refuses one.
+
+**Behaviour change in 1.6.0 for the existing activation calls.** The signature
+of `tamga_client_activate_machine()` (and of
+`tamga_client_activate_machine_idempotent()`) is unchanged, but a plain string
+fingerprint is now recorded as a custom one: the creation request carries
+`metadata.fingerprint = {"scheme":"custom"}`. `metadata.fingerprint` is
+reserved, so a caller whose own `options_json` already holds that key (any
+value, `null` included) is refused with `TAMGA_ERR_HW_RESERVED_METADATA_KEY`,
+before any request is made, instead of being overwritten or dropped. Other
+metadata keys pass through unchanged. `tamga_client_create_machine()` is the raw
+call and sends exactly what it is given. `tamga_hw_activation_options()` builds
+the same options for callers who assemble the request themselves.
 
 **Hardware or custom?** Use detection for an application installed on a
 machine a person or a company owns. Use `tamga_fingerprint_compute()` with a
@@ -844,9 +852,14 @@ The default order is: Windows `smbios-system-uuid`, `smbios-serial`,
 Linux `boot-disk-serial`, `permanent-mac`. Every source reports why it was
 skipped (`not-on-this-platform`, `permission-denied`, `missing`, `placeholder`,
 `io-error`), and `permanent-mac` is `hardware-weak` because it changes with the
-card. An unprivileged process in a VM often has only a MAC: the disk has no
-serial and `product_uuid` is root-only. That shows up as `permanent-mac`, or as
-`TAMGA_ERR_HW_NO_USABLE_SOURCE` -- never as a silent fallback.
+card. On Windows a virtual Ethernet adapter (Hyper-V, VMware, TAP) reports the
+same adapter type as a real one and **may be the one selected**, which is one
+more reason `permanent-mac` is `hardware-weak`. An unprivileged process in a VM
+often has only a MAC: the disk has no serial and `product_uuid` is root-only.
+That shows up as `permanent-mac`, or as `TAMGA_ERR_HW_NO_USABLE_SOURCE` -- never
+as a silent fallback. A platform with no hardware source at all (anything but
+Windows, macOS and Linux) gives `TAMGA_ERR_HW_NO_USABLE_SOURCE` with an empty
+report and the reason `not-on-this-platform`.
 
 **Root Linux services** can pin the SMBIOS UUID. The default order never uses
 it, because a default that depended on privilege would give a root run and a
@@ -869,8 +882,34 @@ the hardware every time.
 
 **OS-install ids are refused by default**, because a disk image copies them.
 Set `options.allow_os_install_ids = true` to accept one; the result then says
-`os-machine-id` / `os-install`. Pinning `os-machine-id` without the opt-in is an
-error (`TAMGA_ERR_HW_INVALID_OPTIONS`), not a quiet skip.
+`os-machine-id` / `os-install`. A pin is checked before anything is read, and
+`TAMGA_ERR_HW_INVALID_OPTIONS` is the answer for an empty pin list, a repeated
+or unknown source, and `os-machine-id` pinned without the opt-in -- an error,
+not a quiet skip, so a saved `os-machine-id` label needs the opt-in again. A
+namespace that is not a lowercase hyphenated UUID is
+`TAMGA_ERR_HW_INVALID_NAMESPACE` (an uppercase UUID included; it is refused, not
+lowercased for you), and is checked first.
+
+**Adopting detection on an installed base.** Nothing in 1.6.0 changes a
+fingerprint that is already registered: the server stores the string exactly as
+before, and `tamga_fingerprint_compute()` is unchanged. The one way to break an
+existing activation is to start sending a *different value* for a machine that
+is already activated -- the server then sees a new machine and takes a second
+seat, and `MACHINE_LIMIT_EXCEEDED` follows on a full licence.
+
+1. **Existing installs keep their stored fingerprint.** Do not replace it with
+   `tamga_hw_fingerprint_detect()` output on upgrade. Persist the fingerprint you
+   activated with, and reuse it.
+2. **Use detection for new activations only.** Existing activations are
+   unaffected by definition.
+3. **If you must migrate an installed base** (for example to close the cloning
+   hole for machines already in the field), activate the new fingerprint first
+   and delete the old machine after it succeeds, so the licence never drops to
+   zero seats. This briefly needs one free seat: raise the overage allowance or
+   release a seat beforehand.
+4. **This library never rewrites or upgrades a fingerprint for you**, and
+   `tamga_hw_fingerprint_detect()` never reads a stored one. The fingerprint is
+   always your explicit input.
 
 **Offline caveat.** A cloned machine can keep running on a cached machine file
 until its `exp`, whatever the fingerprint was. Ask for a bounded `ttl` when you
