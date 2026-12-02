@@ -86,7 +86,7 @@ TamgaErrorCode tamga_hw_activation_options(const char *options_json,
     if (out_options_json == NULL) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "out_options_json is required");
     }
-    if (fingerprint != NULL && fingerprint->struct_size < sizeof(tamga_hw_fingerprint)) {
+    if (fingerprint != NULL && fingerprint->struct_size < TAMGA_HW_FINGERPRINT_MIN_SIZE) {
         return tamga_error_set(TAMGA_ERR_LENGTH_INVALID,
                                "the fingerprint's struct_size is not set; it must come from "
                                "tamga_hw_fingerprint_detect()");

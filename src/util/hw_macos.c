@@ -19,9 +19,6 @@
 
 #include "tamga_mem.h"
 
-/* The UTF-8 form of the longest value kept, plus slack for the conversion. */
-#define TAMGA_HW_MACOS_RAW 1024u
-
 /* kIOMainPortDefault replaced kIOMasterPortDefault in macOS 12. Both are the
  * default Mach port, i.e. zero. */
 #if defined(MAC_OS_VERSION_12_0) && (__MAC_OS_X_VERSION_MIN_REQUIRED >= MAC_OS_VERSION_12_0)
@@ -36,7 +33,8 @@
  */
 static tamga_hw_reason tamga_hw_macos_property(const char *property, TamgaHwValueKind kind,
                                                TamgaHwValue *out) {
-    unsigned char raw[TAMGA_HW_MACOS_RAW];
+    unsigned char *raw;
+    CFIndex capacity;
     tamga_hw_reason reason;
     io_service_t service;
     CFStringRef key;
@@ -75,22 +73,36 @@ static tamga_hw_reason tamga_hw_macos_property(const char *property, TamgaHwValu
     /* The bytes are taken with their exact length, never as a C string: a CF
      * string may hold U+0000, and strlen() on the converted text would silently
      * truncate there and read a different, shorter value. The NUL stays in the
-     * bytes, where normalisation rejects it as `missing`.
+     * bytes, where normalisation rejects it as `missing`. The buffer is sized for
+     * the worst case UTF-8 of this very string, so no length turns into an error
+     * of its own.
      *
-     * SAFETY: `raw` is TAMGA_HW_MACOS_RAW bytes and that capacity is what is
-     * passed; CFStringGetBytes writes at most that many and reports how many it
-     * used. With no loss byte it stops at a character it cannot encode, and the
+     * SAFETY: `raw` is `capacity` bytes and that capacity is what is passed;
+     * CFStringGetBytes writes at most that many and reports how many it used.
+     * With no loss byte it stops at a character it cannot encode, and the
      * converted count then differs from the length, which is checked. */
     length = CFStringGetLength((CFStringRef)value);
+    capacity = CFStringGetMaximumSizeForEncoding(length, kCFStringEncodingUTF8);
+    if (capacity < 0 || capacity == kCFNotFound) {
+        CFRelease(value);
+        return TAMGA_HW_REASON_MISSING;
+    }
+    raw = (unsigned char *)tamga_malloc((size_t)capacity + 1u);
+    if (raw == NULL) {
+        CFRelease(value);
+        memset(out, 0, sizeof(*out));
+        out->oom = true;
+        return TAMGA_HW_REASON_IO_ERROR;
+    }
     converted = CFStringGetBytes((CFStringRef)value, CFRangeMake(0, length), kCFStringEncodingUTF8,
-                                 0, false, raw, (CFIndex)sizeof(raw), &used);
+                                 0, false, raw, capacity, &used);
     CFRelease(value);
     if (converted != length || used < 0) {
-        tamga_secure_zero(raw, sizeof(raw));
+        tamga_secure_free(raw, (size_t)capacity + 1u);
         return TAMGA_HW_REASON_MISSING;
     }
     reason = tamga_hw_normalise(kind, raw, (size_t)used, out);
-    tamga_secure_zero(raw, sizeof(raw));
+    tamga_secure_free(raw, (size_t)capacity + 1u);
     return reason;
 }
 

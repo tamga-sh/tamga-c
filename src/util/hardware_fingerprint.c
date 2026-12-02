@@ -270,27 +270,6 @@ bool tamga_hw_namespace_is_valid(const char *ns) {
 
 /* --- hashing ------------------------------------------------------------ */
 
-void tamga_hw_value_wipe(TamgaHwValue *value) {
-    if (value->text != NULL) {
-        tamga_secure_free(value->text, value->len + 1u);
-    }
-    memset(value, 0, sizeof(*value));
-}
-
-bool tamga_hw_value_set(TamgaHwValue *out, const char *text, size_t len) {
-    memset(out, 0, sizeof(*out));
-    out->text = (char *)tamga_malloc(len + 1u);
-    if (out->text == NULL) {
-        return false;
-    }
-    if (len > 0u) {
-        memcpy(out->text, text, len);
-    }
-    out->text[len] = '\0';
-    out->len = len;
-    return true;
-}
-
 /*
  * fingerprint = compute([("scheme", ...), ("ns", ...), ("source", ...),
  *                        ("value", ...)])
@@ -435,15 +414,6 @@ static TamgaErrorCode tamga_hw_resolve_order(const tamga_hw_options *in,
 
 /* --- detection ---------------------------------------------------------- */
 
-/*
- * The smallest result structs this library accepts: the layout of the first
- * release. A caller built against a later header has a bigger one (extra
- * fields); one that never set `struct_size` has none, and is refused rather than
- * written into blind.
- */
-#define TAMGA_HW_FINGERPRINT_V1_SIZE sizeof(tamga_hw_fingerprint)
-#define TAMGA_HW_REPORT_V1_SIZE sizeof(tamga_hw_report)
-
 void tamga_hw_fingerprint_init(tamga_hw_fingerprint *fingerprint) {
     if (fingerprint == NULL) {
         return;
@@ -514,6 +484,13 @@ static TamgaErrorCode tamga_hw_detect_inner(TamgaHwReadFn read, void *ctx,
 
         memset(&value, 0, sizeof(value));
         reason = read(ctx, order[i], &value);
+        if (reason != TAMGA_HW_OK && value.oom) {
+            /* Out of memory is not a verdict on the machine: do not fall through to a
+             * weaker source (a different fingerprint for the same machine). */
+            tamga_hw_value_wipe(&value);
+            return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY,
+                                   "out of memory while reading a hardware identifier");
+        }
         if (reason != TAMGA_HW_OK) {
             tamga_hw_report_add(rep, order[i], reason, value.os_error);
             tamga_hw_value_wipe(&value);
@@ -545,15 +522,14 @@ TamgaErrorCode tamga_hw_detect_with(TamgaHwReadFn read, void *ctx,
     if (out == NULL || read == NULL) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "out is required");
     }
-    if (!tamga_hw_struct_size_is_valid(out->struct_size, TAMGA_HW_FINGERPRINT_V1_SIZE,
+    if (!tamga_hw_struct_size_is_valid(out->struct_size, TAMGA_HW_FINGERPRINT_MIN_SIZE,
                                        _Alignof(tamga_hw_fingerprint)) ||
         (report != NULL &&
-         !tamga_hw_struct_size_is_valid(report->struct_size, TAMGA_HW_REPORT_V1_SIZE,
+         !tamga_hw_struct_size_is_valid(report->struct_size, TAMGA_HW_REPORT_MIN_SIZE,
                                         _Alignof(tamga_hw_report)))) {
         return tamga_error_set(TAMGA_ERR_LENGTH_INVALID,
-                               "the result's struct_size is not set or is smaller than this "
-                               "library's; call tamga_hw_fingerprint_init() and "
-                               "tamga_hw_report_init() first");
+                               "the result's struct_size is not set or is too small; call "
+                               "tamga_hw_fingerprint_init() and tamga_hw_report_init() first");
     }
 
     tamga_hw_report_init(&full_report);

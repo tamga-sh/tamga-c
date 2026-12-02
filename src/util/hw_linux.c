@@ -63,6 +63,15 @@
 /* The errno behind the last io-error or permission-denied this thread produced,
  * so it can ride along with the reason (contract 3.8). A number, never a path. */
 static TAMGA_THREAD_LOCAL int tamga_hw_last_os_error;
+/* Set when a read in progress failed for want of memory. That is no verdict on the
+ * machine: the chains below stop at once instead of trying the next candidate or
+ * source (which would give the machine another fingerprint), and the reader
+ * reports it through TamgaHwValue.oom. */
+static TAMGA_THREAD_LOCAL bool tamga_hw_oom_flag;
+
+static bool tamga_hw_oom_seen(const TamgaHwValue *out) {
+    return tamga_hw_oom_flag || out->oom;
+}
 
 /*
  * Contract 3.3 and 3.8, literally: ENOENT is `missing`, EACCES is
@@ -165,7 +174,11 @@ static tamga_hw_reason tamga_hw_read_file_dyn(const char *path, size_t max_bytes
     }
     tamga_secure_zero(chunk, sizeof(chunk));
     (void)close(fd);
-    return buf->failed ? tamga_hw_io_error() : TAMGA_HW_OK;
+    if (buf->failed) {
+        tamga_hw_oom_flag = true;
+        return tamga_hw_io_error();
+    }
+    return TAMGA_HW_OK;
 }
 
 /* Reads `path` (capped) and normalises it per `kind`. Every buffer is wiped. */
@@ -259,7 +272,10 @@ static tamga_hw_reason tamga_hw_root_devnum(const char *prefix, char *devnum, si
      * `/` line and fall through to a weaker source -- a different fingerprint for
      * the same machine. getline() grows its buffer to fit each line. */
     for (;;) {
-        ssize_t got = getline(&line, &line_cap, file);
+        ssize_t got;
+
+        errno = 0;
+        got = getline(&line, &line_cap, file);
         size_t len;
         char *fields[5];
         size_t count = 0u;
@@ -267,6 +283,11 @@ static tamga_hw_reason tamga_hw_root_devnum(const char *prefix, char *devnum, si
 
         if (got < 0) {
             failed = ferror(file) != 0;
+            if (errno == ENOMEM) {
+                /* getline could not grow its buffer: not the end of the file. */
+                tamga_hw_oom_flag = true;
+                failed = true;
+            }
             break;
         }
         len = (size_t)got;
@@ -508,6 +529,10 @@ static tamga_hw_reason tamga_hw_boot_disk_serial(const char *prefix, TamgaHwValu
      * the reason (and its OS code) when none is usable. */
     tamga_buf_init(&udev);
     reason = tamga_hw_read_file_dyn(path, 0u, &udev, &absent);
+    if (tamga_hw_oom_seen(out)) {
+        tamga_buf_free(&udev);
+        return tamga_hw_io_error();
+    }
     if (reason == TAMGA_HW_OK) {
         bool any_key = false;
 
@@ -515,6 +540,10 @@ static tamga_hw_reason tamga_hw_boot_disk_serial(const char *prefix, TamgaHwValu
         if (reason == TAMGA_HW_OK) {
             tamga_buf_free(&udev);
             return TAMGA_HW_OK;
+        }
+        if (tamga_hw_oom_seen(out)) {
+            tamga_buf_free(&udev);
+            return tamga_hw_io_error();
         }
         if (any_key) {
             seen = true;
@@ -540,6 +569,9 @@ static tamga_hw_reason tamga_hw_boot_disk_serial(const char *prefix, TamgaHwValu
             reason = tamga_hw_read_normalised(path, TAMGA_HW_KIND_SERIAL, out, &absent);
             if (reason == TAMGA_HW_OK) {
                 return TAMGA_HW_OK;
+            }
+            if (tamga_hw_oom_seen(out)) {
+                return tamga_hw_io_error();
             }
             if (!absent && !seen) {
                 seen = true;
@@ -612,7 +644,11 @@ static bool tamga_hw_nic_eligible(const char *ifdir, TamgaHwValue *mac) {
         ok = false;
     }
     if (!ok) {
+        /* Emptied, but an out-of-memory mark survives: it is not "ineligible". */
+        bool oom = mac->oom;
+
         tamga_hw_value_wipe(mac);
+        mac->oom = oom;
     }
 
 done:
@@ -653,6 +689,15 @@ static tamga_hw_reason tamga_hw_permanent_mac(const char *prefix, TamgaHwValue *
         }
         if (!tamga_hw_join3(ifdir, sizeof(ifdir), netdir, "/", name) ||
             !tamga_hw_nic_eligible(ifdir, &candidate)) {
+            if (tamga_hw_oom_seen(&candidate)) {
+                /* Out of memory is not "this NIC is ineligible": stop, do not pick
+                 * a different interface and with it a different fingerprint. */
+                (void)closedir(handle);
+                tamga_hw_value_wipe(out);
+                tamga_hw_value_wipe(&candidate);
+                tamga_hw_oom_flag = true;
+                return tamga_hw_io_error();
+            }
             continue;
         }
         /* The new best replaces the old one; the old copy is wiped, not leaked. */
@@ -687,6 +732,10 @@ static tamga_hw_reason tamga_hw_first_usable(const char *const *paths, size_t co
 
         if (reason == TAMGA_HW_OK) {
             return TAMGA_HW_OK;
+        }
+        if (tamga_hw_oom_seen(out)) {
+            tamga_hw_oom_flag = true;
+            return tamga_hw_io_error(); /* no further candidate: see tamga_hw_oom_flag */
         }
         if (!absent && !seen) {
             seen = true;
@@ -761,8 +810,13 @@ tamga_hw_reason tamga_hw_linux_read(const char *root, tamga_hw_source source, Ta
     tamga_hw_reason reason;
 
     tamga_hw_last_os_error = 0;
+    tamga_hw_oom_flag = false;
     reason = tamga_hw_linux_read_source(root, source, out);
-    if (reason == TAMGA_HW_REASON_IO_ERROR || reason == TAMGA_HW_REASON_PERMISSION_DENIED) {
+    if (reason == TAMGA_HW_REASON_IO_ERROR && tamga_hw_oom_seen(out)) {
+        /* No OS code, and the detector must stop here rather than try another source. */
+        out->oom = true;
+        out->os_error = 0;
+    } else if (reason == TAMGA_HW_REASON_IO_ERROR || reason == TAMGA_HW_REASON_PERMISSION_DENIED) {
         out->os_error = tamga_hw_last_os_error;
     }
     return reason;

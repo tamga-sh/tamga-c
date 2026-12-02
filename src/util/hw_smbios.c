@@ -175,7 +175,11 @@ tamga_hw_reason tamga_hw_serial_fallback(const TamgaHwSmbiosField *system,
         /* A copy: the fields stay owned by the caller's result. */
         return tamga_hw_value_set(out, winner->value.text, winner->value.len)
                    ? TAMGA_HW_OK
-                   : TAMGA_HW_REASON_IO_ERROR;
+                   : TAMGA_HW_REASON_IO_ERROR; /* out->oom is set by the copy */
+    }
+    /* Out of memory in either field stays out of memory: it is not a verdict. */
+    if (system->value.oom || (board != NULL && board->value.oom)) {
+        out->oom = true;
     }
     /* Both always exist on Windows, so the system serial's reason stands. */
     return system->reason;

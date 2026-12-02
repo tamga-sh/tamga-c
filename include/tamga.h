@@ -1670,7 +1670,10 @@ typedef struct tamga_hw_attempt {
  *
  * Versioned for growth, like the options: call tamga_hw_report_init() before
  * the first use. The library writes at most `struct_size` bytes, so a binary
- * built against an older header keeps working when fields are added.
+ * built against this release keeps working when a later one adds fields: a
+ * struct whose `struct_size` ends anywhere from the end of `attempts` upward is
+ * accepted and gets the prefix it holds; anything shorter, or unset, is
+ * `TAMGA_ERR_LENGTH_INVALID`.
  */
 typedef struct tamga_hw_report {
     /** `sizeof(tamga_hw_report)` in the caller's build; set by the init call. */
@@ -1727,7 +1730,10 @@ TAMGA_API void tamga_hw_options_init(tamga_hw_options *options);
 typedef struct tamga_hw_fingerprint {
     /** `sizeof(tamga_hw_fingerprint)` in the caller's build; set by
      *  tamga_hw_fingerprint_init(), which must be called before the first use.
-     *  The library writes at most this many bytes. */
+     *  The library writes at most this many bytes; a value that ends before
+     *  `binding` does is `TAMGA_ERR_LENGTH_INVALID`, so a binary built against this
+     *  release keeps working when a later one adds fields after or out of
+     *  `reserved`. */
     size_t struct_size;
     /** 64 lowercase hex characters plus NUL: what to send as the machine's
      *  fingerprint. */
@@ -1764,8 +1770,8 @@ TAMGA_API void tamga_hw_fingerprint_init(tamga_hw_fingerprint *fingerprint);
  *
  * `opt` may be NULL. `out` must have been through tamga_hw_fingerprint_init(),
  * and `report` -- which may be NULL -- through tamga_hw_report_init(); a
- * `struct_size` that is not set or is smaller than this library's is
- * `TAMGA_ERR_LENGTH_INVALID`. When given, `report` is filled as described on
+ * `struct_size` that is not set, or ends before the fields the library must write
+ * (see the structs), is `TAMGA_ERR_LENGTH_INVALID`. When given, `report` is filled as described on
  * tamga_hw_report. On `TAMGA_OK`, `*out` is filled; on any error it is left
  * untouched.
  *

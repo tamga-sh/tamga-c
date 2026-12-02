@@ -49,6 +49,14 @@ typedef struct TamgaHwValue {
     char *text; /* NUL-terminated, owned; NULL when empty */
     size_t len; /* strlen(text) */
     int os_error;
+    /*
+     * Set when the read FAILED because memory ran out. That is not a property of
+     * the machine, so the detector must not move on to the next (weaker) source
+     * -- a transient failure would hand the machine a different fingerprint -- and
+     * returns TAMGA_ERR_OUT_OF_MEMORY instead. A reader returns io-error with this
+     * set; nothing else ever sets it.
+     */
+    bool oom;
 } TamgaHwValue;
 
 /* What a raw read looks like, which decides how it is normalised. */
@@ -230,28 +238,14 @@ tamga_hw_reason tamga_hw_linux_errno_reason(int err);
 tamga_hw_reason tamga_hw_windows_read(tamga_hw_source source, TamgaHwValue *out);
 
 /*
- * The structural facts behind boot-disk-serial on this machine, for a test that
- * must tell "this disk has no serial" from "the reader failed to read one": every
- * field but `serial` is a number. `serial` is the raw string in the descriptor
- * (heap, NUL-terminated) for the caller to hash; it is never printed, and
- * tamga_hw_disk_probe_wipe() wipes and frees it.
+ * The two native steps behind boot-disk-serial, shared with the Windows disk test so
+ * that it looks at the very bytes the reader does: the lowest disk number behind the
+ * system volume, and that disk's storage descriptor (`storage` has `capacity` bytes;
+ * `*returned` is what the driver filled).
  */
-typedef struct TamgaHwDiskProbe {
-    bool volume_ok;         /* the extents call and its parse worked */
-    bool descriptor_ok;     /* the descriptor query worked */
-    tamga_hw_reason failed; /* reason of the step that failed, or TAMGA_HW_OK */
-    int os_error;           /* its OS code, 0 when none */
-    uint32_t disk_number;
-    uint32_t returned;        /* bytes the driver returned */
-    uint32_t descriptor_size; /* the descriptor's own Size field */
-    uint32_t serial_offset;   /* SerialNumberOffset; 0 means the disk has no serial */
-    uint32_t bus_type;
-    unsigned char *serial; /* raw serial string, or NULL */
-    size_t serial_len;
-} TamgaHwDiskProbe;
-
-bool tamga_hw_disk_probe(TamgaHwDiskProbe *probe);
-void tamga_hw_disk_probe_wipe(TamgaHwDiskProbe *probe);
+tamga_hw_reason tamga_hw_win_system_disk(unsigned long *disk_number);
+tamga_hw_reason tamga_hw_win_descriptor(unsigned long disk, void *storage, unsigned long capacity,
+                                        unsigned long *returned);
 #endif
 #if defined(__APPLE__)
 tamga_hw_reason tamga_hw_macos_read(tamga_hw_source source, TamgaHwValue *out);
@@ -277,13 +271,27 @@ TAMGA_NODISCARD TamgaErrorCode tamga_hw_detect_with(TamgaHwReadFn read, void *ct
 void tamga_hw_fingerprint_bind(tamga_hw_fingerprint *fingerprint);
 bool tamga_hw_fingerprint_is_bound(const tamga_hw_fingerprint *fingerprint);
 
+/*
+ * The smallest result structs the library accepts (struct_size). They end where the
+ * 1.6.0 layout's meaningful fields end -- the fingerprint through `binding`, the
+ * report through `attempts` -- and NOT at sizeof(): the `reserved` tail is the room
+ * to grow into, and a binary built against this release must keep working when a
+ * later one appends or carves a field out of it. A caller whose struct is shorter
+ * than the current one gets only the prefix it holds.
+ */
+#define TAMGA_HW_FINGERPRINT_MIN_SIZE                                                              \
+    (offsetof(tamga_hw_fingerprint, binding) + sizeof(((tamga_hw_fingerprint *)0)->binding))
+#define TAMGA_HW_REPORT_MIN_SIZE                                                                   \
+    (offsetof(tamga_hw_report, attempts) + sizeof(((tamga_hw_report *)0)->attempts))
+
 /* True for a lowercase hyphenated 8-4-4-4-12 UUID and nothing else. */
 bool tamga_hw_namespace_is_valid(const char *ns);
 
 /* Wipes and frees a value, leaving it empty. Safe on an empty one. */
 void tamga_hw_value_wipe(TamgaHwValue *value);
 
-/* Makes `out` a copy of `len` bytes of `text` (empty first); false when out of memory. */
+/* Makes `out` a copy of `len` bytes of `text` (empty first); false, with `out->oom` set,
+ * when out of memory. */
 TAMGA_NODISCARD bool tamga_hw_value_set(TamgaHwValue *out, const char *text, size_t len);
 
 #endif /* TAMGA_UTIL_HW_INTERNAL_H */

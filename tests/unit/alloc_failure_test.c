@@ -29,6 +29,7 @@
 #include "tamga.h"
 #include "tamga_mem.h"
 #include "util/base64.h"
+#include "util/hw_internal.h"
 #include "util/json.h"
 
 #include <string.h>
@@ -1067,6 +1068,102 @@ TT_TEST(request_builders_survive_every_allocation_failure) {
     g_client = NULL;
 }
 
+/*
+ * Hardware fingerprint detection, with every allocation failed in turn.
+ *
+ * The property is stricter than "no crash, no leak". Values are heap-allocated, so a
+ * failed allocation inside a reader looks like a failed read -- and a detector that
+ * took it for one would move on to the NEXT source and succeed with it: the same
+ * machine, a different fingerprint, from a transient shortage of memory. So a run
+ * with an allocation failed must either produce EXACTLY the fingerprint of the
+ * unperturbed run or report TAMGA_ERR_OUT_OF_MEMORY -- nothing else, and above all
+ * not a fingerprint from a weaker source.
+ *
+ * Two walks: readers that go through the normalisers (a disk serial, a MAC), and a
+ * reader that goes through the SMBIOS walker and the Windows serial fallback.
+ */
+static const char HW_NS[] = "01926b3e-0000-7000-8000-0000000000aa";
+static char g_hw_reference[TAMGA_FINGERPRINT_SIZE];
+
+static tamga_hw_reason hw_normaliser_reader(void *ctx, tamga_hw_source source, TamgaHwValue *out) {
+    static const unsigned char MAC[6] = {0x52, 0x54, 0x00, 0x12, 0x34, 0x56};
+
+    (void)ctx;
+    if (source == TAMGA_HW_SOURCE_BOOT_DISK_SERIAL) {
+        return tamga_hw_normalise(TAMGA_HW_KIND_SERIAL, (const unsigned char *)"  WD-WX123456  ",
+                                  14u, out);
+    }
+    return tamga_hw_normalise(TAMGA_HW_KIND_MAC_BYTES, MAC, sizeof(MAC), out);
+}
+
+/* One type-1 structure whose serial (string 1) is "SYS-SERIAL-1". */
+static tamga_hw_reason hw_smbios_reader(void *ctx, tamga_hw_source source, TamgaHwValue *out) {
+    unsigned char table[27 + 14];
+    TamgaHwSmbiosResult result;
+    tamga_hw_reason reason;
+
+    (void)ctx;
+    if (source != TAMGA_HW_SOURCE_SMBIOS_SERIAL) {
+        static const unsigned char MAC[6] = {0x52, 0x54, 0x00, 0x12, 0x34, 0x56};
+
+        return tamga_hw_normalise(TAMGA_HW_KIND_MAC_BYTES, MAC, sizeof(MAC), out);
+    }
+    memset(table, 0, sizeof(table));
+    table[0] = 1u;  /* type 1 */
+    table[1] = 27u; /* formatted length */
+    table[7] = 1u;  /* serial is string 1 */
+    memcpy(table + 27, "SYS-SERIAL-1\0\0", 14u);
+    memset(&result, 0, sizeof(result));
+    tamga_hw_smbios_extract(2u, 6u, table, sizeof(table), &result);
+    reason = tamga_hw_serial_fallback(&result.system_serial, &result.board_serial, out);
+    if (reason == TAMGA_HW_OK && strcmp(out->text, "SYS-SERIAL-1") != 0) {
+        reason = TAMGA_HW_REASON_IO_ERROR; /* the walker did not read what was there */
+    }
+    tamga_hw_smbios_result_wipe(&result);
+    return reason;
+}
+
+static TamgaErrorCode hw_detect_with(TamgaHwReadFn reader, const tamga_hw_source *order) {
+    tamga_hw_fingerprint fp;
+    TamgaErrorCode status;
+
+    tamga_hw_fingerprint_init(&fp);
+    status = tamga_hw_detect_with(reader, NULL, order, 2u, HW_NS, NULL, &fp, NULL);
+    if (status == TAMGA_OK) {
+        /* The first source of the order is the one that has a value, so any success
+         * from the second is a fall-through. */
+        if (fp.source != order[0]) {
+            return TAMGA_ERR_UNKNOWN;
+        }
+        if (g_hw_reference[0] == '\0') {
+            memcpy(g_hw_reference, fp.value, sizeof(g_hw_reference));
+        } else if (strcmp(g_hw_reference, fp.value) != 0) {
+            /* A different machine identity from a transient failure: the defect. */
+            return TAMGA_ERR_UNKNOWN;
+        }
+    }
+    return status;
+}
+
+static TamgaErrorCode hw_detect_normalisers(void) {
+    static const tamga_hw_source ORDER[2] = {TAMGA_HW_SOURCE_BOOT_DISK_SERIAL,
+                                             TAMGA_HW_SOURCE_PERMANENT_MAC};
+    return hw_detect_with(hw_normaliser_reader, ORDER);
+}
+
+static TamgaErrorCode hw_detect_smbios(void) {
+    static const tamga_hw_source ORDER[2] = {TAMGA_HW_SOURCE_SMBIOS_SERIAL,
+                                             TAMGA_HW_SOURCE_PERMANENT_MAC};
+    return hw_detect_with(hw_smbios_reader, ORDER);
+}
+
+TT_TEST(hardware_detection_never_falls_to_a_weaker_source_when_an_allocation_fails) {
+    memset(g_hw_reference, 0, sizeof(g_hw_reference));
+    walk_allocations("detect (normalisers)", hw_detect_normalisers, TAMGA_OK);
+    memset(g_hw_reference, 0, sizeof(g_hw_reference));
+    walk_allocations("detect (SMBIOS walker and serial fallback)", hw_detect_smbios, TAMGA_OK);
+}
+
 int main(void) {
     TT_RUN(licence_file_verification_survives_every_allocation_failure);
     TT_RUN(machine_file_verification_survives_every_allocation_failure);
@@ -1078,5 +1175,6 @@ int main(void) {
     TT_RUN(fingerprint_canonicalisation_survives_every_allocation_failure);
     TT_RUN(request_builders_survive_every_allocation_failure);
     TT_RUN(the_added_endpoints_survive_every_allocation_failure);
+    TT_RUN(hardware_detection_never_falls_to_a_weaker_source_when_an_allocation_fails);
     return TT_SUMMARY();
 }

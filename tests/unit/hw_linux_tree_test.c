@@ -375,8 +375,6 @@ TT_TEST(unreadable_and_broken_files_map_to_their_reasons) {
     TT_ASSERT_EQ_STR(value.text, "0123456789abcdef");
     tamga_hw_value_wipe(&value);
 
-    tamga_hw_value_wipe(&value);
-
     /* A single file over 64 KiB is io-error, never a prefix; the failure carries no
      * OS code (nothing failed in the OS). */
     big = (char *)malloc(65538u);
@@ -645,7 +643,7 @@ TT_TEST(a_udev_record_of_hundreds_of_kilobytes_still_yields_its_serial) {
         used += line_len;
     }
     TT_ASSERT(used > 100000u);
-    used += (size_t)snprintf(udev + used, total - used, "E:ID_SERIAL_SHORT=SN-AFTER-300KB\n");
+    TT_ASSERT(append_text(udev, total, &used, "E:ID_SERIAL_SHORT=SN-AFTER-300KB\n"));
 
     (void)snprintf(root, sizeof(root), "%s/tamga-hwbigudev-XXXXXX",
                    (tmp != NULL && tmp[0] != '\0') ? tmp : "/tmp");
@@ -701,6 +699,8 @@ TT_TEST(mountinfo_fields_split_on_the_ascii_space_byte_only) {
         const char *tmp = getenv("TMPDIR");
         TamgaHwValue value;
         int n = snprintf(line, sizeof(line), "36 35 8:0 %s / rw - ext4 /dev/sda1 rw\n", paths[i]);
+
+        TT_ASSERT(n > 0 && (size_t)n < sizeof(line));
 
         (void)snprintf(root, sizeof(root), "%s/tamga-hwsplit-XXXXXX",
                        (tmp != NULL && tmp[0] != '\0') ? tmp : "/tmp");
@@ -761,6 +761,7 @@ TT_TEST(a_malformed_device_number_is_missing_and_never_becomes_a_path) {
             /* where 0: bad number in mountinfo; where 1: bad number in the dev file. */
             n = snprintf(line, sizeof(line), "36 35 %s %s / rw - ext4 /dev/sda1 rw\n",
                          (where == 0u) ? bad[i] : "8:0", "/");
+            TT_ASSERT(n > 0 && (size_t)n < sizeof(line));
             (void)snprintf(devfile, sizeof(devfile), "%s\n", (where == 1u) ? bad[i] : "8:0");
             (void)snprintf(root, sizeof(root), "%s/tamga-hwdev-XXXXXX",
                            (tmp != NULL && tmp[0] != '\0') ? tmp : "/tmp");

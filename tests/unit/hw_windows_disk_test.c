@@ -28,25 +28,91 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "tamga_mem.h"
+
 static const char NS[] = "01926b3e-0000-7000-8000-0000000000aa";
 
+/*
+ * The structural facts behind boot-disk-serial, gathered here from the two native
+ * steps the reader itself uses (tamga_hw_win_system_disk and tamga_hw_win_descriptor,
+ * so both look at the very same bytes). That is the limit of what this proves: it
+ * is independent of the reader's OFFSET PARSE and of its HASHING (the descriptor
+ * fields are read below by their documented byte positions, the expected
+ * fingerprint through the public compute call), not of the calls that fetch the
+ * bytes. Every field but `serial` is a number; `serial` is the raw string for this
+ * test to hash and wipe, never to print.
+ */
+typedef struct DiskProbe {
+    bool descriptor_ok;
+    tamga_hw_reason failed;
+    unsigned long disk_number;
+    unsigned long returned;
+    unsigned long descriptor_size;
+    unsigned long serial_offset;
+    unsigned long bus_type;
+    unsigned char *serial;
+    size_t serial_len;
+} DiskProbe;
+
+static unsigned long le32(const unsigned char *p) {
+    return (unsigned long)p[0] | ((unsigned long)p[1] << 8) | ((unsigned long)p[2] << 16) |
+           ((unsigned long)p[3] << 24);
+}
+
+static void probe_disk(DiskProbe *probe) {
+    unsigned char storage[4096];
+    unsigned long returned = 0;
+
+    memset(probe, 0, sizeof(*probe));
+    probe->failed = tamga_hw_win_system_disk(&probe->disk_number);
+    if (probe->failed != TAMGA_HW_OK) {
+        return;
+    }
+    probe->failed =
+        tamga_hw_win_descriptor(probe->disk_number, storage, sizeof(storage), &returned);
+    if (probe->failed != TAMGA_HW_OK) {
+        return;
+    }
+    probe->descriptor_ok = true;
+    probe->returned = returned;
+    if (returned >= 36u && returned <= sizeof(storage)) {
+        probe->descriptor_size = le32(storage + 4);
+        probe->serial_offset = le32(storage + 24);
+        probe->bus_type = le32(storage + 28);
+        if (probe->serial_offset >= 36u && probe->serial_offset < returned) {
+            size_t end = probe->serial_offset;
+
+            while (end < returned && storage[end] != 0u) {
+                end++;
+            }
+            if (end < returned) {
+                probe->serial_len = end - probe->serial_offset;
+                probe->serial = (unsigned char *)tamga_malloc(probe->serial_len + 1u);
+                if (probe->serial != NULL) {
+                    memcpy(probe->serial, storage + probe->serial_offset, probe->serial_len);
+                    probe->serial[probe->serial_len] = 0u;
+                }
+            }
+        }
+    }
+    tamga_secure_zero(storage, sizeof(storage));
+}
+
 TT_TEST(boot_disk_serial_is_a_value_or_missing_proven_by_structure) {
-    TamgaHwDiskProbe probe;
+    DiskProbe probe;
     tamga_hw_options options;
     tamga_hw_fingerprint fp;
     tamga_hw_report report;
     tamga_hw_source pin[1] = {TAMGA_HW_SOURCE_BOOT_DISK_SERIAL};
     TamgaErrorCode status;
 
-    (void)tamga_hw_disk_probe(&probe);
-    (void)printf(
-        "disk probe: volume_ok=%d descriptor_ok=%d failed=%s os_error=%d disk=%lu returned=%lu "
-        "descriptor_size=%lu serial_offset=%lu bus_type=%lu serial_bytes=%lu\n",
-        probe.volume_ok ? 1 : 0, probe.descriptor_ok ? 1 : 0,
-        (probe.failed == TAMGA_HW_OK) ? "none" : tamga_hw_reason_label(probe.failed),
-        probe.os_error, (unsigned long)probe.disk_number, (unsigned long)probe.returned,
-        (unsigned long)probe.descriptor_size, (unsigned long)probe.serial_offset,
-        (unsigned long)probe.bus_type, (unsigned long)probe.serial_len);
+    probe_disk(&probe);
+    (void)printf("disk probe: descriptor_ok=%d failed=%s disk=%lu returned=%lu descriptor_size=%lu "
+                 "serial_offset=%lu bus_type=%lu serial_bytes=%lu\n",
+                 probe.descriptor_ok ? 1 : 0,
+                 (probe.failed == TAMGA_HW_OK) ? "none" : tamga_hw_reason_label(probe.failed),
+                 probe.disk_number, probe.returned, probe.descriptor_size, probe.serial_offset,
+                 probe.bus_type, (unsigned long)probe.serial_len);
 
     tamga_hw_options_init(&options);
     options.sources = pin;
@@ -94,11 +160,13 @@ TT_TEST(boot_disk_serial_is_a_value_or_missing_proven_by_structure) {
             TT_ASSERT_EQ_INT(report.attempts[0].reason, reason);
             TT_ASSERT_EQ_INT(report.attempts[0].os_error, 0);
             (void)printf("boot-disk-serial: %s, proven by the descriptor (serial_offset=%lu)\n",
-                         tamga_hw_reason_label(reason), (unsigned long)probe.serial_offset);
+                         tamga_hw_reason_label(reason), probe.serial_offset);
         }
         tamga_hw_value_wipe(&serial);
     }
-    tamga_hw_disk_probe_wipe(&probe);
+    if (probe.serial != NULL) {
+        tamga_secure_free(probe.serial, probe.serial_len + 1u);
+    }
 }
 
 int main(void) {

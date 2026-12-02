@@ -857,9 +857,11 @@ about what is readable without administrator rights come from the plan's researc
 container, plus Microsoft's and Apple's documentation for Windows and macOS). A
 particular kernel, hypervisor or hardening profile can differ, so treat them as
 what to expect and read `report` for what a given machine did. On the first real
-CI runs, windows-latest and macos-15 read every source the table lists for them,
-and ubuntu-latest (unprivileged) read the disk serial, the MAC and the machine id,
-with the two SMBIOS files refused as root-only.
+CI runs, macos-15 read both its sources, a hosted Windows VM read the SMBIOS
+UUID and serial, the MAC and the machine id (and the disk serial on the VMs whose
+disk descriptor carries one: some have none, and the source is then `missing`),
+and an unprivileged Linux runner read the disk serial, the MAC and the machine id,
+with the SMBIOS serial refused as root-only.
 
 The default order is: Windows `smbios-system-uuid`, `smbios-serial`,
 `boot-disk-serial`, `permanent-mac`; macOS `platform-uuid`, `smbios-serial`;

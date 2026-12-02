@@ -54,6 +54,9 @@
 /* The OS code behind the last io-error or permission-denied this thread produced,
  * so it rides along with the reason (contract 3.8). A number, never a path. */
 static TAMGA_THREAD_LOCAL int tamga_hw_last_os_error;
+/* Set when a read in progress failed for want of memory: no verdict on the machine,
+ * so the detector stops instead of trying a weaker source (see TamgaHwValue.oom). */
+static TAMGA_THREAD_LOCAL bool tamga_hw_win_oom;
 
 static tamga_hw_reason tamga_hw_win_reason(DWORD err) {
     switch (err) {
@@ -73,6 +76,12 @@ static tamga_hw_reason tamga_hw_win_reason(DWORD err) {
 static tamga_hw_reason tamga_hw_win_io_error(void) {
     tamga_hw_last_os_error = 0;
     return TAMGA_HW_REASON_IO_ERROR;
+}
+
+/* An allocation failed. */
+static tamga_hw_reason tamga_hw_win_oom_error(void) {
+    tamga_hw_win_oom = true;
+    return tamga_hw_win_io_error();
 }
 
 /* --- SMBIOS ------------------------------------------------------------- */
@@ -97,7 +106,7 @@ static tamga_hw_reason tamga_hw_win_smbios(TamgaHwSmbiosResult *result) {
     }
     blob = (unsigned char *)tamga_malloc(size);
     if (blob == NULL) {
-        return tamga_hw_win_io_error();
+        return tamga_hw_win_oom_error();
     }
     /* SAFETY: `blob` has `size` writable bytes and `size` is what is passed, so
      * the call cannot write past it. The return value is re-checked against
@@ -130,9 +139,12 @@ static tamga_hw_reason tamga_hw_win_smbios_source(tamga_hw_source source, TamgaH
                 reason = tamga_hw_value_set(out, result.system_uuid.value.text,
                                             result.system_uuid.value.len)
                              ? TAMGA_HW_OK
-                             : tamga_hw_win_io_error();
+                             : tamga_hw_win_oom_error();
             } else {
                 reason = result.system_uuid.reason;
+                if (result.system_uuid.value.oom) {
+                    tamga_hw_win_oom = true;
+                }
             }
         } else {
             /* The system serial, then the baseboard serial; the shared fallback
@@ -152,7 +164,7 @@ static HANDLE tamga_hw_win_open_device(const wchar_t *path) {
 }
 
 /* The lowest physical disk number behind the system volume. */
-static tamga_hw_reason tamga_hw_win_system_disk(DWORD *disk_number) {
+tamga_hw_reason tamga_hw_win_system_disk(DWORD *disk_number) {
     wchar_t system_dir[MAX_PATH];
     wchar_t volume[] = L"\\\\.\\X:";
     /* VOLUME_DISK_EXTENTS ends in a one-element array that is really
@@ -200,8 +212,8 @@ static tamga_hw_reason tamga_hw_win_system_disk(DWORD *disk_number) {
  * Queries the storage descriptor of physical disk `disk` into `storage`. Used by
  * the reader and by the structural probe below, so both look at the same bytes.
  */
-static tamga_hw_reason tamga_hw_win_descriptor(DWORD disk, void *storage, DWORD capacity,
-                                               DWORD *returned) {
+tamga_hw_reason tamga_hw_win_descriptor(DWORD disk, void *storage, DWORD capacity,
+                                        DWORD *returned) {
     wchar_t device[48];
     STORAGE_PROPERTY_QUERY query;
     HANDLE handle;
@@ -256,68 +268,6 @@ static tamga_hw_reason tamga_hw_win_boot_disk_serial(TamgaHwValue *out) {
     return reason;
 }
 
-void tamga_hw_disk_probe_wipe(TamgaHwDiskProbe *probe) {
-    if (probe->serial != NULL) {
-        tamga_secure_free(probe->serial, probe->serial_len + 1u);
-    }
-    memset(probe, 0, sizeof(*probe));
-}
-
-/*
- * The structural facts behind boot-disk-serial, gathered through the same two
- * calls the reader makes. A runner VM may have a disk descriptor with NO serial
- * (SerialNumberOffset 0): the source is then rightly `missing`, and this is how a
- * test tells that apart from a reader that failed to read one that is there. Every
- * field is a number; the serial bytes, when there are any, are the raw string the
- * descriptor holds, for the caller to hash and wipe -- never to print.
- */
-bool tamga_hw_disk_probe(TamgaHwDiskProbe *probe) {
-    DWORD64 storage[TAMGA_HW_STORAGE_BUF / sizeof(DWORD64)];
-    DWORD returned = 0;
-    DWORD disk = 0;
-    const STORAGE_DEVICE_DESCRIPTOR *descriptor = (const STORAGE_DEVICE_DESCRIPTOR *)storage;
-    const unsigned char *bytes = (const unsigned char *)storage;
-
-    memset(probe, 0, sizeof(*probe));
-    tamga_hw_last_os_error = 0;
-    probe->failed = tamga_hw_win_system_disk(&disk);
-    if (probe->failed != TAMGA_HW_OK) {
-        probe->os_error = tamga_hw_last_os_error;
-        return false;
-    }
-    probe->volume_ok = true;
-    probe->disk_number = (uint32_t)disk;
-    probe->failed = tamga_hw_win_descriptor(disk, storage, (DWORD)sizeof(storage), &returned);
-    if (probe->failed != TAMGA_HW_OK) {
-        probe->os_error = tamga_hw_last_os_error;
-        return false;
-    }
-    probe->descriptor_ok = true;
-    probe->returned = (uint32_t)returned;
-    if (returned >= TAMGA_HW_DESCRIPTOR_HEADER_BYTES && returned <= sizeof(storage)) {
-        size_t end;
-
-        probe->descriptor_size = (uint32_t)descriptor->Size;
-        probe->serial_offset = (uint32_t)descriptor->SerialNumberOffset;
-        probe->bus_type = (uint32_t)descriptor->BusType;
-        if (probe->serial_offset >= TAMGA_HW_DESCRIPTOR_HEADER_BYTES &&
-            probe->serial_offset < returned) {
-            for (end = probe->serial_offset; end < returned && bytes[end] != 0u; end++) {
-            }
-            if (end < returned) {
-                probe->serial_len = end - probe->serial_offset;
-                probe->serial = (unsigned char *)tamga_malloc(probe->serial_len + 1u);
-                if (probe->serial != NULL) {
-                    memcpy(probe->serial, bytes + probe->serial_offset, probe->serial_len);
-                    probe->serial[probe->serial_len] = 0u;
-                }
-            }
-        }
-    }
-    tamga_secure_zero(storage, sizeof(storage));
-    return true;
-}
-
 /* --- permanent-mac ------------------------------------------------------ */
 
 static tamga_hw_reason tamga_hw_win_adapters(IP_ADAPTER_ADDRESSES **out_list, ULONG *out_size) {
@@ -332,7 +282,7 @@ static tamga_hw_reason tamga_hw_win_adapters(IP_ADAPTER_ADDRESSES **out_list, UL
         ULONG rc;
 
         if (list == NULL) {
-            return tamga_hw_win_io_error();
+            return tamga_hw_win_oom_error();
         }
         /* SAFETY: `list` has `size` writable bytes and `size` is passed by
          * pointer, so the call reports a too-small buffer instead of writing
@@ -388,12 +338,13 @@ static tamga_hw_reason tamga_hw_win_permanent_mac(TamgaHwValue *out) {
 /* --- os-machine-id ------------------------------------------------------ */
 
 static tamga_hw_reason tamga_hw_win_machine_guid(TamgaHwValue *out) {
-    wchar_t wide[128];
-    DWORD size = (DWORD)sizeof(wide);
-    DWORD type = 0;
     HKEY key = NULL;
     LONG rc;
-    tamga_hw_reason reason;
+    wchar_t *wide = NULL;
+    DWORD size = 0;
+    DWORD type = 0;
+    tamga_hw_reason reason = TAMGA_HW_REASON_MISSING;
+    int attempt;
 
     /* KEY_WOW64_64KEY so a 32-bit process reads the same value as a 64-bit one. */
     rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Cryptography", 0,
@@ -401,21 +352,53 @@ static tamga_hw_reason tamga_hw_win_machine_guid(TamgaHwValue *out) {
     if (rc != ERROR_SUCCESS) {
         return tamga_hw_win_reason((DWORD)rc);
     }
-    memset(wide, 0, sizeof(wide));
-    /* SAFETY: `wide` is `size` bytes and `size` is passed by pointer, so a
-     * longer value is reported as ERROR_MORE_DATA rather than overflowing. */
-    rc = RegQueryValueExW(key, L"MachineGuid", NULL, &type, (LPBYTE)wide, &size);
-    (void)RegCloseKey(key);
-    if (rc != ERROR_SUCCESS) {
-        reason = tamga_hw_win_reason((DWORD)rc);
-    } else if (type != REG_SZ || size > sizeof(wide) || (size % sizeof(wchar_t)) != 0u) {
-        reason = TAMGA_HW_REASON_MISSING;
-    } else {
-        /* wchar_t is 16 bits on Windows, so the units are the UTF-16 code units. */
-        reason =
-            tamga_hw_machine_guid_from_wide((const uint16_t *)wide, size / sizeof(wchar_t), out);
+
+    /* The size is asked for first and the buffer made to fit, so there is no length
+     * the value can have that turns into an error of its own. The value can change
+     * between the two calls, hence the few retries on ERROR_MORE_DATA. */
+    for (attempt = 0; attempt < 4; attempt++) {
+        DWORD got;
+
+        size = 0;
+        rc = RegQueryValueExW(key, L"MachineGuid", NULL, &type, NULL, &size);
+        if (rc != ERROR_SUCCESS) {
+            reason = tamga_hw_win_reason((DWORD)rc);
+            break;
+        }
+        if (type != REG_SZ || size == 0u || (size % sizeof(wchar_t)) != 0u) {
+            reason = TAMGA_HW_REASON_MISSING;
+            break;
+        }
+        wide = (wchar_t *)tamga_malloc(size);
+        if (wide == NULL) {
+            reason = tamga_hw_win_oom_error();
+            break;
+        }
+        got = size;
+        /* SAFETY: `wide` is `size` bytes and `got` says so, so a value that grew is
+         * reported as ERROR_MORE_DATA rather than overflowing. */
+        rc = RegQueryValueExW(key, L"MachineGuid", NULL, &type, (LPBYTE)wide, &got);
+        if (rc == ERROR_MORE_DATA) {
+            tamga_secure_free(wide, size);
+            wide = NULL;
+            reason = tamga_hw_win_reason((DWORD)rc);
+            continue;
+        }
+        if (rc != ERROR_SUCCESS) {
+            reason = tamga_hw_win_reason((DWORD)rc);
+        } else if (type != REG_SZ || got > size || (got % sizeof(wchar_t)) != 0u) {
+            reason = TAMGA_HW_REASON_MISSING;
+        } else {
+            /* wchar_t is 16 bits on Windows, so the units are the UTF-16 code units. */
+            reason =
+                tamga_hw_machine_guid_from_wide((const uint16_t *)wide, got / sizeof(wchar_t), out);
+        }
+        break;
     }
-    tamga_secure_zero(wide, sizeof(wide));
+    (void)RegCloseKey(key);
+    if (wide != NULL) {
+        tamga_secure_free(wide, size);
+    }
     return reason;
 }
 
@@ -441,8 +424,13 @@ tamga_hw_reason tamga_hw_windows_read(tamga_hw_source source, TamgaHwValue *out)
     tamga_hw_reason reason;
 
     tamga_hw_last_os_error = 0;
+    tamga_hw_win_oom = false;
     reason = tamga_hw_windows_read_source(source, out);
-    if (reason == TAMGA_HW_REASON_IO_ERROR || reason == TAMGA_HW_REASON_PERMISSION_DENIED) {
+    if (reason == TAMGA_HW_REASON_IO_ERROR && (tamga_hw_win_oom || out->oom)) {
+        /* No OS code, and the detector must stop here rather than try another source. */
+        out->oom = true;
+        out->os_error = 0;
+    } else if (reason == TAMGA_HW_REASON_IO_ERROR || reason == TAMGA_HW_REASON_PERMISSION_DENIED) {
         out->os_error = tamga_hw_last_os_error;
     }
     return reason;

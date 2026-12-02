@@ -638,6 +638,74 @@ TT_TEST(a_bigger_result_struct_gets_only_the_known_prefix_written) {
     TT_ASSERT_EQ_SIZE(big_report.report.count, 0u);
 }
 
+/*
+ * Backward compatibility, for real: the minimum accepted struct_size is where the
+ * 1.6.0 layout's meaningful fields end (the fingerprint through `binding`, the report
+ * through `attempts`), NOT sizeof() of the current struct. So a binary whose structs are
+ * shorter than today's -- built against this release, run against a later library that
+ * has appended a field -- is accepted and gets exactly the prefix it holds. Today's
+ * struct stands in for that later one: a caller whose struct is 8 bytes shorter must
+ * work, and the 8 bytes past its end must be untouched.
+ */
+TT_TEST(a_caller_struct_shorter_than_the_current_one_gets_only_its_prefix) {
+    Script script;
+    union {
+        tamga_hw_fingerprint whole;
+        unsigned char raw[sizeof(tamga_hw_fingerprint)];
+    } fp;
+    union {
+        tamga_hw_report whole;
+        unsigned char raw[sizeof(tamga_hw_report)];
+    } report;
+    size_t fp_size = sizeof(tamga_hw_fingerprint) - 8u;
+    size_t report_size = sizeof(tamga_hw_report) - 8u;
+    tamga_hw_options opt;
+    const tamga_hw_source pin[] = {TAMGA_HW_SOURCE_BOOT_DISK_SERIAL, TAMGA_HW_SOURCE_PERMANENT_MAC};
+    size_t i;
+
+    script_init(&script);
+    script_fail(&script, TAMGA_HW_SOURCE_BOOT_DISK_SERIAL, TAMGA_HW_REASON_MISSING);
+    script_ok(&script, TAMGA_HW_SOURCE_PERMANENT_MAC, "aa:bb:cc:dd:ee:ff");
+    tamga_hw_options_init(&opt);
+    opt.sources = pin;
+    opt.source_count = 2u;
+
+    memset(&fp, 0x7E, sizeof(fp));
+    memset(&report, 0x7E, sizeof(report));
+    fp.whole.struct_size = fp_size;
+    report.whole.struct_size = report_size;
+    TT_ASSERT_EQ_INT(detect(&script, NS, &opt, &fp.whole, &report.whole), TAMGA_OK);
+
+    TT_ASSERT_EQ_SIZE(fp.whole.struct_size, fp_size);
+    TT_ASSERT_EQ_SIZE(report.whole.struct_size, report_size);
+    TT_ASSERT_EQ_INT(fp.whole.source, TAMGA_HW_SOURCE_PERMANENT_MAC);
+    TT_ASSERT(tamga_hw_fingerprint_is_bound(&fp.whole));
+    TT_ASSERT_EQ_SIZE(report.whole.count, 1u);
+    TT_ASSERT_EQ_INT(report.whole.attempts[0].source, TAMGA_HW_SOURCE_BOOT_DISK_SERIAL);
+    for (i = fp_size; i < sizeof(fp); i++) {
+        TT_ASSERT_EQ_INT(fp.raw[i], 0x7E);
+    }
+    for (i = report_size; i < sizeof(report); i++) {
+        TT_ASSERT_EQ_INT(report.raw[i], 0x7E);
+    }
+
+    /* The smallest accepted sizes: everything the library must write, and no more. */
+    tamga_hw_fingerprint_init(&fp.whole);
+    tamga_hw_report_init(&report.whole);
+    fp.whole.struct_size = (TAMGA_HW_FINGERPRINT_MIN_SIZE + 7u) & ~(size_t)7u;
+    report.whole.struct_size = (TAMGA_HW_REPORT_MIN_SIZE + 7u) & ~(size_t)7u;
+    TT_ASSERT_EQ_INT(detect(&script, NS, &opt, &fp.whole, &report.whole), TAMGA_OK);
+
+    /* One step below that is refused, and nothing is written. */
+    tamga_hw_fingerprint_init(&fp.whole);
+    tamga_hw_report_init(&report.whole);
+    fp.whole.struct_size = ((TAMGA_HW_FINGERPRINT_MIN_SIZE + 7u) & ~(size_t)7u) - 8u;
+    TT_ASSERT_EQ_INT(detect(&script, NS, &opt, &fp.whole, &report.whole), TAMGA_ERR_LENGTH_INVALID);
+    tamga_hw_fingerprint_init(&fp.whole);
+    report.whole.struct_size = ((TAMGA_HW_REPORT_MIN_SIZE + 7u) & ~(size_t)7u) - 8u;
+    TT_ASSERT_EQ_INT(detect(&script, NS, &opt, &fp.whole, &report.whole), TAMGA_ERR_LENGTH_INVALID);
+}
+
 /* The report is cleared first on every call that gets as far as looking at it. */
 TT_TEST(the_report_is_cleared_whatever_the_outcome) {
     Script script;
@@ -805,6 +873,7 @@ int main(void) {
     TT_RUN(options_init_sets_the_defaults);
     TT_RUN(the_result_structs_must_be_initialised_before_use);
     TT_RUN(a_bigger_result_struct_gets_only_the_known_prefix_written);
+    TT_RUN(a_caller_struct_shorter_than_the_current_one_gets_only_its_prefix);
     TT_RUN(the_report_is_cleared_whatever_the_outcome);
     TT_RUN(an_attempt_carries_the_os_error_behind_io_error_and_permission_denied);
     TT_RUN(the_real_platform_is_stable_or_says_why_not);

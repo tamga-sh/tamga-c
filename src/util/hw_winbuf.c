@@ -138,6 +138,7 @@ tamga_hw_reason tamga_hw_machine_guid_from_wide(const uint16_t *wide, size_t cha
     }
     narrow = (unsigned char *)tamga_malloc(chars);
     if (narrow == NULL) {
+        out->oom = true;
         return TAMGA_HW_REASON_IO_ERROR;
     }
     /* A GUID is ASCII. Any other unit -- an interior NUL included, which must

@@ -12,6 +12,30 @@
 #include "tamga_mem.h"
 #include "util/hw_internal.h"
 
+/* --- the value type's own helpers (kept here so the readers' tests need only this file) */
+
+void tamga_hw_value_wipe(TamgaHwValue *value) {
+    if (value->text != NULL) {
+        tamga_secure_free(value->text, value->len + 1u);
+    }
+    memset(value, 0, sizeof(*value));
+}
+
+bool tamga_hw_value_set(TamgaHwValue *out, const char *text, size_t len) {
+    memset(out, 0, sizeof(*out));
+    out->text = (char *)tamga_malloc(len + 1u);
+    if (out->text == NULL) {
+        out->oom = true;
+        return false;
+    }
+    if (len > 0u) {
+        memcpy(out->text, text, len);
+    }
+    out->text[len] = '\0';
+    out->len = len;
+    return true;
+}
+
 /* --- byte classes -------------------------------------------------------- */
 
 static bool tamga_hw_is_space(unsigned char c) {
@@ -51,6 +75,7 @@ static char *tamga_hw_value_alloc(TamgaHwValue *out, size_t len) {
     memset(out, 0, sizeof(*out));
     out->text = (char *)tamga_malloc(len + 1u);
     if (out->text == NULL) {
+        out->oom = true;
         return NULL;
     }
     out->text[len] = '\0';
