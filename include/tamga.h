@@ -466,7 +466,32 @@ typedef enum TamgaErrorCode {
      *  dataset than the caller expected. (Another product stays
      *  `TAMGA_ERR_PRODUCT_MISMATCH`, another licence
      *  `TAMGA_ERR_LICENSE_MISMATCH`.) */
-    TAMGA_ERR_PROOF_MISMATCH = 59
+    TAMGA_ERR_PROOF_MISMATCH = 59,
+
+    /* --- hardware fingerprint detection, added in 1.6.0 -------------------
+     *
+     * Appended after the proof block, never interleaved with it. Reachable
+     * only from the tamga_hw_* functions and the two client conveniences that
+     * wrap them, none of which existed before 1.6.0 -- so no call a caller
+     * already writes can start returning one of these.
+     */
+
+    /** The namespace is not a lowercase hyphenated UUID (8-4-4-4-12). A slug,
+     *  an uppercase or braced UUID and the empty string are all refused rather
+     *  than repaired: two spellings of one account would split one machine
+     *  into two seats. */
+    TAMGA_ERR_HW_INVALID_NAMESPACE = 60,
+    /** Every source that was tried failed. tamga_last_error_message() names
+     *  each source and the reason it failed (never a value read from the
+     *  machine), and the optional report carries the same pairs. */
+    TAMGA_ERR_HW_NO_USABLE_SOURCE = 61,
+    /** The detection options are not usable: an unknown or repeated source, an
+     *  empty or oversized pin list, a wrong `struct_size`, or the
+     *  OS-install-id source pinned without `allow_os_install_ids`. */
+    TAMGA_ERR_HW_INVALID_OPTIONS = 62,
+    /** The caller's own activation metadata already holds the reserved key
+     *  `fingerprint`. It is refused rather than overwritten or dropped. */
+    TAMGA_ERR_HW_RESERVED_METADATA_KEY = 63
 } TamgaErrorCode;
 
 /* ======================================================================
@@ -1534,6 +1559,297 @@ TAMGA_API TamgaErrorCode tamga_fingerprint_canonical(const char *const *labels,
                                                      char **out_canonical);
 
 /* ======================================================================
+ * Hardware fingerprint detection (added in 1.6.0)
+ *
+ * tamga_fingerprint_compute() above hashes components YOU choose and stays
+ * the way to send a vendor-chosen ("custom") fingerprint. The functions here
+ * read ONE hardware identifier of the machine and hash it, so that a machine
+ * cloned from a disk image no longer shares its original's fingerprint.
+ *
+ *     fingerprint = tamga_fingerprint_compute([("scheme", "tamga-hw-v1"),
+ *                                              ("ns",     <account uuid>),
+ *                                              ("source", <source label>),
+ *                                              ("value",  <normalised value>)])
+ *
+ * What it protects: casual imaging and cloning, and honest integration
+ * mistakes. What it does not: a patched binary can send any string.
+ *
+ * Rules that hold for every call:
+ *
+ *  - ONE source per fingerprint, never a hash of several, so a harmless
+ *    hardware change does not cost a seat.
+ *  - Nothing is executed. No subprocess, no shell, no PATH lookup: the values
+ *    come from file reads and OS calls only.
+ *  - A raw value (serial, UUID, MAC) never leaves the detecting function. It
+ *    is not in any message, report or return value, is wiped after hashing,
+ *    and is never written to disk. Only the SHA-256 result and the source
+ *    LABEL are ever exposed.
+ *  - OS-install ids (`/etc/machine-id`, `MachineGuid`) are copied with a disk
+ *    image, so they are refused unless the caller opts in.
+ *  - The call blocks for a few milliseconds and is thread-safe (no shared
+ *    state). Run it off a UI or event-loop thread.
+ * ====================================================================== */
+
+/**
+ * Where a fingerprint's value was read from. The labels are stable wire
+ * strings (tamga_hw_source_label()); a new source gets a new label and an
+ * existing label never changes meaning. Values are appended, never renumbered.
+ */
+typedef enum tamga_hw_source {
+    /** SMBIOS system UUID. Windows default; Linux ONLY when pinned (the file is
+     *  root-only, and a default that depended on privilege would give a root
+     *  run and a user run different fingerprints). */
+    TAMGA_HW_SOURCE_SMBIOS_SYSTEM_UUID = 1,
+    /** SMBIOS system serial, then baseboard serial (Windows, macOS
+     *  `IOPlatformSerialNumber`, Linux when pinned). */
+    TAMGA_HW_SOURCE_SMBIOS_SERIAL = 2,
+    /** macOS `IOPlatformUUID`. */
+    TAMGA_HW_SOURCE_PLATFORM_UUID = 3,
+    /** Serial of the physical disk behind the system volume (Linux, Windows). */
+    TAMGA_HW_SOURCE_BOOT_DISK_SERIAL = 4,
+    /** A permanent hardware MAC address (Linux, Windows). Weak: it changes with
+     *  the network card. */
+    TAMGA_HW_SOURCE_PERMANENT_MAC = 5,
+    /** An OS-install id: Linux `/etc/machine-id`, Windows `MachineGuid`.
+     *  Copied by a plain disk image. Opt-in only. */
+    TAMGA_HW_SOURCE_OS_MACHINE_ID = 6
+} tamga_hw_source;
+
+/** How hardware-bound a source is. Stable wire strings, like the sources. */
+typedef enum tamga_hw_strength {
+    TAMGA_HW_STRENGTH_HARDWARE = 1,
+    TAMGA_HW_STRENGTH_HARDWARE_WEAK = 2,
+    TAMGA_HW_STRENGTH_OS_INSTALL = 3
+} tamga_hw_strength;
+
+/** Why one source could not be used. Stable wire strings. */
+typedef enum tamga_hw_reason {
+    /** No reason: the source was usable. Never appears in a report, and has no
+     *  label. */
+    TAMGA_HW_REASON_NONE = 0,
+    /** The source does not exist on this OS (or this build has detection
+     *  switched off with TAMGA_HARDWARE_FINGERPRINT=OFF). */
+    TAMGA_HW_REASON_NOT_ON_THIS_PLATFORM = 1,
+    /** The OS refused the read (EACCES, ERROR_ACCESS_DENIED). */
+    TAMGA_HW_REASON_PERMISSION_DENIED = 2,
+    /** The source exists but this machine has no value for it: a disk without
+     *  a serial, a truncated table. */
+    TAMGA_HW_REASON_MISSING = 3,
+    /** The value is on the placeholder list ("To be filled by O.E.M.", an
+     *  all-zero UUID, ...). */
+    TAMGA_HW_REASON_PLACEHOLDER = 4,
+    /** Any other OS error. */
+    TAMGA_HW_REASON_IO_ERROR = 5
+} tamga_hw_reason;
+
+/** One source that was tried and could not be used. */
+typedef struct tamga_hw_attempt {
+    tamga_hw_source source;
+    tamga_hw_reason reason;
+    /**
+     * The operating-system error code (errno, GetLastError) behind an
+     * `io-error` or `permission-denied`, or 0 when there is none (a bound, a
+     * value that did not fit, any other reason). A number only -- never a path
+     * or a value read from the machine.
+     */
+    int os_error;
+} tamga_hw_attempt;
+
+/** The number of sources there are: the size bound of a pin list and of a
+ *  report. */
+#define TAMGA_HW_MAX_SOURCES 6
+
+/**
+ * The sources a detection tried and could not use, in the order tried. A fixed
+ * array, so filling it allocates nothing, and it holds labels and reasons
+ * only -- never a value read from the machine.
+ *
+ * Filled on success too (it then lists the sources that were skipped before
+ * the one that worked) and on `TAMGA_ERR_HW_NO_USABLE_SOURCE`. Cleared first on
+ * every call that gets as far as looking at it.
+ *
+ * Versioned for growth, like the options: call tamga_hw_report_init() before
+ * the first use. The library writes at most `struct_size` bytes, so a binary
+ * built against this release keeps working when a later one adds fields: a
+ * struct whose `struct_size` ends anywhere from the end of `attempts` upward is
+ * accepted and gets the prefix it holds; anything shorter, or unset, is
+ * `TAMGA_ERR_LENGTH_INVALID`.
+ */
+typedef struct tamga_hw_report {
+    /** `sizeof(tamga_hw_report)` in the caller's build; set by the init call. */
+    size_t struct_size;
+    size_t count;
+    tamga_hw_attempt attempts[TAMGA_HW_MAX_SOURCES];
+    /** Reserved for growth; zero. */
+    unsigned char reserved[32];
+} tamga_hw_report;
+
+/** Sets `report` to empty with the right `struct_size`. */
+TAMGA_API void tamga_hw_report_init(tamga_hw_report *report);
+
+/**
+ * Detection options. Versioned for growth: call tamga_hw_options_init() (or
+ * set `struct_size` to `sizeof(tamga_hw_options)`) before anything else. A
+ * NULL options pointer means the defaults.
+ */
+typedef struct tamga_hw_options {
+    /** `sizeof(tamga_hw_options)` in the caller's build. */
+    size_t struct_size;
+    /**
+     * Pin: when non-NULL, replaces the default order. Only the listed sources
+     * are tried, in the given order, and `source_count` (1..TAMGA_HW_MAX_SOURCES,
+     * no repeats) says how many. This is how a root Linux service picks
+     * TAMGA_HW_SOURCE_SMBIOS_SYSTEM_UUID.
+     *
+     * Recommended practice: store the label of the first activation's source
+     * and detect with that source pinned from then on, so a later source
+     * switch (a disk that gains a serial) cannot change the fingerprint.
+     */
+    const tamga_hw_source *sources;
+    size_t source_count;
+    /** Opt in to TAMGA_HW_SOURCE_OS_MACHINE_ID, which a disk image copies.
+     *  Default false. Pinning that source without this is an error. */
+    bool allow_os_install_ids;
+} tamga_hw_options;
+
+/** Sets `options` to the defaults (default order, OS-install ids refused). */
+TAMGA_API void tamga_hw_options_init(tamga_hw_options *options);
+
+/**
+ * A detected fingerprint. Contains no raw machine value.
+ *
+ * Read-only for the caller. `source` and `strength` are what the activation
+ * metadata claims about `value`, so they are bound to it: `binding` is a check
+ * over all three, set by tamga_hw_fingerprint_detect(), and the functions that
+ * record the claim (tamga_hw_activation_options(),
+ * tamga_client_activate_machine_hw()) refuse a struct that was not produced by
+ * detect or was edited afterwards, with `TAMGA_ERR_INVALID_FINGERPRINT_COMPONENT`.
+ * That catches a stale or mixed-up struct; it is not a defence against a caller
+ * who computes the check themselves (nothing is, in a client library).
+ */
+typedef struct tamga_hw_fingerprint {
+    /** `sizeof(tamga_hw_fingerprint)` in the caller's build; set by
+     *  tamga_hw_fingerprint_init(), which must be called before the first use.
+     *  The library writes at most this many bytes; a value that ends before
+     *  `binding` does is `TAMGA_ERR_LENGTH_INVALID`, so a binary built against this
+     *  release keeps working when a later one adds fields after or out of
+     *  `reserved`. */
+    size_t struct_size;
+    /** 64 lowercase hex characters plus NUL: what to send as the machine's
+     *  fingerprint. */
+    char value[TAMGA_FINGERPRINT_SIZE];
+    tamga_hw_source source;
+    tamga_hw_strength strength;
+    /** Private: the check that binds the three fields above. Do not touch. */
+    unsigned char binding[8];
+    /** Reserved for growth; zero. */
+    unsigned char reserved[32];
+} tamga_hw_fingerprint;
+
+/** Sets `fingerprint` to empty with the right `struct_size`. */
+TAMGA_API void tamga_hw_fingerprint_init(tamga_hw_fingerprint *fingerprint);
+
+/**
+ * Reads one hardware identifier and hashes it, namespaced by `ns`.
+ *
+ * `ns` is the Tamga ACCOUNT UUID in lowercase hyphenated form -- not a slug
+ * (one app using the slug and another the UUID would split one machine into
+ * two seats). Anything else is `TAMGA_ERR_HW_INVALID_NAMESPACE`. Because the
+ * namespace is the account, the same machine gets the same fingerprint across
+ * one vendor's products and a different one across vendors.
+ *
+ * Default order, the first usable source wins:
+ *
+ *   Windows  smbios-system-uuid, smbios-serial, boot-disk-serial,
+ *            permanent-mac, os-machine-id*
+ *   macOS    platform-uuid, smbios-serial
+ *   Linux    boot-disk-serial, permanent-mac, os-machine-id*
+ *   other    nothing: every source reports not-on-this-platform
+ *
+ *   * only with `allow_os_install_ids`.
+ *
+ * `opt` may be NULL. `out` must have been through tamga_hw_fingerprint_init(),
+ * and `report` -- which may be NULL -- through tamga_hw_report_init(); a
+ * `struct_size` that is not set, or ends before the fields the library must write
+ * (see the structs), is `TAMGA_ERR_LENGTH_INVALID`. When given, `report` is filled as described on
+ * tamga_hw_report. On `TAMGA_OK`, `*out` is filled; on any error it is left
+ * untouched.
+ *
+ * Errors: TAMGA_ERR_NULL_ARGUMENT, TAMGA_ERR_LENGTH_INVALID, TAMGA_ERR_HW_INVALID_NAMESPACE,
+ * TAMGA_ERR_HW_INVALID_OPTIONS, TAMGA_ERR_HW_NO_USABLE_SOURCE.
+ *
+ * ⚠️ On Linux an unprivileged process in a VM often has only a MAC address:
+ * the boot disk may have no serial and the SMBIOS UUID is root-only. That
+ * surfaces as `permanent-mac` (strength `hardware-weak`) or as
+ * TAMGA_ERR_HW_NO_USABLE_SOURCE, never as a silent fallback to an OS-install
+ * id. A container sees no disk serial either: use tamga_fingerprint_compute()
+ * with a deployment id there.
+ */
+TAMGA_API TamgaErrorCode tamga_hw_fingerprint_detect(const char *ns, const tamga_hw_options *opt,
+                                                     tamga_hw_fingerprint *out,
+                                                     tamga_hw_report *report);
+
+/** The wire label of a source ("boot-disk-serial", ...), or NULL for a value
+ *  that is not a tamga_hw_source. Static, never freed. */
+TAMGA_API const char *tamga_hw_source_label(tamga_hw_source source);
+/** The inverse of tamga_hw_source_label(). False for an unknown label. */
+TAMGA_API bool tamga_hw_source_from_label(const char *label, tamga_hw_source *out);
+/** The strength a source always has. */
+TAMGA_API tamga_hw_strength tamga_hw_source_strength(tamga_hw_source source);
+/** "hardware", "hardware-weak" or "os-install"; NULL for an unknown value. */
+TAMGA_API const char *tamga_hw_strength_label(tamga_hw_strength strength);
+/** "not-on-this-platform", "permission-denied", "missing", "placeholder" or
+ *  "io-error"; NULL for an unknown value. */
+TAMGA_API const char *tamga_hw_reason_label(tamga_hw_reason reason);
+
+/**
+ * Writes `source=<label> strength=<label>` into `buf` (NUL-terminated,
+ * truncated to `cap`). For logs: it names the source and never the hash or
+ * any machine value. Returns the length that was written.
+ */
+TAMGA_API size_t tamga_hw_fingerprint_describe(const tamga_hw_fingerprint *fingerprint, char *buf,
+                                               size_t cap);
+
+/**
+ * Writes `source: reason; source: reason` for a report into `buf`
+ * (NUL-terminated, truncated to `cap`), with ` (os error N)` after an io-error or
+ * permission-denied that has one. Labels, reasons and numbers only.
+ */
+TAMGA_API size_t tamga_hw_report_describe(const tamga_hw_report *report, char *buf, size_t cap);
+
+/**
+ * Builds the `options_json` for tamga_client_create_machine() /
+ * tamga_client_activate_machine() that records how the fingerprint was made:
+ *
+ *     "metadata": { "fingerprint": { "scheme": "tamga-hw-v1",
+ *                                    "source": "boot-disk-serial",
+ *                                    "strength": "hardware" } }
+ *
+ * `fingerprint` NULL means a custom fingerprint and records
+ * `{"scheme": "custom"}` (what tamga_client_activate_machine() does for you). The server derives
+ * machine columns from this and only FLAGS a fingerprint below the policy minimum; it never refuses
+ * one.
+ *
+ * `options_json` is the caller's own options object, or NULL for none (an empty
+ * or blank string is not an object: it is `TAMGA_ERR_INVALID_JSON`, exactly as
+ * it is for tamga_client_create_machine()). Every other key, `metadata`'s other keys included,
+ * passes through unchanged. The key `metadata.fingerprint` is RESERVED: if the caller's options
+ * already hold it this fails with `TAMGA_ERR_HW_RESERVED_METADATA_KEY` instead of overwriting or
+ * dropping it. Malformed JSON, a non-object, or a `metadata` that is neither an object nor `null`
+ * is `TAMGA_ERR_INVALID_JSON` (refused up front, before any request, rather than at the server);
+ * `"metadata": null` counts as no metadata and is replaced by the object holding the claim. A
+ * `fingerprint` that was not produced by tamga_hw_fingerprint_detect(), or was changed after it
+ * was, is `TAMGA_ERR_INVALID_FINGERPRINT_COMPONENT`: the claim must be about the value it is sent
+ * with. `options_json` is never modified.
+ *
+ * On `TAMGA_OK`, `*out_options_json` is an owned string released with
+ * tamga_string_free(). Nothing is written on any other outcome.
+ */
+TAMGA_API TamgaErrorCode tamga_hw_activation_options(const char *options_json,
+                                                     const tamga_hw_fingerprint *fingerprint,
+                                                     char **out_options_json);
+
+/* ======================================================================
  * HTTP client
  *
  * Everything above this point works with no network access and no
@@ -2381,10 +2697,50 @@ TAMGA_API TamgaErrorCode tamga_client_create_machine(TamgaClient *client, const 
  * tamga_client_validate_by_id() for what the server enforces. Binding
  * `fingerprint` into it makes the validation assert that this machine is
  * registered, which is the anti-key-sharing check.
+ *
+ * ⚠️ **Behaviour change in 1.6.0 (the signature is unchanged).** A plain string
+ * fingerprint is a CUSTOM one, and this call now records that: it adds
+ * `metadata.fingerprint = {"scheme": "custom"}` to the creation request, and it
+ * refuses a caller whose own `options_json` already holds `metadata.fingerprint`
+ * (any value, `null` included) with `TAMGA_ERR_HW_RESERVED_METADATA_KEY`,
+ * before any request is made. Malformed `options_json` is
+ * `TAMGA_ERR_INVALID_JSON` on the same early path. The same applies to
+ * tamga_client_activate_machine_idempotent(). tamga_client_create_machine() is
+ * the raw creation call and sends exactly what it is given. For a fingerprint
+ * from tamga_hw_fingerprint_detect() use tamga_client_activate_machine_hw().
  */
 TAMGA_API TamgaErrorCode tamga_client_activate_machine(
     TamgaClient *client, const char *license_id, const char *fingerprint, const char *options_json,
     const char *scope_json, bool auto_delete_on_overage, TamgaResponse **out_response);
+
+/**
+ * tamga_hw_fingerprint_detect() with the client's account id as the
+ * namespace. If the client was created with a slug rather than the account
+ * UUID this is `TAMGA_ERR_HW_INVALID_NAMESPACE`: call
+ * tamga_hw_fingerprint_detect() with the UUID instead. Arguments, outputs and
+ * the other errors are those of tamga_hw_fingerprint_detect().
+ */
+TAMGA_API TamgaErrorCode tamga_client_detect_fingerprint(const TamgaClient *client,
+                                                         const tamga_hw_options *opt,
+                                                         tamga_hw_fingerprint *out,
+                                                         tamga_hw_report *report);
+
+/**
+ * tamga_client_activate_machine() for a detected fingerprint: sends
+ * `fingerprint->value` and records `metadata.fingerprint`
+ * (tamga_hw_activation_options()) in the creation request. Everything else --
+ * the limits, the rollback, `out_response`, the errors -- is exactly as
+ * documented on tamga_client_activate_machine(), plus
+ * `TAMGA_ERR_HW_RESERVED_METADATA_KEY` and `TAMGA_ERR_INVALID_JSON` from the
+ * metadata merge, which fail before any request is made.
+ *
+ * tamga_client_activate_machine() is the call for a custom string
+ * fingerprint and records `{"scheme": "custom"}` itself.
+ */
+TAMGA_API TamgaErrorCode tamga_client_activate_machine_hw(
+    TamgaClient *client, const char *license_id, const tamga_hw_fingerprint *fingerprint,
+    const char *options_json, const char *scope_json, bool auto_delete_on_overage,
+    TamgaResponse **out_response);
 
 /**
  * `GET /machines` -- the machine collection, filtered and OFFSET-paginated.
@@ -2485,6 +2841,11 @@ TAMGA_API TamgaErrorCode tamga_client_find_machine_by_fingerprint(TamgaClient *c
  * tamga_response_json() on a tamga_client_create_machine() failure.
  *
  * Needs `machine.read` on top of what tamga_client_activate_machine() needs.
+ *
+ * Like tamga_client_activate_machine() since 1.6.0, it records
+ * `metadata.fingerprint = {"scheme": "custom"}` and refuses a caller's own
+ * `metadata.fingerprint` (`TAMGA_ERR_HW_RESERVED_METADATA_KEY`) before any
+ * request is made.
  */
 TAMGA_API TamgaErrorCode tamga_client_activate_machine_idempotent(
     TamgaClient *client, const char *license_id, const char *fingerprint, const char *options_json,

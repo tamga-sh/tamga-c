@@ -90,6 +90,65 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure -C Release
 
+      # Hardware fingerprint detection against the real machine this runner
+      # is. A runner is an unprivileged process in a VM, so "nothing usable,
+      # with a reason for every source" is as valid as a value: the script
+      # fails on a crash, an unstable result or a malformed line, not on the
+      # absence of a hardware id. Runs on all three operating systems because
+      # each has its own native reader (Win32, IOKit, sysfs).
+      # Windows runner VMs vary: some disk descriptors carry no serial, so
+      # boot-disk-serial is not asserted to read there. This test makes the same two
+      # native calls itself and requires either a fingerprint equal to one recomputed
+      # from the descriptor's own bytes, or the reason those bytes call for. It prints
+      # numbers only (no serial, no hash), so the log shows what each runner had.
+      - name: Windows boot-disk-serial, checked against the descriptor
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -eu
+          EXE=$(find build -name 'test_unit_hw_windows_disk.exe' | head -1)
+          "$EXE"
+
+      - name: Hardware fingerprint smoke test
+        shell: bash
+        run: |
+          set -eu
+          cmake -S . -B build -DTAMGA_C_BUILD_EXAMPLES=ON
+          cmake --build build --config Release --target hardware_fingerprint
+          EXE=$(find build -name 'hardware_fingerprint' -o -name 'hardware_fingerprint.exe' | grep -E 'examples' | head -1)
+          echo "using $EXE"
+          # The example links the shared library; on Windows the DLL has to be
+          # next to the executable or on PATH to load at all.
+          DLL=$(find build -name 'tamga.dll' | head -1)
+          if [ -n "$DLL" ]; then
+            export PATH="$PWD/$(dirname "$DLL"):$PATH"
+          fi
+          # The sources that must read on each runner are the ones its CI log
+          # showed reading; every other source is printed, not asserted.
+          # Evidence: windows-latest read smbios-system-uuid, smbios-serial,
+          # permanent-mac and os-machine-id (and boot-disk-serial on the VMs whose
+          # disk descriptor carries a serial; others have none, so that one is
+          # checked structurally by test_unit_hw_windows_disk instead); macos-15 read
+          # platform-uuid and smbios-serial; ubuntu-latest read boot-disk-serial,
+          # permanent-mac and os-machine-id (its SMBIOS files are root-only, so
+          # those two report permission-denied and are not asserted).
+          case "${{ runner.os }}" in
+            Windows) EXPECTED="smbios-system-uuid smbios-serial permanent-mac os-machine-id" ;;
+            macOS) EXPECTED="platform-uuid smbios-serial" ;;
+            *) EXPECTED="boot-disk-serial permanent-mac os-machine-id" ;;
+          esac
+          sh Scripts/hw-smoke.sh "$EXE" $EXPECTED
+
+      # The feature switch on Windows. OFF drops the iphlpapi and advapi32 links
+      # and the Windows reader; it has to configure, build and pass there too, and
+      # this is the only place that proves it (the zero-dependency job is Linux).
+      - name: Hardware fingerprint switched off builds and passes (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          cmake -S . -B build-hw-off -DTAMGA_HARDWARE_FINGERPRINT=OFF -DTAMGA_WARNINGS_AS_ERRORS=ON
+          cmake --build build-hw-off --config Release
+          ctest --test-dir build-hw-off --output-on-failure -C Release
+
       # A consumer's first experience is find_package, so this actually
       # builds one rather than checking that files exist. Checking for files
       # is what let a broken export ship once already: the build tree had a
@@ -215,6 +274,18 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build-none --output-on-failure
+
+      # The feature switch. OFF has to build and pass on its own: it is the
+      # configuration for a vendor who does not want the Windows and macOS
+      # system-library links, and every source then reports
+      # not-on-this-platform instead of failing the link.
+      - name: Hardware fingerprint switched off builds and passes
+        run: |
+          cmake -S . -B build-hw-off -DCMAKE_BUILD_TYPE=Release \
+            -DTAMGA_HTTP=none -DTAMGA_HARDWARE_FINGERPRINT=OFF \
+            -DTAMGA_WARNINGS_AS_ERRORS=ON
+          cmake --build build-hw-off
+          ctest --test-dir build-hw-off --output-on-failure
 
       - name: Assert the library links against libc and nothing else
         run: |

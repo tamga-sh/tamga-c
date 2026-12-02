@@ -23,6 +23,7 @@
 #include "tamga_error.h"
 #include "tamga_mem.h"
 #include "util/buf.h"
+#include "util/hw_internal.h"
 #include "util/json.h"
 #include "util/uuid.h"
 
@@ -1063,10 +1064,26 @@ static TamgaErrorCode tamga_activate_after_create(TamgaClient *client, const cha
     return status;
 }
 
-TamgaErrorCode tamga_client_activate_machine(TamgaClient *client, const char *license_id,
-                                             const char *fingerprint, const char *options_json,
-                                             const char *scope_json, bool auto_delete_on_overage,
-                                             TamgaResponse **out_response) {
+/*
+ * The checks tamga_client_create_machine() makes before it looks at the options,
+ * in its order and with its messages. Stamping parses the options, so it runs
+ * AFTER these: a bad call gets the same error it always got, whatever the
+ * options string holds.
+ */
+TamgaErrorCode tamga_activate_precheck(TamgaClient *client, const char *license_id,
+                                       const char *fingerprint) {
+    if (client == NULL || fingerprint == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT,
+                               "client, fingerprint and out_response are required");
+    }
+    return tamga_require_uuid(license_id, "license_id");
+}
+
+TamgaErrorCode tamga_activate_machine_with_options(TamgaClient *client, const char *license_id,
+                                                   const char *fingerprint,
+                                                   const char *options_json, const char *scope_json,
+                                                   bool auto_delete_on_overage,
+                                                   TamgaResponse **out_response) {
     TamgaResponse *created = NULL;
     TamgaErrorCode status;
 
@@ -1081,6 +1098,41 @@ TamgaErrorCode tamga_client_activate_machine(TamgaClient *client, const char *li
     }
     return tamga_activate_after_create(client, license_id, scope_json, auto_delete_on_overage,
                                        created, out_response);
+}
+
+/*
+ * A plain string fingerprint is a CUSTOM one, and the activation says so:
+ * `metadata.fingerprint = {"scheme":"custom"}` is added to the creation
+ * request, and a caller whose own metadata already holds the key `fingerprint`
+ * is refused before any request is made. The signature is unchanged; the
+ * behaviour is not (a behaviour change, stated in the release notes).
+ *
+ * tamga_client_create_machine() stays the raw creation primitive and sends
+ * exactly what it is given.
+ */
+TamgaErrorCode tamga_client_activate_machine(TamgaClient *client, const char *license_id,
+                                             const char *fingerprint, const char *options_json,
+                                             const char *scope_json, bool auto_delete_on_overage,
+                                             TamgaResponse **out_response) {
+    char *stamped = NULL;
+    TamgaErrorCode status;
+
+    tamga_error_clear();
+    if (out_response != NULL) {
+        *out_response = NULL;
+    }
+    status = tamga_activate_precheck(client, license_id, fingerprint);
+    if (status != TAMGA_OK) {
+        return status;
+    }
+    status = tamga_hw_activation_options(options_json, NULL, &stamped);
+    if (status != TAMGA_OK) {
+        return status;
+    }
+    status = tamga_activate_machine_with_options(client, license_id, fingerprint, stamped,
+                                                 scope_json, auto_delete_on_overage, out_response);
+    tamga_string_free(stamped);
+    return status;
 }
 
 /* --- the machine collection, and the way out of FINGERPRINT_TAKEN --------
@@ -1305,7 +1357,7 @@ static char *tamga_conflict_machine_id(const TamgaResponse *created, TamgaErrorC
     return copy;
 }
 
-TamgaErrorCode tamga_client_activate_machine_idempotent(
+static TamgaErrorCode tamga_activate_idempotent_stamped(
     TamgaClient *client, const char *license_id, const char *fingerprint, const char *options_json,
     const char *scope_json, bool auto_delete_on_overage, TamgaResponse **out_response) {
     TamgaResponse *created = NULL;
@@ -1424,6 +1476,32 @@ TamgaErrorCode tamga_client_activate_machine_idempotent(
      */
     tamga_string_free(existing_id);
     return tamga_client_validate_by_id(client, license_id, scope_json, false, NULL, out_response);
+}
+
+/* Stamps `metadata.fingerprint = {"scheme":"custom"}` exactly as
+ * tamga_client_activate_machine() does -- see the comment there. */
+TamgaErrorCode tamga_client_activate_machine_idempotent(
+    TamgaClient *client, const char *license_id, const char *fingerprint, const char *options_json,
+    const char *scope_json, bool auto_delete_on_overage, TamgaResponse **out_response) {
+    char *stamped = NULL;
+    TamgaErrorCode status;
+
+    tamga_error_clear();
+    if (out_response != NULL) {
+        *out_response = NULL;
+    }
+    status = tamga_activate_precheck(client, license_id, fingerprint);
+    if (status != TAMGA_OK) {
+        return status;
+    }
+    status = tamga_hw_activation_options(options_json, NULL, &stamped);
+    if (status != TAMGA_OK) {
+        return status;
+    }
+    status = tamga_activate_idempotent_stamped(client, license_id, fingerprint, stamped, scope_json,
+                                               auto_delete_on_overage, out_response);
+    tamga_string_free(stamped);
+    return status;
 }
 
 static TamgaErrorCode tamga_machine_action(TamgaClient *client, const char *machine_id,

@@ -23,3 +23,7 @@ tamga_add_example(checkout_and_verify  checkout_and_verify.c)
 
 # The README's "Secure integration checklist", as one program.
 tamga_add_example(secure_integration   secure_integration.c)
+
+# Hardware fingerprint detection. Prints only `<hex> <source label>`, so two
+# SDKs' output on one machine can be diffed. Needs no transport.
+tamga_add_example(hardware_fingerprint hardware_fingerprint.c)

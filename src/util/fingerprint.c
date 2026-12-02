@@ -100,7 +100,9 @@ static void tamga_fp_free_all(TamgaFpComponent *components, size_t count) {
         return;
     }
     for (i = 0u; i < count; i++) {
-        tamga_free(components[i].text);
+        /* Wiped: a component can hold a hardware identifier (see
+         * util/hardware_fingerprint.c), and freed heap is not cleared. */
+        tamga_secure_free(components[i].text, components[i].len + 1u);
     }
     tamga_free(components);
 }

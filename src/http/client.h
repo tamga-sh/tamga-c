@@ -198,4 +198,20 @@ TAMGA_NODISCARD TamgaErrorCode tamga_client_send_scoped(TamgaClient *client, Tam
                                                         const char *otp, bool json_api_body,
                                                         TamgaResponse **out_response);
 
+/* The argument checks that come before any parsing of the options; see endpoints.c. */
+TAMGA_NODISCARD TamgaErrorCode tamga_activate_precheck(TamgaClient *client, const char *license_id,
+                                                       const char *fingerprint);
+
+/*
+ * Creates a machine with `options_json` EXACTLY as given and validates the
+ * licence, with the rollback rules of tamga_client_activate_machine(). That
+ * function and tamga_client_activate_machine_hw() call it after stamping
+ * `metadata.fingerprint`; it stamps nothing itself.
+ */
+TamgaErrorCode tamga_activate_machine_with_options(TamgaClient *client, const char *license_id,
+                                                   const char *fingerprint,
+                                                   const char *options_json, const char *scope_json,
+                                                   bool auto_delete_on_overage,
+                                                   TamgaResponse **out_response);
+
 #endif /* TAMGA_HTTP_CLIENT_H */

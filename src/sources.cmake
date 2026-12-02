@@ -22,6 +22,13 @@ set(TAMGA_SOURCES
     src/util/json_parse.c
     src/util/json_write.c
     src/util/fingerprint.c
+    src/util/hardware_fingerprint.c
+    src/util/hw_metadata.c
+    src/util/hw_normalise.c
+    src/util/hw_udev.c
+    src/util/hw_smbios.c
+    src/util/hw_winbuf.c
+    src/util/hw_linux.c
 
     # --- crypto: hashes, MAC, KDF ------------------------------------
     src/crypto/ct.c
@@ -63,6 +70,18 @@ set(TAMGA_SOURCES
     src/http/response_signature.c
     src/models/validation.c
     src/http/endpoints.c
+    src/http/hardware_endpoints.c
 )
+
+# The Windows and macOS readers call native APIs, so they are compiled only on
+# their own OS and only when the feature is on. (hw_linux.c is listed above:
+# it is plain POSIX file reads and its tests run against a fake tree anywhere.)
+if(TAMGA_HARDWARE_FINGERPRINT)
+    if(WIN32)
+        list(APPEND TAMGA_SOURCES src/util/hw_windows.c)
+    elseif(TAMGA_HW_MACOS)
+        list(APPEND TAMGA_SOURCES src/util/hw_macos.c)
+    endif()
+endif()
 
 list(TRANSFORM TAMGA_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")

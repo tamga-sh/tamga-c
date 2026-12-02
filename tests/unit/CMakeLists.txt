@@ -17,6 +17,42 @@ tamga_add_test(test_unit_rsa     rsa_test.c)
 tamga_add_test(test_unit_ecdsa   ecdsa_test.c)
 tamga_add_test(test_unit_signing_key signing_key_test.c)
 tamga_add_test(test_unit_fingerprint fingerprint_test.c)
+tamga_add_test(test_unit_hw_detect hw_detect_test.c)
+tamga_add_test(test_unit_hw_metadata hw_metadata_test.c)
+tamga_add_test(test_unit_hw_smbios hw_smbios_test.c)
+tamga_add_test(test_unit_hw_vectors hw_vectors_test.c)
+
+# Whitebox: the Linux reader against the failing allocator, one allocation at a time. It
+# compiles only the reader and the parsers it needs, never libtamga (the allocator double
+# would define tamga_malloc twice); hw_linux.c gets its feature macro from the helper.
+tamga_add_whitebox_test(test_unit_hw_linux_oom hw_linux_oom_test.c
+    DEPS ${CMAKE_SOURCE_DIR}/src/util/hw_linux.c
+         ${CMAKE_SOURCE_DIR}/src/util/hw_normalise.c
+         ${CMAKE_SOURCE_DIR}/src/util/hw_udev.c
+         ${CMAKE_SOURCE_DIR}/src/util/buf.c
+         ${CMAKE_SOURCE_DIR}/src/tamga_error.c
+         ${CMAKE_SOURCE_DIR}/tests/support/failing_alloc.c)
+tamga_configure_hardware(test_unit_hw_linux_oom)
+target_compile_definitions(test_unit_hw_linux_oom PRIVATE _XOPEN_SOURCE=700)
+if(APPLE)
+    target_compile_definitions(test_unit_hw_linux_oom PRIVATE _DARWIN_C_SOURCE)
+endif()
+
+# Windows only: boot-disk-serial against the real machine's disk descriptor.
+tamga_add_test(test_unit_hw_windows_disk hw_windows_disk_test.c)
+if(WIN32 AND TAMGA_HARDWARE_FINGERPRINT)
+    target_compile_definitions(test_unit_hw_windows_disk PRIVATE TAMGA_TEST_WINDOWS_DISK=1)
+endif()
+tamga_add_test(test_unit_hw_redaction hw_redaction_test.c)
+
+# The fake-tree test needs symlink, mkdtemp and lstat, which glibc hides under a
+# strict -std=c11 (the same reason hw_linux.c gets this definition).
+tamga_add_test(test_unit_hw_linux_tree hw_linux_tree_test.c)
+target_compile_definitions(test_unit_hw_linux_tree PRIVATE _XOPEN_SOURCE=700)
+if(APPLE)
+    # Apple declares mkdtemp only at its full feature level.
+    target_compile_definitions(test_unit_hw_linux_tree PRIVATE _DARWIN_C_SOURCE)
+endif()
 
 # Whitebox: the component comparator is static, and its two most dangerous
 # properties -- unsigned byte order and the prefix tiebreak -- are unreachable
@@ -40,5 +76,6 @@ list(FILTER TAMGA_ALLOC_FAILURE_SOURCES EXCLUDE REGEX "src/tamga_mem\\.c$")
 tamga_add_whitebox_test(test_unit_alloc_failure alloc_failure_test.c
     DEPS ${TAMGA_ALLOC_FAILURE_SOURCES} ${CMAKE_SOURCE_DIR}/tests/support/failing_alloc.c)
 tamga_configure_http(test_unit_alloc_failure)
+tamga_configure_hardware(test_unit_alloc_failure)
 tamga_add_test(test_unit_api     api_test.c)
 tamga_add_test(test_unit_docs    docs_test.c)

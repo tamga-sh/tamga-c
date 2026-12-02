@@ -74,6 +74,64 @@ _Static_assert(TAMGA_ERR_SECRET_KEY_MISSING == 42, "appended ABI value changed")
  */
 _Static_assert(TAMGA_ERR_METER_LIMIT_EXCEEDED == 43, "appended ABI value changed");
 
+/*
+ * The hardware-fingerprint block, appended in 1.6.0 after the proof block
+ * (which ends at TAMGA_ERR_PROOF_MISMATCH == 59). Both ends pinned, for the
+ * same reason every block above pins its ends.
+ */
+_Static_assert(TAMGA_ERR_PROOF_MISMATCH == 59, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_HW_INVALID_NAMESPACE == 60, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_HW_NO_USABLE_SOURCE == 61, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_HW_INVALID_OPTIONS == 62, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_HW_RESERVED_METADATA_KEY == 63, "appended ABI value changed");
+
+/*
+ * The source, strength and reason numbers are wire-adjacent: the labels are the
+ * contract, but a binary compiled against an older header passes these numbers
+ * across the ABI.
+ */
+_Static_assert(TAMGA_HW_SOURCE_SMBIOS_SYSTEM_UUID == 1, "appended ABI value changed");
+_Static_assert(TAMGA_HW_SOURCE_OS_MACHINE_ID == 6, "appended ABI value changed");
+_Static_assert(TAMGA_HW_STRENGTH_HARDWARE == 1, "appended ABI value changed");
+_Static_assert(TAMGA_HW_STRENGTH_OS_INSTALL == 3, "appended ABI value changed");
+_Static_assert(TAMGA_HW_REASON_NOT_ON_THIS_PLATFORM == 1, "appended ABI value changed");
+_Static_assert(TAMGA_HW_REASON_IO_ERROR == 5, "appended ABI value changed");
+_Static_assert(TAMGA_HW_MAX_SOURCES == 6, "the report array is sized by this");
+_Static_assert(TAMGA_HW_REASON_NONE == 0, "appended ABI value changed");
+
+/*
+ * The layout of the three structs the library WRITES into the caller's memory (and
+ * of the options it reads), pinned for the 64-bit ABIs: a field added, moved or
+ * resized changes what an already-built binary means. `struct_size` is first so
+ * that a later library can tell a smaller, older struct from its own, and the
+ * reserved bytes are the room to grow into. On 32-bit targets only the
+ * size-independent relations hold, so only those are asserted there.
+ */
+_Static_assert(offsetof(tamga_hw_options, struct_size) == 0, "struct_size comes first");
+_Static_assert(offsetof(tamga_hw_report, struct_size) == 0, "struct_size comes first");
+_Static_assert(offsetof(tamga_hw_fingerprint, struct_size) == 0, "struct_size comes first");
+_Static_assert(offsetof(tamga_hw_fingerprint, value) == sizeof(size_t),
+               "value follows struct_size");
+_Static_assert(sizeof(((tamga_hw_fingerprint *)0)->value) == TAMGA_FINGERPRINT_SIZE,
+               "the value holds a fingerprint and its NUL");
+_Static_assert(sizeof(((tamga_hw_fingerprint *)0)->binding) == 8, "the binding is 8 bytes");
+_Static_assert(sizeof(((tamga_hw_fingerprint *)0)->reserved) == 32, "32 reserved bytes");
+_Static_assert(sizeof(((tamga_hw_report *)0)->reserved) == 32, "32 reserved bytes");
+_Static_assert(sizeof(((tamga_hw_report *)0)->attempts) ==
+                   TAMGA_HW_MAX_SOURCES * sizeof(tamga_hw_attempt),
+               "one attempt per source");
+_Static_assert(sizeof(void *) != 8 || sizeof(tamga_hw_attempt) == 12, "tamga_hw_attempt layout");
+_Static_assert(sizeof(void *) != 8 || sizeof(tamga_hw_options) == 32, "tamga_hw_options layout");
+_Static_assert(sizeof(void *) != 8 || sizeof(tamga_hw_report) == 120, "tamga_hw_report layout");
+_Static_assert(sizeof(void *) != 8 || offsetof(tamga_hw_report, attempts) == 16,
+               "tamga_hw_report layout");
+_Static_assert(sizeof(void *) != 8 || sizeof(tamga_hw_fingerprint) == 128,
+               "tamga_hw_fingerprint layout");
+_Static_assert(sizeof(void *) != 8 || offsetof(tamga_hw_fingerprint, source) == 76,
+               "tamga_hw_fingerprint layout");
+_Static_assert(sizeof(void *) != 8 || offsetof(tamga_hw_fingerprint, binding) == 84,
+               "tamga_hw_fingerprint layout");
+
 /* --- the fingerprint shape ---------------------------------------------- */
 /*
  * 64 hex characters, being the whole SHA-256 digest -- unlike a `kid`, which
@@ -142,6 +200,21 @@ int main(void) {
         (AnyFn)tamga_signing_key_set_count,
         (AnyFn)tamga_license_file_verify_with_key_set,
         (AnyFn)tamga_machine_file_verify_with_key_set,
+        /* Appended in 1.6.0: hardware fingerprint detection. */
+        (AnyFn)tamga_hw_options_init,
+        (AnyFn)tamga_hw_fingerprint_init,
+        (AnyFn)tamga_hw_report_init,
+        (AnyFn)tamga_hw_fingerprint_detect,
+        (AnyFn)tamga_hw_source_label,
+        (AnyFn)tamga_hw_source_from_label,
+        (AnyFn)tamga_hw_source_strength,
+        (AnyFn)tamga_hw_strength_label,
+        (AnyFn)tamga_hw_reason_label,
+        (AnyFn)tamga_hw_fingerprint_describe,
+        (AnyFn)tamga_hw_report_describe,
+        (AnyFn)tamga_hw_activation_options,
+        (AnyFn)tamga_client_detect_fingerprint,
+        (AnyFn)tamga_client_activate_machine_hw,
     };
     size_t i;
     int failures = 0;

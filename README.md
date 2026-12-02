@@ -28,6 +28,7 @@ HTTP half needs a transport, which is either an operating-system component
 - check in, and check out `.lic` and machine files
 - register, activate, heartbeat, read, update and delete machines
 - re-activate a machine that already holds a seat, without an error
+- detect a hardware fingerprint for this machine, with no process spawned
 - read a licence, and the policy behind it
 - generate an offline proof
 - register, list and dispose of components and processes
@@ -297,6 +298,7 @@ the whole term. If you want a bounded offline period, pass a `ttl` to
 | `TAMGA_BUILD_SHARED` | `ON` | Build the shared library alongside the static one |
 | `TAMGA_C_BUILD_TESTS` | `ON` | Build the test suites |
 | `TAMGA_C_BUILD_EXAMPLES` | `OFF` | Build `examples/` |
+| `TAMGA_HARDWARE_FINGERPRINT` | `ON` | Compile the platform readers behind `tamga_hw_fingerprint_detect()`; `OFF` drops the Windows and macOS system-library links |
 | `TAMGA_WARNINGS_AS_ERRORS` | `OFF` | Promote compiler warnings to errors |
 | `TAMGA_C_ENABLE_ASAN` | `OFF` | AddressSanitizer + UndefinedBehaviorSanitizer |
 | `TAMGA_C_ENABLE_COVERAGE` | `OFF` | Source-based coverage instrumentation |
@@ -305,7 +307,10 @@ the whole term. If you want a bounded offline period, pass a `ttl` to
 `auto` picks WinHTTP on Windows and libcurl elsewhere when it is found, and
 falls back to no backend with a message rather than failing the build.
 
-None of these options add a dependency to the library. The one thing a
+`TAMGA_HARDWARE_FINGERPRINT` links `iphlpapi` and `advapi32` on Windows and the
+IOKit and CoreFoundation frameworks on macOS (all of them part of the OS); with
+it `OFF` the functions are still there and every source reports
+`not-on-this-platform`. None of these options add a dependency to the library. The one thing a
 *contributor* needs beyond a C compiler and CMake is the pinned style and
 static-analysis tooling, which CI uses at exactly these versions:
 
@@ -638,11 +643,11 @@ if (tamga_fingerprint_compute(labels, values, 2, &fp) == TAMGA_OK) {
 }
 ```
 
-It deliberately does **not** read hardware identifiers, and will not grow the
-ability to. What identifies a machine is a product decision — a cloned VM
-template shares them, a container has none, a replaced motherboard changes them
-— and no default is right for both a desktop application and a Kubernetes
-sidecar. Values are also **not** Unicode-normalised: NFC would mean a
+`tamga_fingerprint_compute()` itself deliberately does **not** read hardware
+identifiers: it hashes the components you chose, and stays the way to send a
+custom fingerprint (a Kubernetes deployment id, a per-user id). Reading the
+machine is a separate call, [Machine fingerprints](#machine-fingerprints) below.
+Values are also **not** Unicode-normalised: NFC would mean a
 dependency, and a rule the eight SDKs cannot implement identically would give
 one machine two fingerprints depending on which SDK the app was written in.
 Normalise before calling if your values can arrive in more than one form. And
@@ -776,6 +781,170 @@ handle must not be used from two threads at once without your own
 synchronisation.
 
 ---
+
+## Machine fingerprints
+
+A fingerprint is the string that tells the server which machine is activating.
+Most vendors pick it themselves, and the common pick is an OS-install id
+(`/etc/machine-id`, Windows `MachineGuid`) -- which a plain disk image copies.
+A cloned machine then has the same fingerprint as the original: one seat, and a
+cached machine file that keeps working offline until its `exp`.
+
+`tamga_hw_fingerprint_detect()` reads **one hardware identifier** instead and
+returns its namespaced SHA-256, together with where it came from.
+
+```c
+tamga_hw_fingerprint fp;
+tamga_hw_report report;
+tamga_hw_fingerprint_init(&fp);   /* sets struct_size: the library writes at most that much */
+tamga_hw_report_init(&report);
+
+/* `account_uuid` is the account UUID, lowercase and hyphenated. */
+TamgaErrorCode status = tamga_hw_fingerprint_detect(account_uuid, NULL, &fp, &report);
+if (status == TAMGA_OK) {
+    /* fp.value: 64 hex characters.  fp.source / fp.strength: where it came from. */
+    status = tamga_client_activate_machine_hw(client, license_id, &fp, NULL, NULL, true,
+                                              &response);
+} else if (status == TAMGA_ERR_HW_NO_USABLE_SOURCE) {
+    char why[320];
+    tamga_hw_report_describe(&report, why, sizeof(why)); /* "boot-disk-serial: missing; ..." */
+}
+```
+
+`tamga_client_detect_fingerprint(client, ...)` does the same with the client's
+account id, and `tamga_client_activate_machine_hw()` sends the value and
+records how it was made in the machine's `metadata.fingerprint`
+(`{"scheme":"tamga-hw-v1","source":"boot-disk-serial","strength":"hardware"}`).
+The server only *flags* a fingerprint below the policy's minimum strength; it
+never refuses one.
+
+**Behaviour change in 1.6.0 for the existing activation calls.** The signature
+of `tamga_client_activate_machine()` (and of
+`tamga_client_activate_machine_idempotent()`) is unchanged, but a plain string
+fingerprint is now recorded as a custom one: the creation request carries
+`metadata.fingerprint = {"scheme":"custom"}`. `metadata.fingerprint` is
+reserved, so a caller whose own `options_json` already holds that key (any
+value, `null` included) is refused with `TAMGA_ERR_HW_RESERVED_METADATA_KEY`,
+before any request is made, instead of being overwritten or dropped. Other
+metadata keys pass through unchanged, a `metadata` that is neither an object nor
+`null` is refused up front (`TAMGA_ERR_INVALID_JSON`) and `"metadata": null` counts
+as no metadata. `tamga_client_create_machine()` is the raw
+call and sends exactly what it is given. `tamga_hw_activation_options()` builds
+the same options for callers who assemble the request themselves.
+
+**Hardware or custom?** Use detection for an application installed on a
+machine a person or a company owns. Use `tamga_fingerprint_compute()` with a
+deployment id for containers, Kubernetes, auto-scaling groups, CI runners and
+per-user licensing: a container sees no disk serial, and a pod that moves to
+another node must keep its identity. Detection does not fall back to an
+OS-install id for you.
+
+**Sources.** One source per fingerprint, never a hash of several, so replacing
+a network card does not cost a seat.
+
+| Label | Strength | Where | Needs root (research, see below) |
+|---|---|---|---|
+| `smbios-system-uuid` | `hardware` | Windows (default), Linux (pinned only) | Linux: yes |
+| `smbios-serial` | `hardware` | Windows, macOS, Linux (pinned only) | Linux: yes |
+| `platform-uuid` | `hardware` | macOS | no |
+| `boot-disk-serial` | `hardware` | Linux, Windows | no |
+| `permanent-mac` | `hardware-weak` | Linux, Windows | no |
+| `os-machine-id` | `os-install` | Linux, Windows | no |
+
+*Research, not a guarantee.* The "needs root" column and every statement here
+about what is readable without administrator rights come from the plan's research
+(2026-12-02: one VMware Ubuntu 24.04 host as an unprivileged user and in a
+container, plus Microsoft's and Apple's documentation for Windows and macOS). A
+particular kernel, hypervisor or hardening profile can differ, so treat them as
+what to expect and read `report` for what a given machine did. On the first real
+CI runs, macos-15 read both its sources, a hosted Windows VM read the SMBIOS
+UUID and serial, the MAC and the machine id (and the disk serial on the VMs whose
+disk descriptor carries one: some have none, and the source is then `missing`),
+and an unprivileged Linux runner read the disk serial, the MAC and the machine id,
+with the SMBIOS serial refused as root-only.
+
+The default order is: Windows `smbios-system-uuid`, `smbios-serial`,
+`boot-disk-serial`, `permanent-mac`; macOS `platform-uuid`, `smbios-serial`;
+Linux `boot-disk-serial`, `permanent-mac`. Every source reports why it was
+skipped (`not-on-this-platform`, `permission-denied`, `missing`, `placeholder`,
+`io-error`), and `permanent-mac` is `hardware-weak` because it changes with the
+card. On Windows a virtual Ethernet adapter (Hyper-V, VMware, TAP) reports the
+same adapter type as a real one and **may be the one selected**, which is one
+more reason `permanent-mac` is `hardware-weak`. An unprivileged process in a VM
+often has only a MAC: the disk has no serial and `product_uuid` is root-only.
+That shows up as `permanent-mac`, or as `TAMGA_ERR_HW_NO_USABLE_SOURCE` -- never
+as a silent fallback. A platform with no hardware source at all (anything but
+Windows, macOS and Linux) gives `TAMGA_ERR_HW_NO_USABLE_SOURCE` with an empty
+report and the reason `not-on-this-platform`.
+
+**Root Linux services** can pin the SMBIOS UUID. The default order never uses
+it, because a default that depended on privilege would give a root run and a
+user run different fingerprints:
+
+```c
+tamga_hw_source pin[] = {TAMGA_HW_SOURCE_SMBIOS_SYSTEM_UUID};
+tamga_hw_options options;
+tamga_hw_options_init(&options);
+options.sources = pin;
+options.source_count = 1;
+```
+
+**Pin what you activated with.** Store `tamga_hw_source_label(fp.source)` in
+your configuration on first activation and detect with that source pinned from
+then on (`tamga_hw_source_from_label()` turns it back into a value). That stops a
+later source switch -- a disk that gains a serial -- from changing the
+fingerprint, and it does not weaken clone resistance: the value is re-read from
+the hardware every time.
+
+**OS-install ids are refused by default**, because a disk image copies them.
+Set `options.allow_os_install_ids = true` to accept one; the result then says
+`os-machine-id` / `os-install`. A pin is checked before anything is read, and
+`TAMGA_ERR_HW_INVALID_OPTIONS` is the answer for an empty pin list, a repeated
+or unknown source, and `os-machine-id` pinned without the opt-in -- an error,
+not a quiet skip, so a saved `os-machine-id` label needs the opt-in again. A
+namespace that is not a lowercase hyphenated UUID is
+`TAMGA_ERR_HW_INVALID_NAMESPACE` (an uppercase UUID included; it is refused, not
+lowercased for you), and is checked first.
+
+**Adopting detection on an installed base.** Nothing in 1.6.0 changes a
+fingerprint that is already registered: the server stores the string exactly as
+before, and `tamga_fingerprint_compute()` is unchanged. The one way to break an
+existing activation is to start sending a *different value* for a machine that
+is already activated -- the server then sees a new machine and takes a second
+seat, and `MACHINE_LIMIT_EXCEEDED` follows on a full licence.
+
+1. **Existing installs keep their stored fingerprint.** Do not replace it with
+   `tamga_hw_fingerprint_detect()` output on upgrade. Persist the fingerprint you
+   activated with, and reuse it.
+2. **Use detection for new activations only.** Existing activations are
+   unaffected by definition.
+3. **If you must migrate an installed base** (for example to close the cloning
+   hole for machines already in the field), activate the new fingerprint first
+   and delete the old machine after it succeeds, so the licence never drops to
+   zero seats. This briefly needs one free seat: raise the overage allowance or
+   release a seat beforehand.
+4. **This library never rewrites or upgrades a fingerprint for you**, and
+   `tamga_hw_fingerprint_detect()` never reads a stored one. The fingerprint is
+   always your explicit input.
+
+**Offline caveat.** A cloned machine can keep running on a cached machine file
+until its `exp`, whatever the fingerprint was. Ask for a bounded `ttl` when you
+check a file out (seven to thirty days is typical).
+
+**The call blocks** for a few milliseconds (file reads, or Win32 and IOKit
+calls) and has no shared state, so it is safe from any thread. Do not call it on
+a UI thread or an event loop.
+
+**Privacy.** Only a namespaced hash leaves the machine. The namespace is the
+account UUID, so one machine has the same fingerprint across one vendor's
+products and a different one across vendors. Raw serials, UUIDs and MACs are
+never logged, never part of a message or a report, wiped from memory after
+hashing, and never written to disk. Nothing is executed: no `wmic`, `ioreg`,
+`dmidecode` or shell, and no `PATH` lookup.
+
+A patched binary can still send any string; detection protects against casual
+imaging and cloning and against integration mistakes. `examples/hardware_fingerprint.c`
+prints `<fingerprint hex> <source label>` for the machine it runs on.
 
 ## Compatibility
 

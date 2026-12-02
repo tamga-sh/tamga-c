@@ -8,3 +8,4 @@
 tamga_add_test(test_http_client    client_test.c)
 tamga_add_test(test_http_endpoints endpoints_test.c)
 tamga_add_test(test_http_hardening hardening_online_test.c)
+tamga_add_test(test_http_hardware hardware_endpoints_test.c)

@@ -48,3 +48,21 @@ cp tests/fuzz/corpus/license_file/* /tmp/tamga-corpus/license_file/
 
 Add a seed whenever a new format, algorithm or envelope variant appears. A
 crash reproducer belongs here too, named for the fix that resolved it.
+
+## smbios
+
+Not a file fixture but the shared vectors, converted to bytes: one seed per case
+of `tests/fixtures/hardware-fingerprint/smbios.json` (named `table_<case>.bin`:
+the version's major and minor bytes, then the structure table -- the layout
+`fuzz_smbios` reads) and one per case of `smbios-raw.json` (`raw_<case>.bin`:
+the whole `RawSMBIOSData` buffer, which the same harness feeds to the header
+split). They are the truncations, bad indices and unterminated string sets the
+walker has to survive, so the fuzzer starts inside the format and at its edges.
+
+## hw_parsers
+
+The same vectors for the other byte parsers, one seed per case, the first byte
+choosing the parser (`fuzz_hw_parsers` reads it): `udev_*` from `linux-udev.json`,
+`descriptor_*` and `extents_*` from `windows-buffers.json`, `norm_*` from
+`normalise.json` (every kind, all five normalisers run on each), `uuidbytes_*`
+(two version bytes, then the 16 UUID bytes), and a few registry GUIDs as UTF-16.
