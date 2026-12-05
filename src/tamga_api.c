@@ -29,6 +29,7 @@
 #include "checkout/verify_options.h"
 #include "crypto/hkdf.h"
 #include "crypto/sha256.h"
+#include "models/fingerprint_strength.h"
 #include "proof.h"
 #include "tamga_error.h"
 #include "tamga_mem.h"
@@ -642,6 +643,37 @@ const char *tamga_machine_file_environment_id(const struct TamgaMachineFile *han
 
 const char *tamga_machine_file_fingerprint(const struct TamgaMachineFile *handle) {
     return tamga_file_attribute_string((handle == NULL) ? NULL : handle->payload, "fingerprint");
+}
+
+/* The four provenance attributes tamga-api 0.5.2 added to a machine. A file
+ * issued before it omits them, and each accessor then answers its older-server
+ * default; they are signed with the rest of the payload, never re-derived. */
+static const TamgaJson *tamga_machine_file_attributes(const struct TamgaMachineFile *handle) {
+    return (handle == NULL) ? NULL : tamga_payload_attributes(handle->payload);
+}
+
+const char *tamga_machine_file_fingerprint_scheme(const struct TamgaMachineFile *handle) {
+    return tamga_machine_attr_fingerprint_scheme(tamga_machine_file_attributes(handle));
+}
+
+const char *tamga_machine_file_fingerprint_source(const struct TamgaMachineFile *handle) {
+    return tamga_machine_attr_fingerprint_source(tamga_machine_file_attributes(handle));
+}
+
+const char *tamga_machine_file_fingerprint_strength(const struct TamgaMachineFile *handle) {
+    if (handle == NULL) {
+        return NULL;
+    }
+    return tamga_machine_attr_fingerprint_strength(tamga_machine_file_attributes(handle));
+}
+
+TamgaFingerprintStrength
+tamga_machine_file_fingerprint_strength_enum(const struct TamgaMachineFile *handle) {
+    return tamga_fingerprint_strength_parse(tamga_machine_file_fingerprint_strength(handle));
+}
+
+bool tamga_machine_file_fingerprint_below_minimum(const struct TamgaMachineFile *handle) {
+    return tamga_machine_attr_fingerprint_below_minimum(tamga_machine_file_attributes(handle));
 }
 
 bool tamga_machine_file_issued_at(const struct TamgaMachineFile *handle, int64_t *out) {

@@ -927,6 +927,58 @@ seat, and `MACHINE_LIMIT_EXCEEDED` follows on a full licence.
    `tamga_hw_fingerprint_detect()` never reads a stored one. The fingerprint is
    always your explicit input.
 
+### Reading how the server rated a fingerprint
+
+The server records what the activation reported and rates the fingerprint
+**itself**, from the source label alone, so a patched client cannot talk its way
+up. Read the rating back off any machine response:
+
+```c
+TamgaResponse *machine = NULL;
+if (tamga_client_get_machine(client, machine_id, &machine) == TAMGA_OK) {
+    /* "tamga-hw-v1" / "custom" / NULL, the source label, then the server's rating. */
+    const char *scheme   = tamga_response_machine_fingerprint_scheme_at(machine, 0);
+    const char *source   = tamga_response_machine_fingerprint_source_at(machine, 0);
+    const char *strength = tamga_response_machine_fingerprint_strength_at(machine, 0);
+    if (tamga_response_machine_fingerprint_below_minimum_at(machine, 0)) {
+        /* The policy asked for a stronger fingerprint than this machine has.
+         * Warn-only: the machine is still activated and validates. */
+    }
+}
+tamga_response_free(machine);
+
+/* The weak machines of one licence, whatever their policy says. */
+const TamgaFingerprintStrength weak[] = {
+    TAMGA_FINGERPRINT_STRENGTH_HARDWARE_WEAK, TAMGA_FINGERPRINT_STRENGTH_OS_INSTALL,
+    TAMGA_FINGERPRINT_STRENGTH_CUSTOM,        TAMGA_FINGERPRINT_STRENGTH_UNREPORTED,
+};
+TamgaListMachinesOptions options;
+tamga_list_machines_options_init(&options);   /* sets struct_size */
+options.license_id = license_id;
+options.fingerprint_strengths = weak;
+options.fingerprint_strength_count = 4;
+TamgaResponse *page = NULL;
+tamga_client_list_machines_ex(client, &options, &page);  /* one comma-separated filter */
+```
+
+The levels are `HARDWARE`, `HARDWARE_WEAK`, `OS_INSTALL`, `CUSTOM` and
+`UNREPORTED` (`TamgaFingerprintStrength`), plus `TAMGA_FINGERPRINT_STRENGTH_UNKNOWN`
+for a level a newer server adds. An unknown level never makes a machine or a
+policy unreadable, and the `..._strength_at()` accessor still returns its wire
+string. There is no ordering between levels on purpose: `fingerprint_below_minimum`
+is the server's verdict. This is the server's rating, not `tamga_hw_strength`, the
+lower-case label this library *claims* in `metadata.fingerprint`, which the server
+ignores.
+
+A policy's weakest accepted level is
+`tamga_response_policy_fingerprint_min_strength()` on a policy response (NULL, or
+`false` from the `_enum` form, means no minimum). A machine created before the
+server tracked this, and every response from an older server, reads as `UNREPORTED`
+with no scheme and no source. A verified `.mach` file carries the same four
+attributes when the server that issued it knew them (`tamga_machine_file_fingerprint_strength()`
+and friends); adding them changes nothing about what verifies, because the
+signature covers the payload's raw bytes.
+
 **Offline caveat.** A cloned machine can keep running on a cached machine file
 until its `exp`, whatever the fingerprint was. Ask for a bounded `ttl` when you
 check a file out (seven to thirty days is typical).

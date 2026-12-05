@@ -214,6 +214,19 @@ machine_plain("mach_no_policy_id.mach", machine_payload(attrs={"policy_id": ...}
 machine_plain(
     "mach_no_ids_file_expired.mach", machine_payload(attrs={"license_id": ..., "policy_id": ...}, meta={"exp": IAT + 1000})
 )
+# tamga-api 0.5.2 provenance attributes: present, and a strength level a newer
+# server might add. mach_plain.mach above is the file WITHOUT them.
+PROVENANCE = {
+    "fingerprint_scheme": "tamga-hw-v1",
+    "fingerprint_source": "permanent-mac",
+    "fingerprint_strength": "HARDWARE_WEAK",
+    "fingerprint_below_minimum": True,
+}
+machine_plain("mach_fingerprint_provenance.mach", machine_payload(attrs=PROVENANCE))
+machine_plain(
+    "mach_fingerprint_unknown_strength.mach",
+    machine_payload(attrs={**PROVENANCE, "fingerprint_strength": "TPM_ATTESTED"}),
+)
 machine_plain("mach_no_iat.mach", machine_payload(meta={"iat": ...}))
 machine_plain("mach_no_exp.mach", machine_payload(meta={"exp": ...}))
 machine_plain("mach_future_iat.mach", machine_payload(meta={"iat": IAT + 7200}))

@@ -94,6 +94,15 @@ struct TamgaResponse {
 };
 
 /**
+ * The resource of JSON:API `type` at `index` of a response's `data`, which is
+ * either an array (a listing) or one object (read as a one-element
+ * collection). NULL for an out-of-range index, an unparseable response or a
+ * resource of another type. Borrowed from the response.
+ */
+const TamgaJson *tamga_response_typed_resource(const TamgaResponse *response, uintptr_t index,
+                                               const char *type);
+
+/**
  * Sanitises a `Tamga-Version` value the way the server does: keep
  * alphanumerics plus '.' and '-', drop everything else, then truncate to 32
  * characters. Dropping rather than replacing matters -- it is what the server
