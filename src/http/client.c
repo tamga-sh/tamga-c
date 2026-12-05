@@ -487,7 +487,7 @@ bool tamga_response_heartbeat_window_secs(const TamgaResponse *response, int64_t
  */
 
 /*
- * The entitlement resource an accessor should read at `index`.
+ * The resource of JSON:API `type` an accessor should read at `index`.
  *
  * Accepts both document shapes, exactly like tamga_response_artifact():
  * tamga_client_list_entitlements() answers a `data` array, while
@@ -495,11 +495,12 @@ bool tamga_response_heartbeat_window_secs(const TamgaResponse *response, int64_t
  * a single `data` object read as a one-element collection -- `index` 0 and
  * nothing else. `type` is checked for the same reason it is there: every
  * other single-resource response this SDK returns also has a `data` object,
- * and without the check the first entitlement accessor called on one would
- * read its attributes by name and report whatever happened to be missing as
- * an unreadable entitlement rather than as the wrong response.
+ * and without the check the first accessor called on one would read its
+ * attributes by name and report whatever happened to be missing as an
+ * unreadable resource rather than as the wrong response.
  */
-static const TamgaJson *tamga_response_entitlement(const TamgaResponse *response, uintptr_t index) {
+const TamgaJson *tamga_response_typed_resource(const TamgaResponse *response, uintptr_t index,
+                                               const char *type) {
     const TamgaJson *data;
     const TamgaJson *resource;
 
@@ -524,12 +525,16 @@ static const TamgaJson *tamga_response_entitlement(const TamgaResponse *response
         return NULL;
     }
     {
-        const char *type = tamga_json_as_string(tamga_json_object_get(resource, "type"), NULL);
-        if (type == NULL || strcmp(type, "entitlements") != 0) {
+        const char *actual = tamga_json_as_string(tamga_json_object_get(resource, "type"), NULL);
+        if (actual == NULL || strcmp(actual, type) != 0) {
             return NULL;
         }
     }
     return resource;
+}
+
+static const TamgaJson *tamga_response_entitlement(const TamgaResponse *response, uintptr_t index) {
+    return tamga_response_typed_resource(response, index, "entitlements");
 }
 
 uintptr_t tamga_response_entitlement_count(const TamgaResponse *response) {

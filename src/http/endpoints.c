@@ -19,6 +19,7 @@
 #include <string.h>
 
 #include "checkout/machine_file.h"
+#include "checkout/verify_options.h"
 #include "http/client.h"
 #include "tamga_error.h"
 #include "tamga_mem.h"
@@ -1159,9 +1160,74 @@ TamgaErrorCode tamga_client_activate_machine(TamgaClient *client, const char *li
  */
 #define TAMGA_MACHINE_LOOKUP_MAX_PAGES 10u
 
-TamgaErrorCode tamga_client_list_machines(TamgaClient *client, const char *license_id,
-                                          const char *search, uint32_t page_number,
-                                          uint32_t page_size, TamgaResponse **out_response) {
+/*
+ * `filter[fingerprint_strength]`: the requested levels as ONE comma-separated
+ * value, which is the only form the server reads (list_machines.rs). The comma
+ * is percent-encoded by tamga_query_add like any other value byte, and the
+ * server decodes it before it splits.
+ *
+ * UNKNOWN has no wire spelling, so it cannot be asked for; sending a made-up
+ * string would be refused by the server as a bad filter, and an enum value
+ * outside the declared range is a caller bug that deserves the same refusal
+ * up front. Returns TAMGA_OK with nothing appended for an empty list.
+ */
+static TamgaErrorCode tamga_machine_strength_filter(TamgaBuf *query_buf, bool *first,
+                                                    const TamgaFingerprintStrength *strengths,
+                                                    size_t count) {
+    TamgaBuf csv;
+    char *joined;
+    bool built;
+    size_t i;
+
+    if (count == 0u) {
+        return TAMGA_OK;
+    }
+    if (strengths == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT,
+                               "fingerprint_strength_count is set but fingerprint_strengths is "
+                               "NULL");
+    }
+    tamga_buf_init(&csv);
+    for (i = 0u; i < count; i++) {
+        const char *name = tamga_fingerprint_strength_name(strengths[i]);
+
+        if (strengths[i] == TAMGA_FINGERPRINT_STRENGTH_UNKNOWN ||
+            tamga_fingerprint_strength_parse(name) != strengths[i]) {
+            tamga_buf_free(&csv);
+            return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT,
+                                   "fingerprint_strengths holds a value that is not a "
+                                   "TamgaFingerprintStrength the server can be asked for");
+        }
+        if (i > 0u) {
+            tamga_buf_append_byte(&csv, ',');
+        }
+        tamga_buf_append_str(&csv, name);
+    }
+    joined = tamga_buf_detach_string(&csv, NULL);
+    tamga_buf_free(&csv);
+    if (joined == NULL) {
+        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not build the request");
+    }
+    built = tamga_query_add(query_buf, first, "filter%5Bfingerprint_strength%5D", joined);
+    tamga_string_free(joined);
+    if (!built) {
+        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not build the request");
+    }
+    return TAMGA_OK;
+}
+
+void tamga_list_machines_options_init(TamgaListMachinesOptions *options) {
+    if (options == NULL) {
+        return;
+    }
+    memset(options, 0, sizeof(*options));
+    options->struct_size = sizeof(*options);
+}
+
+TamgaErrorCode tamga_client_list_machines_ex(TamgaClient *client,
+                                             const TamgaListMachinesOptions *options,
+                                             TamgaResponse **out_response) {
+    TamgaListMachinesOptions opts;
     TamgaBuf query_buf;
     bool first = true;
     bool built = true;
@@ -1172,33 +1238,46 @@ TamgaErrorCode tamga_client_list_machines(TamgaClient *client, const char *licen
     if (client == NULL || out_response == NULL) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "client and out_response are required");
     }
-    if (license_id != NULL) {
-        status = tamga_require_uuid(license_id, "license_id");
+    tamga_list_machines_options_init(&opts);
+    if (options != NULL) {
+        size_t known;
+
+        if (!tamga_options_size_is_valid(options->struct_size,
+                                         _Alignof(TamgaListMachinesOptions))) {
+            return tamga_error_set(TAMGA_ERR_LENGTH_INVALID,
+                                   "options->struct_size is not set or is not a size this "
+                                   "library knows; call tamga_list_machines_options_init() first");
+        }
+        known = (options->struct_size < sizeof(opts)) ? options->struct_size : sizeof(opts);
+        memcpy(&opts, options, known);
+    }
+    if (opts.license_id != NULL) {
+        status = tamga_require_uuid(opts.license_id, "license_id");
         if (status != TAMGA_OK) {
             return status;
         }
     }
 
     tamga_buf_init(&query_buf);
-    if (page_number > 0u) {
-        tamga_buf_append_fmt(&query_buf, "page%%5Bnumber%%5D=%lu", (unsigned long)page_number);
+    if (opts.page_number > 0u) {
+        tamga_buf_append_fmt(&query_buf, "page%%5Bnumber%%5D=%lu", (unsigned long)opts.page_number);
         first = false;
     }
-    if (page_size > 0u) {
+    if (opts.page_size > 0u) {
         if (!first) {
             tamga_buf_append_byte(&query_buf, '&');
         }
-        tamga_buf_append_fmt(&query_buf, "page%%5Bsize%%5D=%lu", (unsigned long)page_size);
+        tamga_buf_append_fmt(&query_buf, "page%%5Bsize%%5D=%lu", (unsigned long)opts.page_size);
         first = false;
     }
-    if (license_id != NULL) {
+    if (opts.license_id != NULL) {
         char canonical[TAMGA_UUID_STRING_SIZE];
         /* tamga_require_uuid above already parsed this same string with the
          * same parser, so this cannot fail -- but it is checked rather than
          * discarded, both because GCC rejects (void) as a suppression for a
          * warn_unused_result function and because an invariant that is
          * enforced survives the earlier call being moved. */
-        if (!tamga_uuid_normalize(license_id, canonical)) {
+        if (!tamga_uuid_normalize(opts.license_id, canonical)) {
             tamga_buf_free(&query_buf);
             return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "license_id must be a UUID");
         }
@@ -1209,10 +1288,17 @@ TamgaErrorCode tamga_client_list_machines(TamgaClient *client, const char *licen
      * '%term%'), not an equality filter -- there is no `filter[fingerprint]`.
      * Anything matching an exact value has to be re-checked by the caller;
      * tamga_client_find_machine_by_fingerprint() below is that check. */
-    if (built && search != NULL) {
-        built = tamga_query_add(&query_buf, &first, "filter%5Bq%5D", search);
+    if (built && opts.search != NULL) {
+        built = tamga_query_add(&query_buf, &first, "filter%5Bq%5D", opts.search);
     }
-
+    if (built) {
+        status = tamga_machine_strength_filter(&query_buf, &first, opts.fingerprint_strengths,
+                                               opts.fingerprint_strength_count);
+        if (status != TAMGA_OK) {
+            tamga_buf_free(&query_buf);
+            return status;
+        }
+    }
     /* Detached unconditionally and checked -- see the note in tamga_list for
      * why gating on the buffer's length instead would silently send the
      * server's default page. */
@@ -1226,6 +1312,19 @@ TamgaErrorCode tamga_client_list_machines(TamgaClient *client, const char *licen
     status = tamga_client_send(client, "GET", "/machines", query, NULL, NULL, false, out_response);
     tamga_string_free(query);
     return status;
+}
+
+TamgaErrorCode tamga_client_list_machines(TamgaClient *client, const char *license_id,
+                                          const char *search, uint32_t page_number,
+                                          uint32_t page_size, TamgaResponse **out_response) {
+    TamgaListMachinesOptions options;
+
+    tamga_list_machines_options_init(&options);
+    options.license_id = license_id;
+    options.search = search;
+    options.page_number = page_number;
+    options.page_size = page_size;
+    return tamga_client_list_machines_ex(client, &options, out_response);
 }
 
 /*

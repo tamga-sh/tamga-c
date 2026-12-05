@@ -398,6 +398,36 @@ M6 found `page[after]` inert on entitlements. This is the same mistake
 available in the opposite direction — do not assume a domain paginates one
 way because most of it does.
 
+### The server rates the fingerprint; the SDK only reads the rating
+
+`tamga-api` 0.5.2 gives a machine `fingerprint_scheme`, `fingerprint_source`,
+`fingerprint_strength` and `fingerprint_below_minimum`, a policy
+`fingerprint_min_strength`, and `GET /machines` a `filter[fingerprint_strength]`
+(one comma-separated value). `TamgaFingerprintStrength` is the **server's**
+spelling (`HARDWARE`, `HARDWARE_WEAK`, `OS_INSTALL`, `CUSTOM`, `UNREPORTED`, plus
+`UNKNOWN`), not `tamga_hw_strength`, the lower-case label this SDK *claims* in
+`metadata.fingerprint` (the server ignores that claim and rates from the source).
+Do not merge the two.
+
+- There is no machine struct: the accessors read the response
+  (`tamga_response_machine_*_at`) or a verified file handle
+  (`tamga_machine_file_fingerprint_*`), both through
+  `src/models/fingerprint_strength.c`, so they decode by the same rules.
+- All four attributes may be absent -- an older server, and a `.mach` issued
+  before it -- and must keep reading as `UNREPORTED` / `NULL` / `false`. An
+  unknown level reads as `UNKNOWN` and keeps its string in the raw accessor.
+  Never turn an unrecognised or missing value into a failure.
+- No ordering on the enum, on purpose: `fingerprint_below_minimum` is the
+  server's verdict against the policy's *current* minimum, and flags only.
+- The ABI grew additively (a minor, not 2.0): new functions, a new enum, and
+  `TamgaListMachinesOptions` versioned by `struct_size` behind
+  `tamga_client_list_machines_ex()`. `tamga_client_list_machines()` keeps its
+  signature and now calls the `_ex` form. Never add a parameter to the old call.
+- The proof and machine-file signatures cover the raw payload bytes, so these
+  attributes cannot change what verifies. The signed fixtures for them are
+  `tests/fixtures/hardening/mach_fingerprint_*.mach` (this repo's generator);
+  nothing self-made goes into `server-machine-files/`.
+
 ### `FINGERPRINT_TAKEN` means "already activated", and only sometimes "not yours"
 
 `machines/service.rs` checks fingerprint uniqueness *before* the seat limits,

@@ -1317,6 +1317,56 @@ TAMGA_API enum TamgaErrorCode
 tamga_license_file_get_payload_json(const struct TamgaLicenseFile *handle, char **out_ptr,
                                     uintptr_t *out_len);
 
+/**
+ * How far a machine's fingerprint can be trusted to identify the hardware, as
+ * the SERVER rates it (`fingerprint_strength` on a machine,
+ * `fingerprint_min_strength` on a policy, `filter[fingerprint_strength]` on
+ * the machine list; tamga-api 0.5.2).
+ *
+ * This is not `tamga_hw_strength`, whose lower-case label (`hardware-weak`) is
+ * what this SDK CLAIMS in `metadata.fingerprint` when it activates a machine. The server
+ * ignores that claim and rates the machine itself from the source label, in
+ * the spelling below, so a patched client cannot talk its way up.
+ *
+ * `TAMGA_FINGERPRINT_STRENGTH_UNKNOWN` covers any value a newer server adds.
+ * It never makes a machine or a policy unreadable: the raw wire string stays
+ * available from the `..._strength_at()` / `..._min_strength()` accessors,
+ * which never lose information. There is deliberately no ordering between the
+ * levels: whether a machine is below its policy's minimum is the server's
+ * verdict, `fingerprint_below_minimum`, and a client-side comparison would
+ * have to guess where an unknown level ranks.
+ *
+ * Enum values are appended, never renumbered.
+ */
+typedef enum TamgaFingerprintStrength {
+    /** `HARDWARE`: read from firmware or the boot disk (`smbios-system-uuid`,
+     *  `smbios-serial`, `platform-uuid`, `boot-disk-serial`). */
+    TAMGA_FINGERPRINT_STRENGTH_HARDWARE = 0,
+    /** `HARDWARE_WEAK`: real hardware, but easy to change (`permanent-mac`). */
+    TAMGA_FINGERPRINT_STRENGTH_HARDWARE_WEAK = 1,
+    /** `OS_INSTALL`: an id the operating system generated at install time
+     *  (`os-machine-id`); it survives neither a reinstall nor a cloned disk. */
+    TAMGA_FINGERPRINT_STRENGTH_OS_INSTALL = 2,
+    /** `CUSTOM`: a fingerprint the vendor chose. The server can say nothing
+     *  about it. */
+    TAMGA_FINGERPRINT_STRENGTH_CUSTOM = 3,
+    /** `UNREPORTED`: the activation reported no provenance, or the machine
+     *  predates it. Also what a response, or a signed `.mach` file, that lacks
+     *  the attribute reads as. */
+    TAMGA_FINGERPRINT_STRENGTH_UNREPORTED = 4,
+    /** Any value this SDK does not recognise, including future additions. It
+     *  has no wire spelling and cannot be sent as a filter. */
+    TAMGA_FINGERPRINT_STRENGTH_UNKNOWN = 5
+} TamgaFingerprintStrength;
+
+/** Parses a wire string (`"HARDWARE_WEAK"`). Case-sensitive, like the server.
+ *  An unrecognised value, or NULL, yields UNKNOWN rather than failing. */
+TAMGA_API TamgaFingerprintStrength tamga_fingerprint_strength_parse(const char *value);
+
+/** The wire string for a level (`"OS_INSTALL"`), static and never freed.
+ *  Returns `"UNKNOWN"` for UNKNOWN, which is not a wire value. */
+TAMGA_API const char *tamga_fingerprint_strength_name(TamgaFingerprintStrength strength);
+
 /** The machine's id (`data.id`), `license_id` and `policy_id`; NULL when the
  *  field is absent, as it is in a file from an older server. */
 TAMGA_API const char *tamga_machine_file_id(const struct TamgaMachineFile *handle);
@@ -1327,6 +1377,30 @@ TAMGA_API const char *tamga_machine_file_group_id(const struct TamgaMachineFile 
 TAMGA_API const char *tamga_machine_file_environment_id(const struct TamgaMachineFile *handle);
 TAMGA_API const char *tamga_machine_file_fingerprint(const struct TamgaMachineFile *handle);
 TAMGA_API bool tamga_machine_file_issued_at(const struct TamgaMachineFile *handle, int64_t *out);
+
+/**
+ * The server's rating of the machine's fingerprint, as signed into the file
+ * (see TamgaFingerprintStrength and the `tamga_response_machine_fingerprint_*`
+ * accessors, which read the same four attributes from an online response).
+ *
+ * A file issued before tamga-api 0.5.2 carries none of them, and still
+ * verifies and reads: `_scheme` and `_source` are NULL, `_strength` is
+ * `"UNREPORTED"` (`_strength_enum` UNREPORTED) and `_below_minimum` is false.
+ * `_strength` is NULL only for a handle that is NULL or a value that is not a
+ * string. `_below_minimum` is the verdict at ISSUE time against the policy's
+ * minimum then; the file is a snapshot, so an edited policy re-flags a machine
+ * online but never here. The signature covers the raw payload bytes, so these
+ * attributes being present or absent changes nothing about what verifies.
+ * Borrowed from the handle.
+ */
+TAMGA_API const char *tamga_machine_file_fingerprint_scheme(const struct TamgaMachineFile *handle);
+TAMGA_API const char *tamga_machine_file_fingerprint_source(const struct TamgaMachineFile *handle);
+TAMGA_API const char *
+tamga_machine_file_fingerprint_strength(const struct TamgaMachineFile *handle);
+TAMGA_API TamgaFingerprintStrength
+tamga_machine_file_fingerprint_strength_enum(const struct TamgaMachineFile *handle);
+TAMGA_API bool tamga_machine_file_fingerprint_below_minimum(const struct TamgaMachineFile *handle);
+
 TAMGA_API bool tamga_machine_file_expires_at(const struct TamgaMachineFile *handle, int64_t *out);
 /** The raw verified payload; see tamga_license_file_get_payload_json(). */
 TAMGA_API enum TamgaErrorCode
@@ -2391,6 +2465,100 @@ TAMGA_API bool tamga_validation_code_is_overage(TamgaValidationCode code);
  */
 TAMGA_API TamgaValidationCode tamga_validation_code_from_error(TamgaErrorCode code);
 
+/* --- how the server rated a fingerprint --------------------------------- */
+
+/**
+ * How many machine resources a response carries.
+ *
+ * A listing (tamga_client_list_machines()) reports its rows; a response that
+ * is one machine (tamga_client_get_machine(), an activation, a heartbeat)
+ * reports 1, so one loop reads either, the same convention
+ * tamga_response_entitlement_count() documents. An error document, or a
+ * response from an unrelated call, reports 0.
+ */
+TAMGA_API uintptr_t tamga_response_machine_count(const TamgaResponse *response);
+
+/**
+ * `attributes.fingerprint_scheme` of the machine at `index`: `"tamga-hw-v1"`
+ * for a hardware fingerprint, `"custom"` for one the vendor chose. A
+ * self-description the client made, not something the server verified.
+ *
+ * NULL when the attribute is null or absent (the activation reported nothing,
+ * or the server predates it), and also for an out-of-range `index` or a
+ * response that is not a machine resource. Borrowed, valid until the response
+ * is freed.
+ */
+TAMGA_API const char *tamga_response_machine_fingerprint_scheme_at(const TamgaResponse *response,
+                                                                   uintptr_t index);
+
+/**
+ * `attributes.fingerprint_source` of the machine at `index`: the hardware
+ * source label (`"boot-disk-serial"`, `"permanent-mac"`, ...) when the scheme
+ * is `tamga-hw-v1` and the label is one the server knows. NULL otherwise, with
+ * the same meanings as tamga_response_machine_fingerprint_scheme_at().
+ * Borrowed.
+ */
+TAMGA_API const char *tamga_response_machine_fingerprint_source_at(const TamgaResponse *response,
+                                                                   uintptr_t index);
+
+/**
+ * `attributes.fingerprint_strength` of the machine at `index`, as the wire
+ * string, so a level this SDK has no enum value for is still readable.
+ * Borrowed, valid until the response is freed.
+ *
+ * `"UNREPORTED"` when the response lacks the attribute, which is what a
+ * machine created before the server tracked provenance and every response
+ * from an older server look like. NULL only for an out-of-range `index`, a
+ * response that is not a machine resource, or a value that is not a string:
+ * never a machine with nothing to say.
+ */
+TAMGA_API const char *tamga_response_machine_fingerprint_strength_at(const TamgaResponse *response,
+                                                                     uintptr_t index);
+
+/**
+ * tamga_response_machine_fingerprint_strength_at(), parsed. UNREPORTED for a
+ * machine whose response lacks the attribute; UNKNOWN for a level this SDK does
+ * not know, and also for an out-of-range `index` or a response that is not a
+ * machine (pair it with tamga_response_machine_count() when that matters).
+ */
+TAMGA_API TamgaFingerprintStrength
+tamga_response_machine_fingerprint_strength_enum_at(const TamgaResponse *response, uintptr_t index);
+
+/**
+ * `attributes.fingerprint_below_minimum` of the machine at `index`: true when
+ * the machine's strength ranks below its policy's CURRENT
+ * `fingerprint_min_strength`, so editing the policy re-flags machines created
+ * under the old minimum. False when the policy sets no minimum, when the
+ * response lacks the attribute, and for an out-of-range `index`.
+ *
+ * A flag only: the server never refuses an activation over it.
+ */
+TAMGA_API bool tamga_response_machine_fingerprint_below_minimum_at(const TamgaResponse *response,
+                                                                   uintptr_t index);
+
+/**
+ * `attributes.fingerprint_min_strength` of a POLICY response
+ * (tamga_client_get_policy(), tamga_client_get_license_policy()): the weakest
+ * machine fingerprint the policy's vendor wants to see, as the wire string.
+ * The server stores only `HARDWARE`, `HARDWARE_WEAK` or `OS_INSTALL` here, but
+ * this returns whatever it sent. Borrowed.
+ *
+ * NULL means "no minimum": the attribute is null or absent (an older server).
+ * It is also NULL for a response that is not a policy. Warn-only -- a machine
+ * below the minimum is still activated and still validates.
+ */
+TAMGA_API const char *tamga_response_policy_fingerprint_min_strength(const TamgaResponse *response);
+
+/**
+ * tamga_response_policy_fingerprint_min_strength(), parsed. Returns false and
+ * writes nothing when the policy sets no minimum (or the response is not a
+ * policy); otherwise true with the level in `*out_strength`, UNKNOWN for a
+ * level this SDK does not know. `out_strength` must not be NULL.
+ */
+TAMGA_API bool
+tamga_response_policy_fingerprint_min_strength_enum(const TamgaResponse *response,
+                                                    TamgaFingerprintStrength *out_strength);
+
 /* --- licence endpoints -------------------------------------------------- */
 
 /**
@@ -2771,6 +2939,64 @@ TAMGA_API TamgaErrorCode tamga_client_list_machines(TamgaClient *client, const c
                                                     const char *search, uint32_t page_number,
                                                     uint32_t page_size,
                                                     TamgaResponse **out_response);
+
+/**
+ * What tamga_client_list_machines_ex() asks for. Versioned for growth exactly
+ * like TamgaVerifyOptions: set `struct_size` to `sizeof(TamgaListMachinesOptions)`
+ * as your code was compiled -- tamga_list_machines_options_init() does -- and
+ * the library reads only the fields that fit inside it, defaulting any later
+ * ones. A zero-filled struct with `struct_size` set asks for the server's
+ * defaults, and a NULL `options` pointer means the same.
+ *
+ * Strings and arrays are borrowed for the duration of the call.
+ */
+typedef struct TamgaListMachinesOptions {
+    /** `sizeof(TamgaListMachinesOptions)` in the caller's build. */
+    size_t struct_size;
+
+    /** `filter[license]`; NULL for every licence. See tamga_client_list_machines(). */
+    const char *license_id;
+
+    /** `filter[q]`, a case-insensitive SUBSTRING match; NULL for none. */
+    const char *search;
+
+    /** `page[number]` and `page[size]`; zero omits the parameter and takes the
+     *  server's default (page 1, 25 rows). `page_size` is clamped to 100. */
+    uint32_t page_number;
+    uint32_t page_size;
+
+    /**
+     * `filter[fingerprint_strength]`: keep only machines whose fingerprint the
+     * server rates as one of these, sent as ONE comma-separated value. NULL or
+     * a count of zero sends no parameter and keeps every machine.
+     *
+     * To find the weak machines, ask for HARDWARE_WEAK, OS_INSTALL, CUSTOM and
+     * UNREPORTED rather than reading `fingerprint_below_minimum` off every
+     * page: that flag follows each machine's own policy, this filter does not.
+     *
+     * TAMGA_FINGERPRINT_STRENGTH_UNKNOWN has no wire spelling and is refused
+     * with TAMGA_ERR_NULL_ARGUMENT, as is any value outside the enum.
+     */
+    const TamgaFingerprintStrength *fingerprint_strengths;
+    size_t fingerprint_strength_count;
+} TamgaListMachinesOptions;
+
+/** Fills `options` with the defaults and `struct_size`. Safe to call on
+ *  uninitialised memory. Fields are then set individually. */
+TAMGA_API void tamga_list_machines_options_init(TamgaListMachinesOptions *options);
+
+/**
+ * `GET /machines` with every filter tamga_client_list_machines() has, plus the
+ * server's fingerprint rating. Same pagination (OFFSET; read it with
+ * tamga_response_page()), same `machine.read` permission, same response.
+ *
+ * A wrong `struct_size` is TAMGA_ERR_LENGTH_INVALID; a strength count with no
+ * array, or a strength this SDK cannot send, is TAMGA_ERR_NULL_ARGUMENT. Read
+ * the ratings off the response with tamga_response_machine_fingerprint_*().
+ */
+TAMGA_API TamgaErrorCode tamga_client_list_machines_ex(TamgaClient *client,
+                                                       const TamgaListMachinesOptions *options,
+                                                       TamgaResponse **out_response);
 
 /**
  * The id of the machine on `license_id` whose fingerprint is exactly

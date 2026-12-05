@@ -69,7 +69,9 @@ set(TAMGA_SOURCES
     src/http/client.c
     src/http/response_signature.c
     src/models/validation.c
+    src/models/fingerprint_strength.c
     src/http/endpoints.c
+    src/http/fingerprint_provenance.c
     src/http/hardware_endpoints.c
 )
 

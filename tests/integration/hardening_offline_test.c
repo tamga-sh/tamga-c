@@ -207,6 +207,79 @@ TT_TEST(a_verified_machine_file_exposes_every_signed_field) {
     tamga_signing_key_set_free(keys);
 }
 
+/*
+ * The server's fingerprint provenance (tamga-api 0.5.2) in a signed `.mach`.
+ *
+ * Built by tools/fixture-generator/hardening_fixtures.py with the golden key,
+ * never by the server: the wire FORMAT is proven by server-machine-files/, and
+ * these only add attributes inside the signed payload. The signature covers the
+ * payload's raw bytes, so a file with the attributes and one without verify by
+ * the same path, and a file issued before them keeps working.
+ */
+static TamgaErrorCode open_machine(const char *name, TamgaMachineFile **out) {
+    TamgaSigningKeySet *keys = make_keys();
+    TamgaVerifyOptions options = options_at(NOW);
+    size_t len = load(name, g_machine_pem);
+    TamgaErrorCode status;
+
+    if (keys == NULL || len == (size_t)-1) {
+        tamga_signing_key_set_free(keys);
+        return TAMGA_ERR_UNKNOWN;
+    }
+    status = tamga_machine_file_verify_ex(g_machine_pem, (uintptr_t)len,
+                                          (uint32_t)TAMGA_SCHEME_ED25519_SIGN, NULL, 0u, keys, NULL,
+                                          FINGERPRINT, &options, out);
+    tamga_signing_key_set_free(keys);
+    return status;
+}
+
+TT_TEST(a_machine_file_issued_before_the_provenance_attributes_reads_as_unreported) {
+    TamgaMachineFile *handle = NULL;
+
+    TT_ASSERT_EQ_INT(open_machine("mach_plain.mach", &handle), TAMGA_OK);
+    TT_ASSERT_NULL(tamga_machine_file_fingerprint_scheme(handle));
+    TT_ASSERT_NULL(tamga_machine_file_fingerprint_source(handle));
+    TT_ASSERT_EQ_STR(tamga_machine_file_fingerprint_strength(handle), "UNREPORTED");
+    TT_ASSERT_EQ_INT(tamga_machine_file_fingerprint_strength_enum(handle),
+                     TAMGA_FINGERPRINT_STRENGTH_UNREPORTED);
+    TT_ASSERT_FALSE(tamga_machine_file_fingerprint_below_minimum(handle));
+    tamga_machine_file_free(handle);
+}
+
+TT_TEST(a_signed_machine_file_carries_the_provenance_attributes) {
+    TamgaMachineFile *handle = NULL;
+
+    TT_ASSERT_EQ_INT(open_machine("mach_fingerprint_provenance.mach", &handle), TAMGA_OK);
+    TT_ASSERT_EQ_STR(tamga_machine_file_fingerprint(handle), FINGERPRINT);
+    TT_ASSERT_EQ_STR(tamga_machine_file_fingerprint_scheme(handle), "tamga-hw-v1");
+    TT_ASSERT_EQ_STR(tamga_machine_file_fingerprint_source(handle), "permanent-mac");
+    TT_ASSERT_EQ_STR(tamga_machine_file_fingerprint_strength(handle), "HARDWARE_WEAK");
+    TT_ASSERT_EQ_INT(tamga_machine_file_fingerprint_strength_enum(handle),
+                     TAMGA_FINGERPRINT_STRENGTH_HARDWARE_WEAK);
+    TT_ASSERT(tamga_machine_file_fingerprint_below_minimum(handle));
+    tamga_machine_file_free(handle);
+}
+
+TT_TEST(an_unknown_level_in_a_signed_machine_file_keeps_its_string_and_still_verifies) {
+    TamgaMachineFile *handle = NULL;
+
+    TT_ASSERT_EQ_INT(open_machine("mach_fingerprint_unknown_strength.mach", &handle), TAMGA_OK);
+    TT_ASSERT_EQ_STR(tamga_machine_file_fingerprint_strength(handle), "TPM_ATTESTED");
+    TT_ASSERT_EQ_INT(tamga_machine_file_fingerprint_strength_enum(handle),
+                     TAMGA_FINGERPRINT_STRENGTH_UNKNOWN);
+    TT_ASSERT_EQ_STR(tamga_machine_file_id(handle), MACHINE_ID);
+    tamga_machine_file_free(handle);
+}
+
+TT_TEST(the_machine_file_provenance_accessors_accept_a_null_handle) {
+    TT_ASSERT_NULL(tamga_machine_file_fingerprint_scheme(NULL));
+    TT_ASSERT_NULL(tamga_machine_file_fingerprint_source(NULL));
+    TT_ASSERT_NULL(tamga_machine_file_fingerprint_strength(NULL));
+    TT_ASSERT_EQ_INT(tamga_machine_file_fingerprint_strength_enum(NULL),
+                     TAMGA_FINGERPRINT_STRENGTH_UNKNOWN);
+    TT_ASSERT_FALSE(tamga_machine_file_fingerprint_below_minimum(NULL));
+}
+
 /* --- B3: licence-file options --------------------------------------------- */
 
 TT_TEST(the_product_pin_refuses_another_products_licence) {
@@ -774,6 +847,10 @@ int main(void) {
     TT_RUN(the_appended_error_codes_keep_their_numbers);
     TT_RUN(a_verified_licence_exposes_every_signed_field_plain_and_encrypted);
     TT_RUN(a_verified_machine_file_exposes_every_signed_field);
+    TT_RUN(a_machine_file_issued_before_the_provenance_attributes_reads_as_unreported);
+    TT_RUN(a_signed_machine_file_carries_the_provenance_attributes);
+    TT_RUN(an_unknown_level_in_a_signed_machine_file_keeps_its_string_and_still_verifies);
+    TT_RUN(the_machine_file_provenance_accessors_accept_a_null_handle);
     TT_RUN(the_product_pin_refuses_another_products_licence);
     TT_RUN(the_policy_set_is_a_whitelist);
     TT_RUN(require_encrypted_refuses_a_plain_file_and_never_opens_it);
