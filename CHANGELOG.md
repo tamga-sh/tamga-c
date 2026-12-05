@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.7.0](https://github.com/tamga-sh/tamga-c/compare/v1.6.0...v1.7.0) (2026-12-05)
+
+
+### Features
+
+* **machines:** read how the server rated a fingerprint ([#56](https://github.com/tamga-sh/tamga-c/issues/56)) ([27b620a](https://github.com/tamga-sh/tamga-c/commit/27b620a31431a112211f1939beb28b2c2fd3282c))
+
 ## [1.6.0](https://github.com/tamga-sh/tamga-c/compare/v1.5.1...v1.6.0) (2026-12-02)
 
 
