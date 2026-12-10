@@ -189,13 +189,13 @@ TT_TEST(rejects_an_algorithm_with_an_interior_nul) {
         "{\"enc\":\"\",\"sig\":\"\",\"alg\":\"base64+ml-dsa-87\\u0000junk\"}";
     static const char CERT_HONEST[] = "{\"enc\":\"\",\"sig\":\"\",\"alg\":\"base64+ml-dsa-87\"}";
     const char *const certs[] = {CERT_WITH_NUL, CERT_HONEST};
+    const size_t cert_lens[] = {sizeof(CERT_WITH_NUL) - 1u, sizeof(CERT_HONEST) - 1u};
     const TamgaErrorCode expected[] = {TAMGA_ERR_UNSUPPORTED_SCHEME, TAMGA_ERR_SIGNATURE_INVALID};
     size_t i;
 
     for (i = 0u; i < 2u; i++) {
         char pem[1024];
-        char *encoded =
-            tamga_base64_encode_alloc((const unsigned char *)certs[i], strlen(certs[i]));
+        char *encoded = tamga_base64_encode_alloc((const unsigned char *)certs[i], cert_lens[i]);
         TamgaJson *resource = NULL;
         int written;
 
