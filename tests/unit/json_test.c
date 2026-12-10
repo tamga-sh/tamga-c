@@ -471,7 +471,8 @@ static char *object_with_distinct_keys(size_t count, size_t *out_len) {
     tamga_buf_init(&buf);
     tamga_buf_append_byte(&buf, '{');
     for (i = 0u; i < count; i++) {
-        tamga_buf_append_fmt(&buf, "%s\"k%zu\":%zu", (i > 0u) ? "," : "", i, i);
+        tamga_buf_append_fmt(&buf, "%s\"k%lu\":%lu", (i > 0u) ? "," : "", (unsigned long)i,
+                             (unsigned long)i);
     }
     tamga_buf_append_byte(&buf, '}');
     return tamga_buf_detach_string(&buf, out_len);
@@ -526,7 +527,8 @@ TT_TEST(duplicate_keys_collapse_identically_in_small_and_large_objects) {
     tamga_buf_init(&buf);
     tamga_buf_append_byte(&buf, '{');
     for (i = 0u; i < 200u; i++) {
-        tamga_buf_append_fmt(&buf, "%s\"k%zu\":%zu", (i > 0u) ? "," : "", i % 70u, i);
+        tamga_buf_append_fmt(&buf, "%s\"k%lu\":%lu", (i > 0u) ? "," : "", (unsigned long)(i % 70u),
+                             (unsigned long)i);
     }
     tamga_buf_append_byte(&buf, '}');
     text = tamga_buf_detach_string(&buf, &len);

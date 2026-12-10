@@ -288,7 +288,7 @@ static TT_MAYBE_UNUSED int tt_vector_public_key(const char *vector_file, char *o
            tt_fixture_string(path, "public_key_spki_b64", out, out_cap);
 }
 
-static int tt_summary_(void) {
+static TT_MAYBE_UNUSED int tt_summary_(void) {
     if (tt_failures_ == 0) {
         (void)fprintf(stderr, "ok: %d test(s) passed\n", tt_tests_run_);
         return 0;

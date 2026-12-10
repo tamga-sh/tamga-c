@@ -408,8 +408,8 @@ TT_TEST(hash_vectors_and_invalid_namespaces) {
         status = tamga_hw_detect_with(constant_reader, &reads, NULL, 0u, ns, &options, &fp, NULL);
         if (status != TAMGA_ERR_HW_INVALID_NAMESPACE || reads.count != 0u) {
             hwv_fail("hardware-fingerprint.json", name,
-                     "expected invalid-namespace with no read, got %s after %zu reads",
-                     tamga_error_name(status), reads.count);
+                     "expected invalid-namespace with no read, got %s after %lu reads",
+                     tamga_error_name(status), (unsigned long)reads.count);
         }
     }
     printf("hardware-fingerprint.json: %zu invalid namespaces\n", tamga_json_array_len(invalid));
@@ -736,8 +736,8 @@ TT_TEST(detector_over_mocked_readers) {
 
                 if (status != want || reads.count != 0u) {
                     hwv_fail("detector.json", name,
-                             "expected %s with no read, got %s after %zu reads", error,
-                             tamga_error_name(status), reads.count);
+                             "expected %s with no read, got %s after %lu reads", error,
+                             tamga_error_name(status), (unsigned long)reads.count);
                 }
             } else if (strcmp(error, "no-usable-source") == 0) {
                 const TamgaJson *reasons = tamga_json_object_get(expect, "reasons");
@@ -748,8 +748,9 @@ TT_TEST(detector_over_mocked_readers) {
                     continue;
                 }
                 if (report.count != tamga_json_array_len(reasons)) {
-                    hwv_fail("detector.json", name, "expected %zu attempts, got %zu",
-                             tamga_json_array_len(reasons), report.count);
+                    hwv_fail("detector.json", name, "expected %lu attempts, got %lu",
+                             (unsigned long)tamga_json_array_len(reasons),
+                             (unsigned long)report.count);
                     continue;
                 }
                 for (k = 0u; k < report.count; k++) {
@@ -759,8 +760,8 @@ TT_TEST(detector_over_mocked_readers) {
                                hwv_str(want, "source")) != 0 ||
                         strcmp(tamga_hw_reason_label(report.attempts[k].reason),
                                hwv_str(want, "reason")) != 0) {
-                        hwv_fail("detector.json", name, "attempt %zu is %s/%s, want %s/%s", k,
-                                 tamga_hw_source_label(report.attempts[k].source),
+                        hwv_fail("detector.json", name, "attempt %lu is %s/%s, want %s/%s",
+                                 (unsigned long)k, tamga_hw_source_label(report.attempts[k].source),
                                  tamga_hw_reason_label(report.attempts[k].reason),
                                  hwv_str(want, "source"), hwv_str(want, "reason"));
                     }
