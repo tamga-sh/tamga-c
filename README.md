@@ -1108,9 +1108,17 @@ renumbered, so a binary built against an earlier 1.x still links.
   no longer decodes or decrypts an unverified payload to read its `kid`.
 - **Fetched key sets.** `tamga_signing_key_set_add_json()` now drops a row
   whose served id does not match the kid computed from its key (it used to
-  index it under the served id), and a row marked `retired` no longer
-  verifies a signed validation response. Files and proofs still verify under
-  retired keys.
+  index it under the served id), and only a row whose `status` is exactly
+  `"active"`, with no `retired` member, verifies a signed validation
+  response. Files and proofs still verify under every other key in the set.
+- **Strict signature encodings.** Public keys, a file's `sig` and a signed
+  response's `body` must carry their base64 `=` padding. With a key set, a
+  `sig` that is not base64 or not 4627 bytes gets the same
+  `TAMGA_ERR_SIGNATURE_INVALID` as a wrong one. A proof without the `v3.`
+  prefix is `TAMGA_ERR_UNSUPPORTED_SCHEME` and one with the wrong number of
+  segments `TAMGA_ERR_INVALID_JSON` (both were `TAMGA_ERR_INVALID_BASE64`).
+- **Memory.** A signature check allocates about 70 KiB on the heap instead of
+  the stack; when that fails the answer is `TAMGA_ERR_OUT_OF_MEMORY`.
 - **Strict JSON.** Offline files, proofs, certificates, signed envelopes and
   key-set documents refuse a repeated key, and every document refuses a
   number outside the double range (`1e400`), as `TAMGA_ERR_INVALID_JSON`. A
