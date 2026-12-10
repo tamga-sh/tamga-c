@@ -417,8 +417,7 @@ tamga_machine_file_verify_core(const char *pem, size_t pem_len, uint32_t scheme,
     size_t plaintext_len = 0u;
     size_t plaintext_capacity = 0u;
     TamgaJson *payload = NULL;
-    TamgaBase64Failure why;
-    bool verified;
+    TamgaBase64Failure why = TAMGA_BASE64_FAILURE_MALFORMED;
 
     if (pem == NULL || out_payload == NULL || (pubkey == NULL && keys == NULL)) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "a required argument was null");
@@ -436,34 +435,27 @@ tamga_machine_file_verify_core(const char *pem, size_t pem_len, uint32_t scheme,
         return status;
     }
 
-    signature = tamga_base64_decode_alloc_why(cert.sig, cert.sig_len, &signature_len, &why);
-    if (signature == NULL) {
+    signature = tamga_base64_decode_padded_alloc_why(cert.sig, cert.sig_len, &signature_len, &why);
+    if (signature == NULL && why == TAMGA_BASE64_FAILURE_OUT_OF_MEMORY) {
         tamga_cert_free(&cert);
-        if (why == TAMGA_BASE64_FAILURE_OUT_OF_MEMORY) {
-            return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not decode the signature");
-        }
-        return tamga_error_set(TAMGA_ERR_INVALID_BASE64, "the signature field is not valid base64");
+        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not decode the signature");
     }
 
     /* ⚠️ Over enc's base64 STRING bytes, before decoding -- same rule as the
      * licence file, on BOTH paths. */
     if (keys != NULL) {
-        verified = tamga_key_set_find_verifier(keys, TAMGA_SIGNING_CONTEXT_MACHINE_FILE,
-                                               (const unsigned char *)cert.enc, cert.enc_len,
-                                               signature, signature_len);
+        status = tamga_key_set_verify(keys, TAMGA_SIGNING_CONTEXT_MACHINE_FILE,
+                                      (const unsigned char *)cert.enc, cert.enc_len, signature,
+                                      signature_len, "machine-file");
     } else {
-        verified = tamga_ml_dsa_87_verify(pubkey, pubkey_len, TAMGA_SIGNING_CONTEXT_MACHINE_FILE,
-                                          (const unsigned char *)cert.enc, cert.enc_len, signature,
-                                          signature_len);
+        status = tamga_single_key_verify(pubkey, pubkey_len, TAMGA_SIGNING_CONTEXT_MACHINE_FILE,
+                                         (const unsigned char *)cert.enc, cert.enc_len, signature,
+                                         signature_len, "machine-file");
     }
     tamga_free(signature);
-
-    if (!verified) {
-        /* Nothing parses bytes an attacker chose: not even the kid. */
+    if (status != TAMGA_OK) {
         tamga_cert_free(&cert);
-        return (keys != NULL) ? tamga_key_set_refuse(keys, "machine-file")
-                              : tamga_error_set(TAMGA_ERR_SIGNATURE_INVALID,
-                                                "machine-file signature did not verify");
+        return status;
     }
     if (options->require_encrypted && !encrypted) {
         tamga_cert_free(&cert);

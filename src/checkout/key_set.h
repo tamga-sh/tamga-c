@@ -22,7 +22,7 @@
  *
  * A signed validation response is the exception: its `keyid` is a signed
  * parameter of the signature itself, and the response layer verifies under
- * that key alone, and only if it is not retired (tamga_key_set_lookup_live()).
+ * that key alone, and only if it is live (tamga_key_set_lookup_live()).
  * A response is live, so it is signed by the active key; a retired key that
  * signed one is not a rotation in progress.
  *
@@ -74,9 +74,11 @@ TAMGA_NODISCARD TamgaErrorCode tamga_key_set_add_public_key(TamgaSigningKeySet *
  * is the server's kid for the same key; a row whose served `id` differs from
  * the computed one is left out and counted in `*out_mismatched` (not in
  * `*out_skipped`), because the pair is not what the server meant to publish.
- * A row whose `status` is "retired", or that carries a `retired` time, is
- * kept but marked: it still verifies files and proofs, and never a validation
- * response.
+ * A row is live -- usable for a validation response -- only when its
+ * `status` is exactly "active" and it has no `retired` member. Every other
+ * row ("retired", "revoked", an unknown or missing status, any `retired`
+ * value) is kept but marked: it still verifies files and proofs, and never a
+ * validation response.
  *
  * Atomic: on any non-TAMGA_OK return the set is exactly as it was, and none
  * of the three counters is written. A half-merged key set is worse than an
@@ -97,8 +99,8 @@ TAMGA_NODISCARD TamgaErrorCode tamga_key_set_add_json(TamgaSigningKeySet *set, c
 const unsigned char *tamga_key_set_lookup(const TamgaSigningKeySet *set, const char *key_id);
 
 /**
- * As tamga_key_set_lookup(), and NULL as well when the key is marked retired.
- * For validation responses only.
+ * As tamga_key_set_lookup(), and NULL as well when the key is not live (see
+ * tamga_key_set_add_json()). For validation responses only.
  */
 const unsigned char *tamga_key_set_lookup_live(const TamgaSigningKeySet *set, const char *key_id);
 
@@ -115,19 +117,37 @@ size_t tamga_key_set_count(const TamgaSigningKeySet *set);
 
 /**
  * Tries every key the set holds against `signature` over `message` under the
- * context string of `context`. True on the first that verifies. False when
- * none does, or when `signature_len` is not the 4627 bytes ML-DSA-87 requires.
+ * context string of `context`, and reports the answer in the error slot.
+ *
+ * TAMGA_OK on the first key that verifies. TAMGA_ERR_OUT_OF_MEMORY when the
+ * verifier could not allocate its working memory -- never a verdict. Otherwise
+ * tamga_key_set_refuse(set, what), and that one refusal covers every
+ * signature that is not the right bytes: NULL (the caller's decode found no
+ * base64 there), not exactly the 4627 bytes ML-DSA-87 requires, or one no key
+ * verifies. A caller passes whatever its decode produced, and only an
+ * allocation failure of that decode is reported separately.
  *
  * For an offline file `message` is the base64 STRING bytes of `enc`, and this
  * runs BEFORE a byte of `enc` is decoded, so on the success path nothing
  * attacker-chosen reaches a decoder, a cipher or the JSON parser. `context` is
  * the format the caller asked to verify -- never anything the file declares.
  */
-TAMGA_NODISCARD bool tamga_key_set_find_verifier(const TamgaSigningKeySet *set,
-                                                 TamgaSigningContext context,
-                                                 const unsigned char *message, size_t message_len,
-                                                 const unsigned char *signature,
-                                                 size_t signature_len);
+TAMGA_NODISCARD TamgaErrorCode tamga_key_set_verify(
+    const TamgaSigningKeySet *set, TamgaSigningContext context, const unsigned char *message,
+    size_t message_len, const unsigned char *signature, size_t signature_len, const char *what);
+
+/**
+ * The single-key twin of tamga_key_set_verify(), for the entry points that
+ * take one public key: TAMGA_ERR_INVALID_BASE64 for a NULL `signature`,
+ * TAMGA_ERR_SIGNATURE_INVALID for the wrong length or a signature that does
+ * not verify, TAMGA_ERR_OUT_OF_MEMORY as above. `spki` is already validated.
+ */
+TAMGA_NODISCARD TamgaErrorCode tamga_single_key_verify(const unsigned char *spki, size_t spki_len,
+                                                       TamgaSigningContext context,
+                                                       const unsigned char *message,
+                                                       size_t message_len,
+                                                       const unsigned char *signature,
+                                                       size_t signature_len, const char *what);
 
 /**
  * The refusal for a signature no held key verified: always

@@ -61,29 +61,6 @@ static TamgaErrorCode tamga_license_open(const char *pem, size_t pem_len, TamgaC
                            "aes-256-gcm+ml-dsa-87 are accepted");
 }
 
-/* Decodes the signature field and checks it is the length ML-DSA-87 requires. */
-static TamgaErrorCode tamga_license_decode_signature(const TamgaCert *cert,
-                                                     unsigned char **out_signature) {
-    size_t signature_len = 0u;
-    TamgaBase64Failure why;
-    unsigned char *signature;
-
-    *out_signature = NULL;
-    signature = tamga_base64_decode_alloc_why(cert->sig, cert->sig_len, &signature_len, &why);
-    if (signature == NULL) {
-        if (why == TAMGA_BASE64_FAILURE_OUT_OF_MEMORY) {
-            return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not decode the signature");
-        }
-        return tamga_error_set(TAMGA_ERR_INVALID_BASE64, "the signature field is not valid base64");
-    }
-    if (signature_len != TAMGA_ML_DSA_87_SIG_LEN) {
-        tamga_free(signature);
-        return tamga_error_set(TAMGA_ERR_SIGNATURE_INVALID, "signature is not the expected length");
-    }
-    *out_signature = signature;
-    return TAMGA_OK;
-}
-
 /*
  * Decodes `enc`, decrypting it first when the file says so.
  *
@@ -403,7 +380,7 @@ static TamgaErrorCode tamga_license_finish(TamgaJson *payload, bool encrypted,
  *
  * With a single key that is the order the format is designed for. With a key
  * set, every held key is tried against the signature over enc's base64
- * STRING (tamga_key_set_find_verifier()). When none verifies, nothing is
+ * STRING (tamga_key_set_verify()). When none verifies, nothing is
  * decoded -- not even the `kid` -- and the refusal names the held kids
  * (tamga_key_set_refuse()). So the JSON parser and the cipher only ever see
  * bytes a trusted key has signed.
@@ -418,11 +395,12 @@ static TamgaErrorCode tamga_license_file_verify_core(
     TamgaCert cert;
     bool encrypted = false;
     unsigned char *signature = NULL;
+    size_t signature_len = 0u;
+    TamgaBase64Failure why = TAMGA_BASE64_FAILURE_MALFORMED;
     unsigned char *plaintext = NULL;
     size_t plaintext_len = 0u;
     size_t plaintext_capacity = 0u;
     TamgaJson *payload = NULL;
-    bool verified;
 
     if (pem == NULL || out_payload == NULL || (public_key == NULL && keys == NULL)) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "a required argument was null");
@@ -439,34 +417,33 @@ static TamgaErrorCode tamga_license_file_verify_core(
         return status;
     }
 
-    status = tamga_license_decode_signature(&cert, &signature);
-    if (status != TAMGA_OK) {
+    signature = tamga_base64_decode_padded_alloc_why(cert.sig, cert.sig_len, &signature_len, &why);
+    if (signature == NULL && why == TAMGA_BASE64_FAILURE_OUT_OF_MEMORY) {
         tamga_cert_free(&cert);
-        return status;
+        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not decode the signature");
     }
 
     /*
      * ⚠️ Verify against enc's base64 STRING bytes, without decoding them.
      * Decoding first and verifying the decoded bytes is the classic mistake
      * with this format and fails against every real server-issued file.
+     * Nothing parses bytes an attacker chose before this passes: not even the
+     * kid.
      */
     if (keys != NULL) {
-        verified = tamga_key_set_find_verifier(keys, TAMGA_SIGNING_CONTEXT_LICENSE_FILE,
-                                               (const unsigned char *)cert.enc, cert.enc_len,
-                                               signature, TAMGA_ML_DSA_87_SIG_LEN);
+        status = tamga_key_set_verify(keys, TAMGA_SIGNING_CONTEXT_LICENSE_FILE,
+                                      (const unsigned char *)cert.enc, cert.enc_len, signature,
+                                      signature_len, "licence-file");
     } else {
-        verified = tamga_ml_dsa_87_verify(
-            public_key, public_key_len, TAMGA_SIGNING_CONTEXT_LICENSE_FILE,
-            (const unsigned char *)cert.enc, cert.enc_len, signature, TAMGA_ML_DSA_87_SIG_LEN);
+        status =
+            tamga_single_key_verify(public_key, public_key_len, TAMGA_SIGNING_CONTEXT_LICENSE_FILE,
+                                    (const unsigned char *)cert.enc, cert.enc_len, signature,
+                                    signature_len, "licence-file");
     }
     tamga_free(signature);
-
-    if (!verified) {
-        /* Nothing parses bytes an attacker chose: not even the kid. */
+    if (status != TAMGA_OK) {
         tamga_cert_free(&cert);
-        return (keys != NULL) ? tamga_key_set_refuse(keys, "licence-file")
-                              : tamga_error_set(TAMGA_ERR_SIGNATURE_INVALID,
-                                                "licence-file signature did not verify");
+        return status;
     }
     /* After the signature, before a byte of enc is decoded: a plain file the
      * caller refuses is never opened. */

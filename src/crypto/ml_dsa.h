@@ -69,13 +69,18 @@ void tamga_ml_dsa_key_id(const unsigned char spki[TAMGA_ML_DSA_87_SPKI_LEN],
 
 /**
  * Verifies `signature` over `message` under the SPKI `spki`, with the context
- * string of `context`. False on any malformed input -- an invalid SPKI, a
- * signature that is not exactly TAMGA_ML_DSA_87_SIG_LEN bytes, an unknown
- * context -- as well as on a signature that does not verify.
+ * string of `context`. TAMGA_OK when it verifies; TAMGA_ERR_SIGNATURE_INVALID
+ * on any malformed input -- an invalid SPKI, a signature that is not exactly
+ * TAMGA_ML_DSA_87_SIG_LEN bytes, an unknown context -- as well as on a
+ * signature that does not verify; TAMGA_ERR_OUT_OF_MEMORY when the verifier's
+ * working buffers (about 70 KiB, on the heap) could not be allocated, which
+ * says nothing about the signature. Does not touch the error slot.
  */
-TAMGA_NODISCARD bool tamga_ml_dsa_87_verify(const unsigned char *spki, size_t spki_len,
-                                            TamgaSigningContext context,
-                                            const unsigned char *message, size_t message_len,
-                                            const unsigned char *signature, size_t signature_len);
+TAMGA_NODISCARD TamgaErrorCode tamga_ml_dsa_87_verify(const unsigned char *spki, size_t spki_len,
+                                                      TamgaSigningContext context,
+                                                      const unsigned char *message,
+                                                      size_t message_len,
+                                                      const unsigned char *signature,
+                                                      size_t signature_len);
 
 #endif /* TAMGA_CRYPTO_ML_DSA_H */

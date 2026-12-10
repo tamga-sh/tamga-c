@@ -413,7 +413,7 @@ static TamgaErrorCode tamga_envelope_verify(const TamgaSigningKeySet *keys,
     size_t message_len = 0u;
     int64_t timestamp = 0;
     size_t nonce_len;
-    bool verified;
+    TamgaErrorCode verdict;
     bool out_of_memory = false;
     const bool has_body = request->body != NULL && request->body_len > 0u;
 
@@ -441,26 +441,31 @@ static TamgaErrorCode tamga_envelope_verify(const TamgaSigningKeySet *keys,
     if (message == NULL) {
         return tamga_signature_out_of_memory("build the signature base");
     }
-    /* 6: under the key keyid names and no other, and never a retired one. A
+    /* 6: under the key keyid names and no other, and only a live one. A
      * response is live, so the active key signed it; trying the rest, or a
-     * retired key, would let a verdict signed by an old key pass forever,
-     * since step 7 never consults the clock. */
+     * key that is not active, would let a verdict signed by an old key pass
+     * forever, since step 7 never consults the clock. */
     signature = tamga_decode_signature(envelope->signature, &out_of_memory);
     key = tamga_key_set_lookup_live(keys, params.keyid);
-    verified = signature != NULL && key != NULL &&
-               tamga_ml_dsa_87_verify(
-                   key, TAMGA_ML_DSA_87_SPKI_LEN, TAMGA_SIGNING_CONTEXT_VALIDATION_RESPONSE,
-                   (const unsigned char *)message, message_len, signature, TAMGA_ML_DSA_87_SIG_LEN);
+    verdict = TAMGA_ERR_SIGNATURE_INVALID;
+    if (signature != NULL && key != NULL) {
+        verdict = tamga_ml_dsa_87_verify(
+            key, TAMGA_ML_DSA_87_SPKI_LEN, TAMGA_SIGNING_CONTEXT_VALIDATION_RESPONSE,
+            (const unsigned char *)message, message_len, signature, TAMGA_ML_DSA_87_SIG_LEN);
+    }
     tamga_free(signature);
     tamga_string_free(message);
     if (out_of_memory) {
         return tamga_signature_out_of_memory("decode the signature");
     }
     if (key == NULL) {
-        return tamga_signature_invalid(
-            "no held key that is not retired has the keyid the signature names");
+        return tamga_signature_invalid("no live (active, not retired) held key has the keyid "
+                                       "the signature names");
     }
-    if (!verified) {
+    if (verdict == TAMGA_ERR_OUT_OF_MEMORY) {
+        return tamga_signature_out_of_memory("allocate the signature verifier's working memory");
+    }
+    if (verdict != TAMGA_OK) {
         return tamga_signature_invalid("the signature does not verify under the key it names");
     }
     /* 7 */
@@ -534,13 +539,13 @@ TamgaErrorCode tamga_response_signature_verify(const TamgaSigningKeySet *keys, b
         tamga_json_free(document);
         return status;
     }
-    body = tamga_base64_decode_alloc_why(envelope.body, envelope.body_len, &body_len, &why);
+    body = tamga_base64_decode_padded_alloc_why(envelope.body, envelope.body_len, &body_len, &why);
     if (body == NULL) {
         tamga_json_free(document);
         if (why == TAMGA_BASE64_FAILURE_OUT_OF_MEMORY) {
             return tamga_signature_out_of_memory("decode the signed body");
         }
-        return tamga_signature_invalid("the signed body is not standard base64");
+        return tamga_signature_invalid("the signed body is not padded standard base64");
     }
 
     status = tamga_envelope_verify(keys, request, response, &envelope, body, body_len);

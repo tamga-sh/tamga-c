@@ -405,6 +405,19 @@ unsigned char *tamga_base64_decode_alloc_why(const char *in, size_t in_len, size
     return buf;
 }
 
+unsigned char *tamga_base64_decode_padded_alloc_why(const char *in, size_t in_len, size_t *out_len,
+                                                    TamgaBase64Failure *out_failure) {
+    /* tamga_base64_decode() already refuses padding that is present but wrong,
+     * so a whole number of quartets is all that makes it mandatory. */
+    if (in_len % 4u != 0u) {
+        if (out_failure != NULL) {
+            *out_failure = TAMGA_BASE64_FAILURE_MALFORMED;
+        }
+        return NULL;
+    }
+    return tamga_base64_decode_alloc_why(in, in_len, out_len, out_failure);
+}
+
 unsigned char *tamga_base64_decode_alloc(const char *in, size_t in_len, size_t *out_len) {
     return tamga_base64_decode_alloc_why(in, in_len, out_len, NULL);
 }

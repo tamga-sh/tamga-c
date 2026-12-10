@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "checkout/verify_options.h"
 #include "tamga_error.h"
 #include "tamga_mem.h"
 
@@ -21,8 +22,9 @@ static const char TAMGA_SIGNING_KEY_ALGORITHM[] = "ml_dsa_87";
 typedef struct TamgaSigningKeyEntry {
     char *key_id;
     unsigned char public_key[TAMGA_ML_DSA_87_SPKI_LEN];
-    /* Published as retired. Still trusted for files and proofs signed before
-     * the rotation; never for a live validation response. */
+    /* Not published as the active key (see tamga_key_set_stage_resource()).
+     * Still trusted for files and proofs signed before the rotation; never
+     * for a live validation response. */
     bool retired;
 } TamgaSigningKeyEntry;
 
@@ -221,14 +223,13 @@ static TamgaErrorCode tamga_key_set_stage_resource(TamgaSigningKeySet *staged,
                                                    const TamgaJson *resource, size_t *skipped,
                                                    size_t *mismatched) {
     const TamgaJson *attributes;
-    const char *served_id;
-    const char *algorithm;
+    const TamgaJson *served_id;
+    const TamgaJson *algorithm;
     const char *public_key;
     size_t public_key_len = 0u;
     unsigned char decoded[TAMGA_ML_DSA_87_SPKI_LEN];
     char computed[TAMGA_ML_DSA_KEY_ID_SIZE];
-    const char *status;
-    bool retired;
+    bool live;
     TamgaErrorCode why;
 
     if (resource == NULL || tamga_json_type(resource) != TAMGA_JSON_OBJECT) {
@@ -237,19 +238,22 @@ static TamgaErrorCode tamga_key_set_stage_resource(TamgaSigningKeySet *staged,
     }
     /* ⚠️ The resource id IS the kid, not a UUID like every other resource this
      * SDK reads. */
-    served_id = tamga_json_as_string(tamga_json_object_get(resource, "id"), NULL);
+    served_id = tamga_json_object_get(resource, "id");
     attributes = tamga_json_object_get(resource, "attributes");
-    algorithm = tamga_json_as_string(tamga_json_object_get(attributes, "algorithm"), NULL);
+    algorithm = tamga_json_object_get(attributes, "algorithm");
     /* ⚠️ `publicKey` is camelCase inside an otherwise snake_case resource --
      * the single per-field rename on this struct. `algorithm`, `status`,
      * `created` and `retired` are all bare. */
     public_key =
         tamga_json_as_string(tamga_json_object_get(attributes, "publicKey"), &public_key_len);
-    if (served_id == NULL || served_id[0] == '\0' || algorithm == NULL || public_key == NULL) {
+    /* Every string here is compared by its stored length (tamga_json_string_is),
+     * so an embedded NUL cannot cut "ml_dsa_87\u0000x" down to "ml_dsa_87". */
+    if (tamga_json_as_string(served_id, NULL) == NULL ||
+        tamga_json_as_string(algorithm, NULL) == NULL || public_key == NULL) {
         (*skipped)++;
         return TAMGA_OK;
     }
-    if (strcmp(algorithm, TAMGA_SIGNING_KEY_ALGORITHM) != 0) {
+    if (!tamga_json_string_is(algorithm, TAMGA_SIGNING_KEY_ALGORITHM)) {
         /* A future algorithm this build has no verifier for. Skipping it keeps
          * every ML-DSA-87 key in the same response usable. */
         (*skipped)++;
@@ -273,14 +277,21 @@ static TamgaErrorCode tamga_key_set_stage_resource(TamgaSigningKeySet *staged,
      * vouches for. Counted, so an operator can see it.
      */
     tamga_ml_dsa_key_id(decoded, computed);
-    if (strcmp(computed, served_id) != 0) {
+    if (!tamga_json_string_is(served_id, computed)) {
         (*mismatched)++;
         return TAMGA_OK;
     }
-    status = tamga_json_as_string(tamga_json_object_get(attributes, "status"), NULL);
-    retired = (status != NULL && strcmp(status, "retired") == 0) ||
-              tamga_json_as_string(tamga_json_object_get(attributes, "retired"), NULL) != NULL;
-    return tamga_key_set_append(staged, computed, decoded, retired);
+    /*
+     * An allowlist, not a denylist: live only as exactly "active" with no
+     * `retired` member at all (the server omits it until the key retires).
+     * "revoked", "Retired", a missing status, or any `retired` value -- null
+     * included -- all leave the key usable for files and proofs only, so a
+     * status this build has never heard of can never let an old key sign a
+     * live verdict.
+     */
+    live = tamga_json_string_is(tamga_json_object_get(attributes, "status"), "active") &&
+           tamga_json_object_get(attributes, "retired") == NULL;
+    return tamga_key_set_append(staged, computed, decoded, !live);
 }
 
 TamgaErrorCode tamga_key_set_add_json(TamgaSigningKeySet *set, const char *json, size_t json_len,
@@ -403,22 +414,58 @@ const unsigned char *tamga_key_set_lookup_live(const TamgaSigningKeySet *set, co
     return NULL;
 }
 
-bool tamga_key_set_find_verifier(const TamgaSigningKeySet *set, TamgaSigningContext context,
-                                 const unsigned char *message, size_t message_len,
-                                 const unsigned char *signature, size_t signature_len) {
+TamgaErrorCode tamga_key_set_verify(const TamgaSigningKeySet *set, TamgaSigningContext context,
+                                    const unsigned char *message, size_t message_len,
+                                    const unsigned char *signature, size_t signature_len,
+                                    const char *what) {
     size_t i;
+    TamgaErrorCode verdict;
 
-    if (set == NULL || message == NULL || signature == NULL ||
-        signature_len != TAMGA_ML_DSA_87_SIG_LEN) {
-        return false;
+    if (set == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "a required argument was null");
+    }
+    /* One answer for every signature that is not the right bytes: missing,
+     * not base64, the wrong length or simply wrong all read the same. */
+    if (signature == NULL || signature_len != TAMGA_ML_DSA_87_SIG_LEN) {
+        return tamga_key_set_refuse(set, what);
     }
     for (i = 0u; i < set->count; i++) {
-        if (tamga_ml_dsa_87_verify(set->entries[i].public_key, TAMGA_ML_DSA_87_SPKI_LEN, context,
-                                   message, message_len, signature, signature_len)) {
-            return true;
+        verdict = tamga_ml_dsa_87_verify(set->entries[i].public_key, TAMGA_ML_DSA_87_SPKI_LEN,
+                                         context, message, message_len, signature, signature_len);
+        if (verdict == TAMGA_OK) {
+            return TAMGA_OK;
+        }
+        if (verdict == TAMGA_ERR_OUT_OF_MEMORY) {
+            return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY,
+                                   "could not allocate the signature verifier's working memory");
         }
     }
-    return false;
+    return tamga_key_set_refuse(set, what);
+}
+
+TamgaErrorCode tamga_single_key_verify(const unsigned char *spki, size_t spki_len,
+                                       TamgaSigningContext context, const unsigned char *message,
+                                       size_t message_len, const unsigned char *signature,
+                                       size_t signature_len, const char *what) {
+    TamgaErrorCode verdict;
+
+    if (signature == NULL) {
+        return tamga_error_set(TAMGA_ERR_INVALID_BASE64, "the signature field is not valid base64");
+    }
+    if (signature_len != TAMGA_ML_DSA_87_SIG_LEN) {
+        return tamga_error_set(TAMGA_ERR_SIGNATURE_INVALID,
+                               "the %s signature is not the expected length", what);
+    }
+    verdict = tamga_ml_dsa_87_verify(spki, spki_len, context, message, message_len, signature,
+                                     signature_len);
+    if (verdict == TAMGA_ERR_OUT_OF_MEMORY) {
+        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY,
+                               "could not allocate the signature verifier's working memory");
+    }
+    if (verdict != TAMGA_OK) {
+        return tamga_error_set(TAMGA_ERR_SIGNATURE_INVALID, "%s signature did not verify", what);
+    }
+    return TAMGA_OK;
 }
 
 TamgaErrorCode tamga_key_set_refuse(const TamgaSigningKeySet *set, const char *what) {

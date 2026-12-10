@@ -76,7 +76,7 @@ TamgaErrorCode tamga_ml_dsa_decode_public_key(const char *b64, size_t b64_len,
     if (b64 == NULL || out == NULL) {
         return TAMGA_ERR_NULL_ARGUMENT;
     }
-    decoded = tamga_base64_decode_alloc_why(b64, b64_len, &decoded_len, &why);
+    decoded = tamga_base64_decode_padded_alloc_why(b64, b64_len, &decoded_len, &why);
     if (decoded == NULL) {
         return (why == TAMGA_BASE64_FAILURE_OUT_OF_MEMORY) ? TAMGA_ERR_OUT_OF_MEMORY
                                                            : TAMGA_ERR_INVALID_BASE64;
@@ -99,23 +99,30 @@ void tamga_ml_dsa_key_id(const unsigned char spki[TAMGA_ML_DSA_87_SPKI_LEN],
     tamga_hex_encode(digest, (TAMGA_ML_DSA_KEY_ID_SIZE - 1u) / 2u, out);
 }
 
-bool tamga_ml_dsa_87_verify(const unsigned char *spki, size_t spki_len, TamgaSigningContext context,
-                            const unsigned char *message, size_t message_len,
-                            const unsigned char *signature, size_t signature_len) {
+TamgaErrorCode tamga_ml_dsa_87_verify(const unsigned char *spki, size_t spki_len,
+                                      TamgaSigningContext context, const unsigned char *message,
+                                      size_t message_len, const unsigned char *signature,
+                                      size_t signature_len) {
     const char *ctx;
     size_t ctx_len = 0u;
+    int verdict;
 
     if (!tamga_ml_dsa_spki_is_valid(spki, spki_len) || signature == NULL ||
         signature_len != TAMGA_ML_DSA_87_SIG_LEN || (message == NULL && message_len != 0u)) {
-        return false;
+        return TAMGA_ERR_SIGNATURE_INVALID;
     }
     ctx = tamga_signing_context_string(context, &ctx_len);
     if (ctx == NULL) {
-        return false;
+        return TAMGA_ERR_SIGNATURE_INVALID;
     }
     /* FIPS 204 binds the context as 0x00 || len(ctx) || ctx || M inside the
      * library; it is never prepended to the message here. */
-    return tamga_mldsa_verify(signature, (message != NULL) ? message : (const unsigned char *)"",
-                              message_len, (const unsigned char *)ctx, ctx_len,
-                              &spki[TAMGA_ML_DSA_87_SPKI_PREFIX_LEN]) == 0;
+    verdict = tamga_mldsa_verify(signature, (message != NULL) ? message : (const unsigned char *)"",
+                                 message_len, (const unsigned char *)ctx, ctx_len,
+                                 &spki[TAMGA_ML_DSA_87_SPKI_PREFIX_LEN]);
+    if (verdict == TAMGA_MLDSA_OK) {
+        return TAMGA_OK;
+    }
+    return (verdict == TAMGA_MLDSA_ERR_OUT_OF_MEMORY) ? TAMGA_ERR_OUT_OF_MEMORY
+                                                      : TAMGA_ERR_SIGNATURE_INVALID;
 }

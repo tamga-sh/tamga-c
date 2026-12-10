@@ -145,32 +145,32 @@ TamgaErrorCode tamga_proof_v3_verify(const char *proof, const TamgaSigningKeySet
     *out_payload = NULL;
     proof_len = strlen(proof);
     if (proof_len <= prefix_len || memcmp(proof, TAMGA_PROOF_V3_PREFIX, prefix_len) != 0) {
-        return tamga_error_set(TAMGA_ERR_INVALID_BASE64, "an offline proof v3 starts with \"v3.\"");
+        /* A v2 or v1x0 proof is a retired scheme, the answer the retired
+         * entry points give too. */
+        return tamga_error_set(TAMGA_ERR_UNSUPPORTED_SCHEME,
+                               "an offline proof v3 starts with \"v3.\"");
     }
     middle = &proof[prefix_len];
     dot = strchr(middle, '.');
     if (dot == NULL || dot == middle || dot[1] == '\0' || strchr(dot + 1, '.') != NULL) {
-        return tamga_error_set(TAMGA_ERR_INVALID_BASE64,
+        return tamga_error_set(TAMGA_ERR_INVALID_JSON,
                                "an offline proof v3 is \"v3.<payload>.<signature>\"");
     }
     middle_len = (size_t)(dot - middle);
 
     signature = tamga_base64url_decode_alloc_why(dot + 1, strlen(dot + 1), &signature_len, &why);
-    if (signature == NULL) {
-        if (why == TAMGA_BASE64_FAILURE_OUT_OF_MEMORY) {
-            return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not decode the proof signature");
-        }
-        return tamga_error_set(TAMGA_ERR_INVALID_BASE64, "the proof signature is not base64url");
+    if (signature == NULL && why == TAMGA_BASE64_FAILURE_OUT_OF_MEMORY) {
+        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not decode the proof signature");
     }
-    /* Over the ASCII of the middle segment, before it is decoded. */
-    if (signature_len != TAMGA_ML_DSA_87_SIG_LEN ||
-        !tamga_key_set_find_verifier(keys, TAMGA_SIGNING_CONTEXT_OFFLINE_PROOF,
-                                     (const unsigned char *)middle, middle_len, signature,
-                                     signature_len)) {
-        tamga_free(signature);
-        return tamga_key_set_refuse(keys, "the offline proof's");
-    }
+    /* Over the ASCII of the middle segment, before it is decoded. A signature
+     * segment that is not base64url is refused like any other bad signature. */
+    status = tamga_key_set_verify(keys, TAMGA_SIGNING_CONTEXT_OFFLINE_PROOF,
+                                  (const unsigned char *)middle, middle_len, signature,
+                                  signature_len, "the offline proof's");
     tamga_free(signature);
+    if (status != TAMGA_OK) {
+        return status;
+    }
 
     payload_bytes = tamga_base64url_decode_alloc_why(middle, middle_len, &payload_len, &why);
     if (payload_bytes == NULL) {

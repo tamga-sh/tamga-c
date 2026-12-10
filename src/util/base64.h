@@ -57,6 +57,16 @@ TAMGA_NODISCARD unsigned char *tamga_base64_decode_alloc(const char *in, size_t 
                                                          size_t *out_len);
 
 /**
+ * As tamga_base64_decode_alloc_why(), but the '=' padding is mandatory: the
+ * input must be a whole number of four-character groups. For the values the
+ * server always encodes padded -- public keys, a file's `sig`, a signed
+ * response's `body` -- so each has exactly one accepted spelling.
+ */
+TAMGA_NODISCARD unsigned char *
+tamga_base64_decode_padded_alloc_why(const char *in, size_t in_len, size_t *out_len,
+                                     TamgaBase64Failure *out_failure);
+
+/**
  * As tamga_base64_decode_alloc_why() for the URL-safe alphabet without
  * padding (RFC 4648 section 5, as a JWT or the offline proof v2 uses it). The
  * same strictness applies: '+', '/' and '=' are refused, as are whitespace, a
