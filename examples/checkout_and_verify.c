@@ -3,13 +3,14 @@
  * without the network.
  *
  *   checkout_and_verify <account-id> <license-id> <license-key> \
- *                       <ed25519-pubkey-hex> [ttl-seconds] [host]
+ *                       <public-key-file> [ttl-seconds] [host]
  *
  * This is the pattern for software that must keep working offline: check out
  * a file while connected, store it, and verify it locally from then on. The
  * verification below makes no network call at all -- it needs only the file
- * and the account's public key, both of which can be embedded in the
- * application.
+ * and the account's ML-DSA-87 public key (the base64 `publicKey` from
+ * GET /signing-keys, read here from a file), both of which can be embedded in
+ * the application.
  *
  * The ttl matters. A file checked out without one never expires, so an
  * offline grace period is really "forever" unless a ttl is requested.
@@ -18,28 +19,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "example_io.h"
 #include "tamga.h"
-
-/* Decodes 64 hex characters into the account's 32-byte Ed25519 public key. */
-static int parse_pubkey(const char *hex, uint8_t out[32]) {
-    size_t i;
-    if (strlen(hex) != 64u) {
-        return 0;
-    }
-    for (i = 0u; i < 32u; i++) {
-        unsigned int byte;
-        if (sscanf(&hex[i * 2u], "%2x", &byte) != 1) {
-            return 0;
-        }
-        out[i] = (uint8_t)byte;
-    }
-    return 1;
-}
 
 int main(int argc, char **argv) {
     const char *host = "api.tamga.sh";
     long ttl = 86400;
-    uint8_t pubkey[32];
+    TamgaSigningKeySet *keys = NULL;
     TamgaClient *client = NULL;
     TamgaResponse *response = NULL;
     TamgaLicenseFile *file = NULL;
@@ -49,12 +35,13 @@ int main(int argc, char **argv) {
     if (argc < 5) {
         (void)fprintf(stderr,
                       "usage: %s <account-id> <license-id> <license-key> "
-                      "<ed25519-pubkey-hex> [ttl-seconds] [host]\n",
+                      "<public-key-file> [ttl-seconds] [host]\n",
                       argv[0]);
         return 2;
     }
-    if (!parse_pubkey(argv[4], pubkey)) {
-        (void)fprintf(stderr, "the public key must be 64 hex characters\n");
+    keys = key_set_from_file(argv[4]);
+    if (keys == NULL) {
+        (void)fprintf(stderr, "%s is not an ML-DSA-87 public key\n", argv[4]);
         return 2;
     }
     if (argc > 5) {
@@ -71,6 +58,7 @@ int main(int argc, char **argv) {
     if (code != TAMGA_OK) {
         (void)fprintf(stderr, "setup failed: %s\n", tamga_last_error_message());
         tamga_client_free(client);
+        tamga_signing_key_set_free(keys);
         return 2;
     }
 
@@ -82,6 +70,7 @@ int main(int argc, char **argv) {
         (void)fprintf(stderr, "checkout failed: %s\n", tamga_error_name(code));
         tamga_response_free(response);
         tamga_client_free(client);
+        tamga_signing_key_set_free(keys);
         return 2;
     }
 
@@ -93,7 +82,7 @@ int main(int argc, char **argv) {
                (unsigned long)pem_len);
 
         /* Everything from here needs no network. */
-        code = tamga_license_file_verify(pem, pem_len, pubkey, argv[3], &file);
+        code = tamga_license_file_verify_with_key_set(pem, pem_len, keys, argv[3], &file);
         if (code != TAMGA_OK) {
             (void)fprintf(stderr, "offline verification failed: %s (%s)\n", tamga_error_name(code),
                           tamga_last_error_message());
@@ -111,5 +100,6 @@ int main(int argc, char **argv) {
     tamga_license_file_free(file);
     tamga_response_free(response);
     tamga_client_free(client);
+    tamga_signing_key_set_free(keys);
     return exit_status;
 }
