@@ -21,6 +21,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # The vendored verifier is meant to be byte-for-byte upstream's; an edit
+      # to it, deliberate or not, fails here rather than shipping unnoticed.
+      - name: Vendored mldsa-native matches its checksums
+        working-directory: third_party/mldsa-native
+        run: sha256sum --check --strict SHA256SUMS
+
       # Pinned to an exact version, and installed from PyPI rather than apt so
       # the pin actually holds. `apt-get install clang-format` follows whatever
       # the runner image ships, and clang-format's output changes between major
@@ -300,6 +306,19 @@ jobs:
             exit 1
           fi
           echo "ok: no dependencies beyond libc"
+
+      # Everything in the vendored verifier is static except the one entry
+      # point the library calls, so a consumer linking the static archive can
+      # never collide with, or reach, mldsa-native's internals.
+      - name: Assert the static archive exposes one ML-DSA symbol
+        run: |
+          EXPORTED=$(nm -g --defined-only build-none/libtamga.a 2>/dev/null \
+            | awk 'NF == 3 {print $3}' | grep -i mldsa | sort -u)
+          echo "$EXPORTED"
+          if [ "$EXPORTED" != "tamga_mldsa_verify" ]; then
+            echo "unexpected ML-DSA symbols in the static archive" >&2
+            exit 1
+          fi
 
   coverage:
     name: line coverage (80%)
