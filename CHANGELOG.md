@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.0](https://github.com/tamga-sh/tamga-c/compare/v1.7.0...v1.8.0) (2026-12-10)
+
+
+### Features
+
+* verify signatures with ML-DSA-87 under per-format FIPS 204 contexts ([#58](https://github.com/tamga-sh/tamga-c/issues/58)) ([4fb540a](https://github.com/tamga-sh/tamga-c/commit/4fb540a3e4006af8145248cbdd8fc8d883aaff2e))
+
 ## [1.7.0](https://github.com/tamga-sh/tamga-c/compare/v1.6.0...v1.7.0) (2026-12-05)
 
 
