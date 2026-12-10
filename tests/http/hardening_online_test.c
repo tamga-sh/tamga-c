@@ -12,6 +12,7 @@
 #include "http/response_signature.h"
 #include "mock_transport.h"
 #include "tamga_error.h"
+#include "tamga_mem.h"
 #include "util/json.h"
 
 #include <stdio.h>
@@ -23,7 +24,8 @@ static const char POLICY_ID[] = "01936f3e-0000-7000-8000-00000000c001";
 static const char PRODUCT[] = "01936f3e-0000-7000-8000-00000000d001";
 static const char OTHER_PRODUCT[] = "01936f3e-0000-7000-8000-00000000d999";
 static const char MACHINE_ID[] = "01936f3e-0000-7000-8000-00000000e001";
-static const char PUBLIC_KEY[] = "ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ=";
+/* The response-signature vector key, as tt_vector_public_key() reads it. */
+static char PUBLIC_KEY[4096];
 
 static TamgaClient *make_client(MockTransport *mock) {
     TamgaClient *client = NULL;
@@ -467,37 +469,29 @@ TT_TEST(the_new_server_codes_parse_into_typed_errors) {
     }
 }
 
-TT_TEST(the_proof_accessors_read_both_proofs_and_tolerate_an_older_server) {
+TT_TEST(the_proof_accessor_reads_the_v3_proof_and_the_v2_accessor_is_retired) {
     MockTransport mock;
     TamgaClient *client;
     TamgaResponse *response = NULL;
 
     mock_reset(&mock);
-    mock_reply(&mock, 200,
-               "{\"data\":{},\"meta\":{\"proof\":\"v1x0.AAAA\",\"proof_v2\":\"v2.a.b\"}}");
+    /* Even a reply that still carried proof_v2 does not surface it. */
+    mock_reply(&mock, 200, "{\"data\":{},\"meta\":{\"proof\":\"v3.a.b\",\"proof_v2\":\"v2.a.b\"}}");
     client = make_client(&mock);
     TT_ASSERT_NOT_NULL(client);
     TT_ASSERT_EQ_INT(tamga_client_generate_offline_proof(client, MACHINE_ID, NULL, &response),
                      TAMGA_OK);
-    TT_ASSERT_EQ_STR(tamga_response_offline_proof(response), "v1x0.AAAA");
-    TT_ASSERT_EQ_STR(tamga_response_offline_proof_v2(response), "v2.a.b");
+    TT_ASSERT_EQ_STR(tamga_response_offline_proof(response), "v3.a.b");
+    TT_ASSERT_NULL(tamga_response_offline_proof_v2(response));
     tamga_response_free(response);
 
     response = NULL;
     mock_reset(&mock);
-    mock_reply(&mock, 200, "{\"data\":{},\"meta\":{\"proof\":\"v1x0.AAAA\"}}");
+    mock_reply(&mock, 200, "{\"data\":{},\"meta\":{}}");
     TT_ASSERT_EQ_INT(tamga_client_generate_offline_proof(client, MACHINE_ID, NULL, &response),
                      TAMGA_OK);
-    TT_ASSERT_NULL(tamga_response_offline_proof_v2(response));
+    TT_ASSERT_NULL(tamga_response_offline_proof(response));
     TT_ASSERT_NULL(tamga_response_offline_proof(NULL));
-    tamga_response_free(response);
-
-    response = NULL;
-    mock_reset(&mock);
-    mock_reply(&mock, 200, "{\"data\":{},\"meta\":{\"proof\":\"v1x0.AAAA\",\"proof_v2\":null}}");
-    TT_ASSERT_EQ_INT(tamga_client_generate_offline_proof(client, MACHINE_ID, NULL, &response),
-                     TAMGA_OK);
-    TT_ASSERT_NULL(tamga_response_offline_proof_v2(response));
     tamga_response_free(response);
     tamga_client_free(client);
 }
@@ -536,7 +530,7 @@ static void nonce_of(const char *accept_signature, char *out) {
     out[strlen(out) - 1u] = '\0';
 }
 
-static char g_vectors[65536];
+static char g_vectors[262144];
 
 static const char *nested_str(const TamgaJson *object, const char *a, const char *b) {
     return tamga_json_as_string(tamga_json_object_get(tamga_json_object_get(object, a), b), NULL);
@@ -563,13 +557,14 @@ static char *url_of(const TamgaJson *request) {
 static TamgaErrorCode verify_case_directly(const TamgaJson *vectors, const TamgaJson *entry) {
     const TamgaJson *request = tamga_json_object_get(entry, "request");
     const TamgaJson *response = tamga_json_object_get(entry, "response");
-    const TamgaJson *headers = tamga_json_object_get(response, "headers");
     TamgaSigningKeySet *keys = key_set(str(vectors, "public_key_b64"));
     TamgaSignedRequest signed_request;
     TamgaSignedResponse signed_response;
     char nonce[64];
     const char *body = str(request, "body"); /* NULL for a request with none */
     int64_t http_status = 0;
+    char *inner = NULL;
+    size_t inner_len = 0u;
     TamgaErrorCode status;
 
     if (keys == NULL) {
@@ -585,12 +580,20 @@ static TamgaErrorCode verify_case_directly(const TamgaJson *vectors, const Tamga
     signed_request.body = body;
     signed_request.body_len = (body != NULL) ? strlen(body) : 0u;
     signed_response.status = (int)http_status;
-    signed_response.body = str(response, "body");
+    signed_response.body = str(response, "envelope");
     signed_response.body_len = strlen(signed_response.body);
-    signed_response.content_digest = str(headers, "Content-Digest");
-    signed_response.signature_input = str(headers, "Signature-Input");
-    signed_response.signature = str(headers, "Signature");
-    status = tamga_response_signature_verify(keys, true, &signed_request, &signed_response);
+    status = tamga_response_signature_verify(keys, true, &signed_request, &signed_response, &inner,
+                                             &inner_len);
+    /* A verified envelope hands back exactly the body it carried; a failure
+     * hands back nothing. */
+    if (status == TAMGA_OK && (inner == NULL || strcmp(inner, str(response, "body")) != 0 ||
+                               inner_len != strlen(inner))) {
+        status = TAMGA_ERR_UNKNOWN;
+    }
+    if (status != TAMGA_OK && status != TAMGA_ERR_UNKNOWN && inner != NULL) {
+        status = TAMGA_ERR_UNKNOWN;
+    }
+    tamga_free(inner);
     tamga_signing_key_set_free(keys);
     return status;
 }
@@ -606,7 +609,6 @@ static TamgaErrorCode run_case_through_the_client(const TamgaJson *vectors, cons
                                                   MockTransport *mock, bool *out_wire_matches) {
     const TamgaJson *request = tamga_json_object_get(entry, "request");
     const TamgaJson *response = tamga_json_object_get(entry, "response");
-    const TamgaJson *headers = tamga_json_object_get(response, "headers");
     TamgaSigningKeySet *keys = key_set(str(vectors, "public_key_b64"));
     TamgaClient *client = make_client(mock);
     TamgaErrorCode status;
@@ -624,10 +626,7 @@ static TamgaErrorCode run_case_through_the_client(const TamgaJson *vectors, cons
     nonce_of(nested_str(request, "headers", "Tamga-Accept-Signature"), g_nonce);
 
     mock_reset(mock);
-    mock_reply_with_header(mock, (int)http_status, str(response, "body"), "Content-Digest",
-                           str(headers, "Content-Digest"));
-    mock_reply_add_header(mock, "Signature-Input", str(headers, "Signature-Input"));
-    mock_reply_add_header(mock, "Signature", str(headers, "Signature"));
+    mock_reply(mock, (int)http_status, str(response, "envelope"));
 
     status = tamga_client_set_response_signing(client, keys, true);
     tamga_signing_key_set_free(keys); /* the client keeps its own copy */
@@ -665,7 +664,7 @@ TT_TEST(response_signature_vectors) {
 
     TT_ASSERT_NOT_NULL(vectors);
     TT_ASSERT(tamga_json_as_int(tamga_json_object_get(vectors, "version"), &version));
-    TT_ASSERT_EQ_INT(version, 2);
+    TT_ASSERT_EQ_INT(version, 4);
     cases = tamga_json_object_get(vectors, "cases");
     TT_ASSERT_EQ_SIZE(tamga_json_array_len(cases), 11u);
 
@@ -721,6 +720,9 @@ TT_TEST(response_signature_vectors) {
                 TT_ASSERT_EQ_STR(tamga_response_validation_code(response), scope);
             } else if (expects_ok(entry)) {
                 TT_ASSERT(tamga_response_validation_is_valid(response));
+                /* The application reads the inner body, never the envelope. */
+                TT_ASSERT_EQ_STR(tamga_response_json(response, NULL),
+                                 str(tamga_json_object_get(entry, "response"), "body"));
             }
             if (expects_ok(entry)) {
                 /* The client sent exactly the header the vector shows. */
@@ -765,11 +767,20 @@ TT_TEST(an_unsigned_response_is_missing_only_when_signing_is_required) {
                      TAMGA_ERR_RESPONSE_SIGNATURE_MISSING);
     TT_ASSERT_NULL(response);
 
-    /* Some but not all headers is never "missing": it is wrong. */
+    /* A body that names meta.signed but is not the exact envelope is never
+     * "missing": it is wrong, required or not. */
     mock_reset(&mock);
-    mock_reply_with_header(&mock, 200, body, "Content-Digest", "sha-256=:AAAA:");
+    mock_reply(&mock, 200, "{\"meta\":{\"signed\":{\"body\":\"e30=\"}}}");
     TT_ASSERT_EQ_INT(tamga_client_validate_by_key(client, "KEY-1", NULL, &response),
                      TAMGA_ERR_RESPONSE_SIGNATURE_INVALID);
+    TT_ASSERT_NULL(response);
+    TT_ASSERT_EQ_INT(tamga_client_set_response_signing(client, keys, false), TAMGA_OK);
+    mock_reset(&mock);
+    mock_reply(&mock, 200, "{\"meta\":{\"signed\":{\"body\":\"e30=\"}}}");
+    TT_ASSERT_EQ_INT(tamga_client_validate_by_key(client, "KEY-1", NULL, &response),
+                     TAMGA_ERR_RESPONSE_SIGNATURE_INVALID);
+    TT_ASSERT_NULL(response);
+    TT_ASSERT_EQ_INT(tamga_client_set_response_signing(client, keys, true), TAMGA_OK);
 
     /* Non-validation routes and error statuses never ask. */
     response = NULL;
@@ -980,6 +991,10 @@ TT_TEST(a_missing_signing_key_is_a_typed_error_with_signing_on_whether_or_not_it
 }
 
 int main(void) {
+    if (!tt_vector_public_key("response-signature.json", PUBLIC_KEY, sizeof(PUBLIC_KEY))) {
+        (void)fprintf(stderr, "could not read the vector key\n");
+        return 1;
+    }
     TT_RUN(a_pinned_client_sends_scope_product_on_validate_by_key);
     TT_RUN(validate_by_key_scoped_sends_the_scope_and_drops_unsupported_members);
     TT_RUN(an_explicit_scope_product_wins_over_the_pin);
@@ -994,7 +1009,7 @@ int main(void) {
     TT_RUN(a_valid_verdict_keeps_the_machine_and_a_failed_validation_deletes_nothing);
     TT_RUN(an_over_limit_verdict_keeps_its_documented_shape_but_a_failed_delete_is_reported);
     TT_RUN(the_new_server_codes_parse_into_typed_errors);
-    TT_RUN(the_proof_accessors_read_both_proofs_and_tolerate_an_older_server);
+    TT_RUN(the_proof_accessor_reads_the_v3_proof_and_the_v2_accessor_is_retired);
     TT_RUN(response_signature_vectors);
     TT_RUN(an_unsigned_response_is_missing_only_when_signing_is_required);
     TT_RUN(every_request_carries_a_fresh_32_character_nonce_from_the_os);

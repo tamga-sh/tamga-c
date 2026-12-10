@@ -21,6 +21,7 @@ function(tamga_add_whitebox_test NAME SOURCE)
         ${CMAKE_SOURCE_DIR}/include
         ${CMAKE_SOURCE_DIR}/src
         ${CMAKE_SOURCE_DIR}/tests
+        ${TAMGA_MLDSA_INCLUDE_DIR}
     )
     # TAMGA_STATIC_LIB because this target COMPILES the library's sources
     # rather than linking a library that would carry the definition for it.
@@ -56,9 +57,8 @@ add_subdirectory(unit)
 add_subdirectory(integration)
 add_subdirectory(http)
 
-# tests/c/ is the pre-1.3 C ABI harness. Its source files are kept
-# byte-for-byte unmodified across the native rewrite on purpose: if they still
-# compile and pass, the ABI genuinely did not break.
+# tests/c/ is the C ABI harness: public header only, shared library, the
+# frozen enum values and the exported symbols.
 add_subdirectory(c)
 
 if(TAMGA_C_ENABLE_FUZZ)

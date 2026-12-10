@@ -2,18 +2,17 @@
  * the shape, key-compare, time, product/policy, state and entitlement checks
  * on top of the verify-first path license_file_keyset_fuzz.c already drives.
  * The key set holds the key that signs the seeds under
- * corpus/license_file_ex/ (the golden-vector key), so the seeds verify and the
+ * corpus/license_file_ex/ (the hardening key), so the seeds verify and the
  * fuzzer works on the checks that only run AFTER a signature has passed. The
  * first input bytes also choose which options are on, so one corpus exercises
  * every branch of the check chain. */
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "fuzz_keys.h"
 #include "tamga.h"
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
-
-static const char FIXTURE_KEY_B64[] = "ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ=";
 
 static TamgaSigningKeySet *fuzz_key_set(void) {
     static TamgaSigningKeySet *set;
@@ -21,11 +20,7 @@ static TamgaSigningKeySet *fuzz_key_set(void) {
 
     if (!attempted) {
         attempted = true;
-        if (tamga_signing_key_set_new(&set) == TAMGA_OK &&
-            tamga_signing_key_set_add_public_key(set, FIXTURE_KEY_B64) != TAMGA_OK) {
-            tamga_signing_key_set_free(set);
-            set = NULL;
-        }
+        set = fuzz_key_set_of(FUZZ_HARDENING_KEY_B64, NULL);
     }
     return set;
 }

@@ -10,11 +10,7 @@ tamga_add_test(test_unit_error   error_test.c)
 tamga_add_test(test_unit_json    json_test.c)
 tamga_add_test(test_unit_hash    hash_test.c)
 tamga_add_test(test_unit_gcm     gcm_test.c)
-tamga_add_test(test_unit_fe25519 fe25519_test.c)
-tamga_add_test(test_unit_ed25519 ed25519_test.c)
-tamga_add_test(test_unit_bn      bn_test.c)
-tamga_add_test(test_unit_rsa     rsa_test.c)
-tamga_add_test(test_unit_ecdsa   ecdsa_test.c)
+tamga_add_test(test_unit_ml_dsa  ml_dsa_test.c)
 tamga_add_test(test_unit_signing_key signing_key_test.c)
 tamga_add_test(test_unit_fingerprint fingerprint_test.c)
 tamga_add_test(test_unit_hw_detect hw_detect_test.c)
@@ -63,10 +59,6 @@ tamga_add_whitebox_test(test_unit_fingerprint_sort fingerprint_sort_test.c
     DEPS ${CMAKE_SOURCE_DIR}/src/tamga_mem.c
          ${CMAKE_SOURCE_DIR}/src/tamga_error.c
          ${CMAKE_SOURCE_DIR}/src/util/buf.c)
-
-# Whitebox: p256.c's Montgomery arithmetic is static, and should stay that way.
-tamga_add_whitebox_test(test_unit_p256 p256_test.c
-    DEPS ${CMAKE_SOURCE_DIR}/src/tamga_mem.c)
 
 # Whitebox: the library built against an allocator that can be made to fail,
 # so the OUT_OF_MEMORY branches are reachable at all. tamga_mem.c is excluded

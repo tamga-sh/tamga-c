@@ -1,25 +1,28 @@
 # Fixture generator
 
 A development-only tool. **It is not part of the library, not referenced by
-CMake, and not needed to build, test or use this SDK.** Nothing in `src/`,
-`tests/` or CI touches it, and the library itself has no dependencies at all.
+CMake, and not needed to build, test or use this SDK.** Nothing in `src/` or
+CI runs it, and the library itself has no dependencies at all.
 
-It exists to produce `tests/fixtures/offline/` -- real `.lic`, `.mach` and
-offline-proof files in the server's format -- and, critically, to run each one
-through `tamga-rust`'s verifier before writing it out. Fixtures generated and
-checked by the same implementation prove only self-consistency; these are
-meant to be evidence of interoperability, which requires a second
-implementation to agree.
-
-That second implementation is written in Rust, which is why this directory is.
-It needs a checkout of `tamga-rust` as a sibling of this repository.
+`hardening_fixtures.py` writes `tests/fixtures/hardening/`: licence files,
+machine files and offline proofs signed with ML-DSA-87 under each kind's
+context string, carrying the fields the caller-expectation checks read
+(product, policy, state, entitlements, fingerprint, pairing) and the negative
+cases this SDK must refuse (retired `alg` strings, the wrong or empty context,
+a relabelled PEM, a signature over the decoded bytes, a rotated key, and
+genuinely signed payloads with a repeated key or a number past the double
+range, which only a strict parser refuses).
 
 ```sh
-cargo run
+python3 -m venv .venv && .venv/bin/pip install 'cryptography>=48'
+.venv/bin/python tools/fixture-generator/hardening_fixtures.py tests/fixtures/hardening
 ```
 
-The generator fails rather than writing anything if `tamga-rust` disagrees
-with the expected verdict for any fixture -- including the deliberately broken
-ones, which it asserts are rejected.
+The keys come from fixed seeds, so public keys and kids are stable; ML-DSA
+signing is hedged, so every run writes new (equally valid) signatures.
 
-See `tests/fixtures/offline/README.md` for what each generated file is for.
+These files are not evidence of interoperability: the generator and the
+verifier could share a misreading. That evidence is
+`tests/fixtures/server-machine-files/` (the server's own encoder) and
+`tests/fixtures/vectors/` (the server's conformance vectors, produced with a
+second ML-DSA implementation).

@@ -1,5 +1,5 @@
 /*
- * Known-answer tests for SHA-256, SHA-512, HMAC-SHA256 and HKDF-SHA256.
+ * Known-answer tests for SHA-256, SHA-384, SHA-512, HMAC-SHA256 and HKDF-SHA256.
  *
  * Vectors come from FIPS 180-4, RFC 4231 and RFC 5869, regenerated against a
  * reference implementation rather than transcribed from memory.
@@ -33,6 +33,12 @@ static void expect_digest_hex(const unsigned char *actual, size_t len, const cha
 static void sha256_is(const char *message, const char *expected_hex) {
     unsigned char digest[TAMGA_SHA256_DIGEST_LEN];
     tamga_sha256(message, strlen(message), digest);
+    expect_digest_hex(digest, sizeof(digest), expected_hex);
+}
+
+static void sha384_is(const char *message, const char *expected_hex) {
+    unsigned char digest[TAMGA_SHA384_DIGEST_LEN];
+    tamga_sha384(message, strlen(message), digest);
     expect_digest_hex(digest, sizeof(digest), expected_hex);
 }
 
@@ -120,6 +126,112 @@ TT_TEST(sha512_streams_identically_to_one_shot) {
     }
     tamga_sha512_final(&ctx, streamed);
     TT_ASSERT_EQ_MEM(streamed, one_shot, sizeof(one_shot));
+}
+
+/* FIPS 180-4 / NIST SHA-384 example values. */
+TT_TEST(sha384_matches_fips_vectors) {
+    sha384_is("", "38b060a751ac96384cd9327eb1b1e36a21fdb71114be0743"
+                  "4c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b");
+    sha384_is("abc", "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded163"
+                     "1a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7");
+    sha384_is("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmno"
+              "ijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu",
+              "09330c33f71147e83d192fc782cd1b4753111b173b3b05d2"
+              "2fa08086e3b0f712fcc7c71a557e2db966c3e9fa91746039");
+}
+
+/* Messages of length 0..N filled with (i * 7 + 3) & 0xff, digests from
+ * Python's hashlib: the padding boundaries (111/112/113 and 127/128/129 bytes,
+ * where the length field spills into a second block) are where a hand-written
+ * hash goes wrong. */
+TT_TEST(sha384_matches_hashlib_around_the_block_boundaries) {
+    static const struct {
+        size_t len;
+        const char *hex;
+    } cases[] = {{110, "632778628f59b233252fd41d30012eebc7b7eb367e431971d9353d8242340b55b8c7daa9c0c"
+                       "f6d2daa4a186d05f95851"},
+                 {111, "341388a9dc2275074e90cf394323761919761c805fd9e370977c9966a0e8c81a52135f02577"
+                       "670b0071638a4a26dbc31"},
+                 {112, "619cc5d06138526d70659eccf602d197e63e1050e22039a7feb40a30a5b2b08fb03729e291d"
+                       "f12f8c576e6f1cd8af22a"},
+                 {113, "484a92d02b61b620ccae687fce4cd073eb995294a777d5deb5356bc8c1e2ce984f63f164200"
+                       "58ac5da666fda410a4feb"},
+                 {127, "f8234ab81f5f9641c656680825a9bbb3c2616bcc80b65d5e479a4d96742e1b8742330c9e825"
+                       "6ef5f03caa932487044ca"},
+                 {128, "e8480e9c4dd90f88104a79cbaccec48edbd798a142b4f241d726dc252f1502350e824c7d18d"
+                       "add59d7d716919fb8f9bf"},
+                 {129, "430173387764874661acba1e914e50f6d0fbac534809e859b1da4396fad3d5f24c25c6a2d02"
+                       "486d8fbda3994713d981a"},
+                 {239, "fc75ded15c6080ff96ac03391fc1302ca180128e4b6a4a2f17782f2ec016fc3f79b48b5fed3"
+                       "305fb7fdff9fd29434525"},
+                 {240, "4c4bc5dae174dd68cb5a62e066e01e339e4980e4a35531b732dcf88e9c579e66f7c0d044779"
+                       "e2eda8a597684ca7cffd6"},
+                 {255, "15f3347894a150a64eb82a7044bb5ec8b1d33488716fce4932ba73beb97eabd1ad796bc0a56"
+                       "9129ba98120ae1ed7edce"},
+                 {256, "23f0634552ba15289fa02c8a37e3a391e79e230dca05db03a7696630c5ba3a3352d1624f528"
+                       "32e4d6183c0eb70198e9a"},
+                 {257, "233012efa9647f875d85d37154bffb19077acae572625ebfdc80d3a538447cb754aca3a3a5b"
+                       "dd41df8bf8870e1f0f2bd"}};
+    size_t k;
+
+    for (k = 0u; k < sizeof(cases) / sizeof(cases[0]); k++) {
+        unsigned char message[300];
+        unsigned char digest[TAMGA_SHA384_DIGEST_LEN];
+        size_t i;
+
+        for (i = 0u; i < cases[k].len; i++) {
+            message[i] = (unsigned char)((i * 7u + 3u) & 0xffu);
+        }
+        tamga_sha384(message, cases[k].len, digest);
+        expect_digest_hex(digest, sizeof(digest), cases[k].hex);
+    }
+}
+
+TT_TEST(sha384_is_not_a_truncated_sha512) {
+    unsigned char d384[TAMGA_SHA384_DIGEST_LEN];
+    unsigned char d512[TAMGA_SHA512_DIGEST_LEN];
+
+    tamga_sha384("abc", 3u, d384);
+    tamga_sha512("abc", 3u, d512);
+    /* Different initial values, so the first 48 bytes differ. */
+    TT_ASSERT(memcmp(d384, d512, sizeof(d384)) != 0);
+}
+
+TT_TEST(sha384_streams_identically_to_one_shot) {
+    unsigned char one_shot[TAMGA_SHA384_DIGEST_LEN];
+    unsigned char streamed[TAMGA_SHA384_DIGEST_LEN];
+    unsigned char message[300];
+    TamgaSha512 ctx;
+    size_t i;
+
+    for (i = 0u; i < sizeof(message); i++) {
+        message[i] = (unsigned char)(i & 0xFFu);
+    }
+    tamga_sha384(message, sizeof(message), one_shot);
+    tamga_sha384_init(&ctx);
+    for (i = 0u; i < sizeof(message); i++) {
+        tamga_sha512_update(&ctx, &message[i], 1u);
+    }
+    tamga_sha384_final(&ctx, streamed);
+    TT_ASSERT_EQ_MEM(streamed, one_shot, sizeof(one_shot));
+}
+
+/* One million 'a', the third FIPS vector. */
+TT_TEST(sha384_matches_the_million_a_vector) {
+    unsigned char digest[TAMGA_SHA384_DIGEST_LEN];
+    TamgaSha512 ctx;
+    unsigned char block[1000];
+    unsigned int i;
+
+    memset(block, 'a', sizeof(block));
+    tamga_sha384_init(&ctx);
+    for (i = 0u; i < 1000u; i++) {
+        tamga_sha512_update(&ctx, block, sizeof(block));
+    }
+    tamga_sha384_final(&ctx, digest);
+    expect_digest_hex(digest, sizeof(digest),
+                      "9d0e1809716474cb086e834e310a4a1ced149e9c00f248527972cec5704c2a5b07b8b3dc38ec"
+                      "c4ebae97ddd87f3d8985");
 }
 
 TT_TEST(hmac_sha256_matches_rfc4231) {
@@ -367,6 +479,11 @@ int main(void) {
     TT_RUN(sha256_streams_identically_to_one_shot);
     TT_RUN(sha512_matches_fips_vectors);
     TT_RUN(sha512_streams_identically_to_one_shot);
+    TT_RUN(sha384_matches_fips_vectors);
+    TT_RUN(sha384_matches_hashlib_around_the_block_boundaries);
+    TT_RUN(sha384_is_not_a_truncated_sha512);
+    TT_RUN(sha384_streams_identically_to_one_shot);
+    TT_RUN(sha384_matches_the_million_a_vector);
     TT_RUN(hmac_sha256_matches_rfc4231);
     TT_RUN(hkdf_matches_rfc5869);
     TT_RUN(hkdf_rejects_an_oversized_request);

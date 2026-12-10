@@ -3,18 +3,24 @@
 One directory per target, named after the target's suffix
 (`fuzz_license_file` reads `license_file/`).
 
-Every file here is a real artefact from `tests/fixtures/` — server-format
-licence and machine files, the DER public keys, the proof payloads, and the
+Every file here is a real artefact from `tests/fixtures/`, signed with
+ML-DSA-87 by Python `cryptography` (`hardening/`, `vectors/`) or by the server
+(`server-machine-files/`): licence and machine files, the proofs, and the
 base64 bodies lifted out of two certificates. Nothing here was minted by a
 fuzzer. The one exception is `json/wide_object_with_duplicates.json`, written by
 hand: objects of more than 32 members take a different duplicate-key code path
 from every real fixture, and without a seed that is wide enough the fuzzer has
 to discover that threshold on its own.
 
-The `*_ex` and `proof_v2` directories hold the hardening fixtures
-(`tests/fixtures/hardening/`) and the golden vectors' proofs. The `*_ex`
-seeds start with one extra byte, a bitmask the harness reads to choose which
-options are on, then the file; the proofs are the bare strings.
+The keys the seeds are signed with are compiled into the harnesses
+(`../fuzz_keys.h`), so a genuine seed verifies on the first run. The rejected
+shapes are there too -- the wrong context, a retired `alg`, a relabelled file,
+another key -- because each is a different early exit.
+
+The `*_ex` seeds start with one extra byte, a bitmask the harness reads to
+choose which options are on, then the file. The `proof_v3` seeds are the bare
+proof strings: the hardening proofs and the cross-SDK vectors'
+(`vectors/offline-proof-v3.json`).
 
 **Why seeds matter enough to commit.** Starting from an empty input, a target
 has to rediscover the PEM envelope, then base64, then the certificate JSON,

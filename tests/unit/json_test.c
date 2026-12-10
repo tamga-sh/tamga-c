@@ -225,6 +225,49 @@ TT_TEST(duplicate_keys_keep_the_last_value) {
     canonical_is("{\"a\":1,\"a\":2}", "{\"a\":2}");
 }
 
+static void unique_rejects(const char *text) {
+    const char *err = NULL;
+    TamgaJson *value = tamga_json_parse_unique(text, strlen(text), &err);
+
+    if (value != NULL || err == NULL) {
+        tt_failures_++;
+        (void)fprintf(stderr, "FAIL %s: strict parse accepted: %s\n", tt_current_, text);
+    }
+    tamga_json_free(value);
+}
+
+/* strtod maps a literal past the double range to infinity, which JSON cannot
+ * express; both parsers refuse it rather than carrying inf into a comparison. */
+TT_TEST(rejects_a_number_past_the_double_range) {
+    const char *err = NULL;
+
+    rejects("1e400");
+    rejects("-1e400");
+    rejects("[1E999999]");
+    rejects("{\"iat\":1e309}");
+    unique_rejects("{\"iat\":-1e400}");
+    TT_ASSERT_NULL(tamga_json_parse("1e400", 5u, &err));
+    TT_ASSERT_EQ_STR(err, "number is out of range");
+    /* The edges of the range still parse, and so does an integer literal too
+     * wide for int64 (carried as a double, refused by tamga_json_as_int). */
+    canonical_is("1e308", "1e+308");
+    canonical_is("1e-400", "0.0");
+}
+
+TT_TEST(the_strict_parser_refuses_a_repeated_key_at_any_depth) {
+    const char *err = NULL;
+    TamgaJson *value;
+
+    unique_rejects("{\"a\":1,\"a\":1}");
+    unique_rejects("{\"a\":{\"b\":1,\"c\":2,\"b\":3}}");
+    unique_rejects("[{\"x\":true},{\"y\":1,\"y\":2}]");
+    TT_ASSERT_NULL(tamga_json_parse_unique("{\"a\":1,\"a\":2}", 13u, &err));
+    TT_ASSERT_EQ_STR(err, "duplicate key in object");
+    value = tamga_json_parse_unique("{\"a\":{\"a\":1},\"b\":[{\"a\":2},{\"a\":3}]}", 35u, &err);
+    TT_ASSERT_NOT_NULL(value);
+    tamga_json_free(value);
+}
+
 TT_TEST(rejects_lenient_extensions) {
     rejects("");
     rejects("   ");
@@ -567,6 +610,8 @@ int main(void) {
     TT_RUN(escaping_matches_serde_json);
     TT_RUN(duplicate_keys_keep_the_last_value);
     TT_RUN(rejects_lenient_extensions);
+    TT_RUN(rejects_a_number_past_the_double_range);
+    TT_RUN(the_strict_parser_refuses_a_repeated_key_at_any_depth);
     TT_RUN(rejects_malformed_unicode);
     TT_RUN(rejects_excessive_nesting);
     TT_RUN(accepts_nesting_up_to_the_limit);

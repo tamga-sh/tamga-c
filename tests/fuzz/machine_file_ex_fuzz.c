@@ -1,14 +1,13 @@
 /* tamga_machine_file_verify_ex(), and the licence + machine pair above it.
- * Seeds under corpus/machine_file_ex/ are signed by the golden-vector key; the
+ * Seeds under corpus/machine_file_ex/ are signed by the hardening key; the
  * first byte picks the options and whether the fingerprint matches. */
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "fuzz_keys.h"
 #include "tamga.h"
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
-
-static const char FIXTURE_KEY_B64[] = "ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ=";
 
 static TamgaSigningKeySet *fuzz_key_set(void) {
     static TamgaSigningKeySet *set;
@@ -16,11 +15,7 @@ static TamgaSigningKeySet *fuzz_key_set(void) {
 
     if (!attempted) {
         attempted = true;
-        if (tamga_signing_key_set_new(&set) == TAMGA_OK &&
-            tamga_signing_key_set_add_public_key(set, FIXTURE_KEY_B64) != TAMGA_OK) {
-            tamga_signing_key_set_free(set);
-            set = NULL;
-        }
+        set = fuzz_key_set_of(FUZZ_HARDENING_KEY_B64, NULL);
     }
     return set;
 }
@@ -47,7 +42,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         options.expected_policy_id_count = 1u;
     }
     (void)tamga_machine_file_verify_ex(
-        (const char *)&data[1], size - 1u, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, NULL, 0u, keys,
+        (const char *)&data[1], size - 1u, (uint32_t)TAMGA_SCHEME_ML_DSA_87_SIGN, NULL, 0u, keys,
         "HARDENING-LICENSE-KEY-0001", ((flags & 0x10u) != 0u) ? "fp-hardening-0001" : "fp-other",
         &options, &handle);
     if (handle != NULL) {

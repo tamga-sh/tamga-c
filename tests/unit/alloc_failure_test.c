@@ -23,6 +23,7 @@
 #include "checkout/key_set.h"
 #include "checkout/license_file.h"
 #include "checkout/machine_file.h"
+#include "crypto/ml_dsa.h"
 #include "http/client.h"
 #include "http/response_signature.h"
 #include "support/failing_alloc.h"
@@ -34,20 +35,18 @@
 
 #include <string.h>
 
-#define FILE_CAP 8192
+#define FILE_CAP 32768
+#define KEY_CAP 4096
 
 /*
- * The Ed25519 key for server-machine-files/ed25519_encrypted_valid.machine,
- * copied from that directory's manifest.json, and the fixture's own signed
- * `iat` as the clock, so this walk's expected status stays TAMGA_OK for good --
- * the fixture itself was issued with a one-hour ttl.
+ * The server machine fixtures' own signed `iat` as the clock, so this walk's
+ * expected status stays TAMGA_OK for good -- the fixtures were issued with a
+ * one-hour ttl.
  */
-#define MACHINE_FIXTURE_PUBKEY_B64 "aGO1Aq0cc8n6gLKzfocnHzjDEkg8HvXVuZ+ttLEDDBs="
 #define MACHINE_FIXTURE_IAT 1796083200
 
-/* The licence-file key-set walk below: after the licence fixture's iat, long
- * before its expiry. */
-#define LICENCE_FIXTURE_NOW 1787279129
+/* The hardening licence fixtures: an hour after their iat, before their exp. */
+#define LICENCE_FIXTURE_NOW (1764460800 + 3600)
 
 /* An operation to walk. Returns the library's status; out-params are freed
  * by the operation itself so a leak here is the library's, not the test's. */
@@ -55,16 +54,57 @@ typedef TamgaErrorCode (*AllocOp)(void);
 
 static char g_pem[FILE_CAP];
 static size_t g_pem_len;
-static unsigned char g_ed25519_pubkey[32];
-static unsigned char g_rsa_pubkey[512];
-static size_t g_rsa_pubkey_len;
+static char g_key_a[KEY_CAP];
+static char g_key_b[KEY_CAP];
+static char g_kid_a[TAMGA_KEY_ID_SIZE];
+static char g_kid_b[TAMGA_KEY_ID_SIZE];
+static unsigned char g_machine_spki[TAMGA_ML_DSA_87_SPKI_LEN];
 static char g_proof[FILE_CAP];
-static char g_dataset[FILE_CAP];
 
+static bool load_hardening(const char *name) {
+    char path[128];
+
+    (void)snprintf(path, sizeof(path), "hardening/%s", name);
+    g_pem_len = tt_read_fixture(path, (unsigned char *)g_pem, sizeof(g_pem) - 1u);
+    return g_pem_len != (size_t)-1;
+}
+
+static bool load_hardening_keys(void) {
+    return tt_fixture_string("hardening/constants.txt", "public_key_b64", g_key_a,
+                             sizeof(g_key_a)) &&
+           tt_fixture_string("hardening/constants.txt", "other_public_key_b64", g_key_b,
+                             sizeof(g_key_b)) &&
+           tt_fixture_string("hardening/constants.txt", "kid", g_kid_a, sizeof(g_kid_a)) &&
+           tt_fixture_string("hardening/constants.txt", "other_kid", g_kid_b, sizeof(g_kid_b));
+}
+
+/* A key set holding key A, built inside the walk so its allocations count. */
+static TamgaErrorCode key_set_a(TamgaSigningKeySet **out) {
+    TamgaErrorCode status = tamga_signing_key_set_new(out);
+
+    if (status == TAMGA_OK) {
+        status = tamga_signing_key_set_add_public_key(*out, g_key_a);
+    }
+    return status;
+}
+
+/*
+ * The encrypted licence file through the public key-set entry point: PEM,
+ * certificate, the ML-DSA-87 signature, base64, HKDF, AES-GCM, the JSON
+ * payload, the signed claims and the handle.
+ */
 static TamgaErrorCode verify_licence_file(void) {
+    TamgaSigningKeySet *keys = NULL;
     TamgaLicenseFile *handle = NULL;
-    TamgaErrorCode status =
-        tamga_license_file_verify(g_pem, (uintptr_t)g_pem_len, g_ed25519_pubkey, NULL, &handle);
+    TamgaVerifyOptions options;
+    TamgaErrorCode status = key_set_a(&keys);
+
+    tamga_verify_options_init(&options);
+    options.now_unix = LICENCE_FIXTURE_NOW;
+    if (status == TAMGA_OK) {
+        status = tamga_license_file_verify_ex(g_pem, (uintptr_t)g_pem_len, NULL, keys,
+                                              "HARDENING-LICENSE-KEY-0001", &options, &handle);
+    }
     if (status == TAMGA_OK) {
         char *json = NULL;
         uintptr_t json_len = 0u;
@@ -73,6 +113,7 @@ static TamgaErrorCode verify_licence_file(void) {
         }
     }
     tamga_license_file_free(handle);
+    tamga_signing_key_set_free(keys);
     return status;
 }
 
@@ -80,19 +121,13 @@ static TamgaErrorCode verify_licence_file(void) {
  * The encrypted machine-file path, which is the longer of the two: PEM,
  * certificate, signature, the "<nonce>.<ciphertext>" split, two base64
  * decodes, HKDF, AES-GCM, the JSON payload and the signed claims.
- *
- * It goes through tamga_machine_file_verify_ex() with the fixture's own `iat`
- * as the clock, because the fixture was issued with a one-hour ttl: against
- * the wall clock the public entry point starts answering TAMGA_ERR_EXPIRED an
- * hour after the fixture was generated, and this walk needs a stable expected
- * status.
  */
 static TamgaErrorCode verify_machine_file(void) {
     TamgaMachineFile *machine = NULL;
     TamgaErrorCode status =
-        tt_machine_verify(g_pem, g_pem_len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, g_ed25519_pubkey,
-                          32u, NULL, "TAMGA-FIXTURE-LICENSE-KEY-0001", "fixture-fingerprint-a1b2c3",
-                          MACHINE_FIXTURE_IAT, &machine);
+        tt_machine_verify(g_pem, g_pem_len, (uint32_t)TAMGA_SCHEME_ML_DSA_87_SIGN, g_machine_spki,
+                          sizeof(g_machine_spki), NULL, "TAMGA-FIXTURE-LICENSE-KEY-0001",
+                          "fixture-fingerprint-a1b2c3", MACHINE_FIXTURE_IAT, &machine);
     tamga_machine_file_free(machine);
     return status;
 }
@@ -101,24 +136,15 @@ static TamgaErrorCode verify_machine_file(void) {
  * The key-set path, which is the one that can turn an allocation failure into
  * a VERDICT rather than into an error.
  *
- * A failed strdup of a key id would leave the set quietly short of the key a
- * genuine file names, and the caller would then read the resulting
- * TAMGA_ERR_UNKNOWN_SIGNING_KEY as "this file belongs to another licence" --
- * a wrong and unactionable answer to being out of memory, and the exact shape
- * of the defect this file found in the fingerprint lookup.
+ * A failed copy of a key would leave the set quietly short of the key a
+ * genuine file needs, and the caller would then read the resulting
+ * TAMGA_ERR_SIGNATURE_INVALID as a forgery -- a wrong and unactionable answer
+ * to being out of memory.
  */
+static char g_key_set_document[16384];
+static size_t g_key_set_document_len;
+
 static TamgaErrorCode build_key_set_from_json(void) {
-    static const char DOCUMENT[] =
-        "{\"data\":["
-        "{\"type\":\"signing-keys\",\"id\":\"aaaaaaaaaaaaaaaa\",\"attributes\":{"
-        "\"algorithm\":\"ed25519\","
-        "\"publicKey\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\","
-        "\"status\":\"retired\",\"created\":\"2026-01-01T00:00:00Z\"}},"
-        "{\"type\":\"signing-keys\",\"id\":\"bbbbbbbbbbbbbbbb\",\"attributes\":{"
-        "\"algorithm\":\"ed25519\","
-        "\"publicKey\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\","
-        "\"status\":\"active\",\"created\":\"2026-06-01T00:00:00Z\"}}"
-        "]}";
     TamgaSigningKeySet *set = NULL;
     TamgaErrorCode status = tamga_signing_key_set_new(&set);
     uintptr_t added = 0u;
@@ -126,15 +152,15 @@ static TamgaErrorCode build_key_set_from_json(void) {
     if (status != TAMGA_OK) {
         return status;
     }
-    status = tamga_signing_key_set_add_json(set, DOCUMENT, (uintptr_t)strlen(DOCUMENT), &added,
-                                            NULL, NULL);
+    status = tamga_signing_key_set_add_json(set, g_key_set_document,
+                                            (uintptr_t)g_key_set_document_len, &added, NULL, NULL);
     if (status == TAMGA_OK) {
         /* A reported success has to be a whole one: a partially merged set
          * would verify some of the account's files and report the rest as
          * forged. */
         if (added != 2u || tamga_signing_key_set_count(set) != 2u ||
-            !tamga_signing_key_set_find(set, "aaaaaaaaaaaaaaaa", NULL) ||
-            !tamga_signing_key_set_find(set, "bbbbbbbbbbbbbbbb", NULL)) {
+            !tamga_signing_key_set_find(set, g_kid_a, NULL) ||
+            !tamga_signing_key_set_find(set, g_kid_b, NULL)) {
             status = TAMGA_ERR_UNKNOWN;
         }
     }
@@ -145,42 +171,22 @@ static TamgaErrorCode build_key_set_from_json(void) {
 static TamgaErrorCode verify_licence_file_with_key_set(void) {
     TamgaSigningKeySet *set = NULL;
     TamgaJson *resource = NULL;
-    char *key_b64;
-    char document[512];
-    TamgaErrorCode status;
-    int written;
+    TamgaErrorCode status = tamga_signing_key_set_new(&set);
 
-    key_b64 = tamga_base64_encode_alloc(g_ed25519_pubkey, 32u);
-    if (key_b64 == NULL) {
-        return TAMGA_ERR_OUT_OF_MEMORY;
-    }
-    written = snprintf(document, sizeof(document),
-                       "{\"data\":[{\"type\":\"signing-keys\",\"id\":\"key-1\","
-                       "\"attributes\":{\"algorithm\":\"ed25519\",\"publicKey\":\"%s\","
-                       "\"status\":\"active\",\"created\":\"2026-01-01T00:00:00Z\"}}]}",
-                       key_b64);
-    tamga_free(key_b64);
-    if (written <= 0 || (size_t)written >= sizeof(document)) {
-        return TAMGA_ERR_UNKNOWN;
-    }
-
-    status = tamga_signing_key_set_new(&set);
     if (status == TAMGA_OK) {
-        status =
-            tamga_signing_key_set_add_json(set, document, (uintptr_t)written, NULL, NULL, NULL);
+        status = tamga_signing_key_set_add_json(
+            set, g_key_set_document, (uintptr_t)g_key_set_document_len, NULL, NULL, NULL);
     }
     if (status == TAMGA_OK) {
         status = tamga_license_file_verify_at_with_key_set(g_pem, g_pem_len, set, NULL,
                                                            LICENCE_FIXTURE_NOW, &resource, NULL);
         /*
-         * The verdict must never be manufactured by an allocation failure. An
-         * UNKNOWN_SIGNING_KEY here would mean a failed copy had been reported
-         * as "this file was signed by a key you do not hold" -- which a caller
+         * The verdict must never be manufactured by an allocation failure. A
+         * SIGNATURE_INVALID here would mean a failed copy had been reported
+         * as "this file was not signed by any key you hold" -- which a caller
          * acts on by accusing a customer.
          */
-        if (status == TAMGA_ERR_UNKNOWN_SIGNING_KEY ||
-            status == TAMGA_ERR_SIGNING_KEY_NOT_PUBLISHED ||
-            status == TAMGA_ERR_SIGNATURE_INVALID) {
+        if (status == TAMGA_ERR_SIGNATURE_INVALID) {
             status = TAMGA_ERR_UNKNOWN;
         }
     }
@@ -190,19 +196,34 @@ static TamgaErrorCode verify_licence_file_with_key_set(void) {
 }
 
 static TamgaErrorCode verify_offline_proof(void) {
-    static const char ACCOUNT_ID[] = "01926b3e-0000-7000-8000-0000000000aa";
-    static const char MACHINE_ID[] = "01926b3e-0000-7000-8000-000000000002";
-    static const char FINGERPRINT[] = "9f8e7d6c5b4a39281706";
-    bool valid = false;
-    TamgaErrorCode status =
-        tamga_offline_proof_verify(g_proof, g_rsa_pubkey, (uintptr_t)g_rsa_pubkey_len, ACCOUNT_ID,
-                                   MACHINE_ID, FINGERPRINT, g_dataset, &valid);
-    /* A verification that reports OK must also report a valid proof; an OK
-     * with valid == false would mean an allocation failure had been turned
-     * into "this proof is forged", which is the worst possible answer. */
-    if (status == TAMGA_OK && !valid) {
-        return TAMGA_ERR_SIGNATURE_INVALID;
+    TamgaSigningKeySet *keys = NULL;
+    TamgaProofOptions options;
+    char *payload = NULL;
+    TamgaErrorCode status = key_set_a(&keys);
+
+    tamga_proof_options_init(&options);
+    options.expected_account_id = "01936f3e-0000-7000-8000-00000000a001";
+    options.expected_machine_id = "01936f3e-0000-7000-8000-00000000e001";
+    options.expected_fingerprint =
+        "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+    options.expected_license_id = "01936f3e-0000-7000-8000-00000000b001";
+    options.expected_product_id = "01936f3e-0000-7000-8000-00000000d001";
+    options.expected_dataset_json = "{\"nonce\":\"verifier-nonce-123\"}";
+    options.max_age_seconds = TAMGA_PROOF_MAX_AGE_UNLIMITED;
+    options.now_unix = LICENCE_FIXTURE_NOW;
+    if (status == TAMGA_OK) {
+        status = tamga_offline_proof_v3_verify(g_proof, keys, &options, &payload);
     }
+    /* A verification that reports OK must hand the payload back; an
+     * allocation failure must never read as "this proof is forged". */
+    if (status == TAMGA_OK && payload == NULL) {
+        status = TAMGA_ERR_UNKNOWN;
+    }
+    if (status == TAMGA_ERR_SIGNATURE_INVALID) {
+        status = TAMGA_ERR_UNKNOWN;
+    }
+    tamga_string_free(payload);
+    tamga_signing_key_set_free(keys);
     return status;
 }
 
@@ -329,55 +350,37 @@ static TamgaErrorCode parse_wide_object(void) {
 }
 
 TT_TEST(licence_file_verification_survives_every_allocation_failure) {
-    g_pem_len = tt_read_fixture("offline/license_plain.lic", (unsigned char *)g_pem, sizeof(g_pem));
-    TT_ASSERT(g_pem_len != (size_t)-1);
-    TT_ASSERT_EQ_SIZE(tt_read_fixture("offline/ed25519_pubkey.bin", g_ed25519_pubkey, 32u), 32u);
-
-    walk_allocations("tamga_license_file_verify", verify_licence_file, TAMGA_OK);
+    TT_ASSERT(load_hardening("lic_encrypted.lic"));
+    walk_allocations("tamga_license_file_verify_ex", verify_licence_file, TAMGA_OK);
 }
 
 TT_TEST(machine_file_verification_survives_every_allocation_failure) {
-    unsigned char *decoded;
-    size_t decoded_len = 0u;
+    static char manifest[65536];
+    size_t len = tt_read_fixture("server-machine-files/manifest.json", (unsigned char *)manifest,
+                                 sizeof(manifest) - 1u);
+    TamgaJson *json = (len == (size_t)-1) ? NULL : tamga_json_parse(manifest, len, NULL);
+    const char *key = tamga_json_as_string(
+        tamga_json_object_get(tamga_json_object_get(json, "ml_dsa_87_encrypted_valid"),
+                              "public_key_b64"),
+        NULL);
 
-    g_pem_len = tt_read_fixture("server-machine-files/ed25519_encrypted_valid.machine",
-                                (unsigned char *)g_pem, sizeof(g_pem));
+    TT_ASSERT_NOT_NULL(key);
+    TT_ASSERT_EQ_INT(tamga_ml_dsa_decode_public_key(key, strlen(key), g_machine_spki), TAMGA_OK);
+    tamga_json_free(json);
+    g_pem_len = tt_read_fixture("server-machine-files/ml_dsa_87_encrypted_valid.machine",
+                                (unsigned char *)g_pem, sizeof(g_pem) - 1u);
     TT_ASSERT(g_pem_len != (size_t)-1);
-
-    /* The key lives in the fixture manifest rather than in a .bin beside the
-     * file; pulling the one line out is cheaper here than parsing JSON. */
-    decoded = tamga_base64_decode_alloc(MACHINE_FIXTURE_PUBKEY_B64,
-                                        strlen(MACHINE_FIXTURE_PUBKEY_B64), &decoded_len);
-    TT_ASSERT_NOT_NULL(decoded);
-    TT_ASSERT_EQ_SIZE(decoded_len, 32u);
-    memcpy(g_ed25519_pubkey, decoded, 32u);
-    tamga_free(decoded);
 
     walk_allocations("tamga_machine_file_verify_ex", verify_machine_file, TAMGA_OK);
 }
 
 TT_TEST(offline_proof_verification_survives_every_allocation_failure) {
-    size_t proof_len;
-    size_t dataset_len;
+    size_t proof_len = tt_read_fixture("hardening/proof_valid.txt", (unsigned char *)g_proof,
+                                       sizeof(g_proof) - 1u);
 
-    proof_len =
-        tt_read_fixture("offline/proof.txt", (unsigned char *)g_proof, sizeof(g_proof) - 1u);
     TT_ASSERT(proof_len != (size_t)-1);
     g_proof[proof_len] = '\0';
-    while (proof_len > 0u && (g_proof[proof_len - 1u] == '\n' || g_proof[proof_len - 1u] == '\r')) {
-        proof_len--;
-        g_proof[proof_len] = '\0';
-    }
-
-    dataset_len = tt_read_fixture("offline/proof_dataset.json", (unsigned char *)g_dataset,
-                                  sizeof(g_dataset) - 1u);
-    TT_ASSERT(dataset_len != (size_t)-1);
-    g_dataset[dataset_len] = '\0';
-
-    g_rsa_pubkey_len = tt_read_fixture("offline/rsa_spki.der", g_rsa_pubkey, sizeof(g_rsa_pubkey));
-    TT_ASSERT(g_rsa_pubkey_len != (size_t)-1);
-
-    walk_allocations("tamga_offline_proof_verify", verify_offline_proof, TAMGA_OK);
+    walk_allocations("tamga_offline_proof_v3_verify", verify_offline_proof, TAMGA_OK);
 }
 
 /*
@@ -442,23 +445,23 @@ TT_TEST(wide_object_parsing_survives_every_allocation_failure) {
  * golden vector (a request with a body), copied into static buffers BEFORE the
  * walk so that parsing the vector file is not part of what is counted.
  */
-static char g_sig_body[2048];
-static char g_sig_digest[128];
-static char g_sig_input[512];
-static char g_sig_signature[256];
-static char g_sig_request_body[512];
-static char g_sig_url[256];
-static char g_sig_nonce[64];
+static char g_sig_envelope[32768];
+static char g_sig_expected_body[8192];
+static char g_sig_request_body[2048];
+static char g_sig_url[512];
+static char g_sig_nonce[128];
+static char g_sig_key[KEY_CAP];
 
 static TamgaErrorCode verify_signed_response(void) {
     TamgaSigningKeySet *keys = NULL;
     TamgaSignedRequest request;
     TamgaSignedResponse response;
+    char *body = NULL;
+    size_t body_len = 0u;
     TamgaErrorCode status = tamga_signing_key_set_new(&keys);
 
     if (status == TAMGA_OK) {
-        status = tamga_signing_key_set_add_public_key(
-            keys, "ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ=");
+        status = tamga_signing_key_set_add_public_key(keys, g_sig_key);
     }
     if (status == TAMGA_OK) {
         request.method = "POST";
@@ -467,23 +470,27 @@ static TamgaErrorCode verify_signed_response(void) {
         request.body = g_sig_request_body;
         request.body_len = strlen(g_sig_request_body);
         response.status = 200;
-        response.body = g_sig_body;
-        response.body_len = strlen(g_sig_body);
-        response.content_digest = g_sig_digest;
-        response.signature_input = g_sig_input;
-        response.signature = g_sig_signature;
-        status = tamga_response_signature_verify(keys, true, &request, &response);
+        response.body = g_sig_envelope;
+        response.body_len = strlen(g_sig_envelope);
+        status = tamga_response_signature_verify(keys, true, &request, &response, &body, &body_len);
     }
+    if (status == TAMGA_OK && (body == NULL || strcmp(body, g_sig_expected_body) != 0)) {
+        status = TAMGA_ERR_UNKNOWN;
+    }
+    if (status == TAMGA_ERR_RESPONSE_SIGNATURE_INVALID) {
+        status = TAMGA_ERR_UNKNOWN; /* an allocation failure is never a forgery */
+    }
+    tamga_free(body);
     tamga_signing_key_set_free(keys);
     return status;
 }
 
 static void copy_into(char *out, size_t cap, const char *text) {
-    (void)snprintf(out, cap, "%s", text);
+    (void)snprintf(out, cap, "%s", (text != NULL) ? text : "");
 }
 
 TT_TEST(signed_response_verification_survives_every_allocation_failure) {
-    static char text[65536];
+    static char text[262144];
     const char *error = NULL;
     size_t len = tt_read_fixture("vectors/response-signature.json", (unsigned char *)text,
                                  sizeof(text) - 1u);
@@ -491,14 +498,14 @@ TT_TEST(signed_response_verification_survives_every_allocation_failure) {
     const TamgaJson *entry = tamga_json_array_at(tamga_json_object_get(vectors, "cases"), 0u);
     const TamgaJson *request = tamga_json_object_get(entry, "request");
     const TamgaJson *response = tamga_json_object_get(entry, "response");
-    const TamgaJson *headers = tamga_json_object_get(response, "headers");
     const char *accept = tamga_json_as_string(
         tamga_json_object_get(tamga_json_object_get(request, "headers"), "Tamga-Accept-Signature"),
         NULL);
-    char url[256];
+    char url[512];
 
     TT_ASSERT_NOT_NULL(vectors);
     TT_ASSERT_NOT_NULL(accept);
+    TT_ASSERT_NOT_NULL(tamga_json_object_get(request, "body"));
     (void)snprintf(url, sizeof(url), "https://api.tamga.sh%s",
                    tamga_json_as_string(tamga_json_object_get(request, "path"), NULL));
     copy_into(g_sig_url, sizeof(g_sig_url), url);
@@ -506,28 +513,36 @@ TT_TEST(signed_response_verification_survives_every_allocation_failure) {
     g_sig_nonce[strlen(g_sig_nonce) - 1u] = '\0';
     copy_into(g_sig_request_body, sizeof(g_sig_request_body),
               tamga_json_as_string(tamga_json_object_get(request, "body"), NULL));
-    copy_into(g_sig_body, sizeof(g_sig_body),
+    copy_into(g_sig_envelope, sizeof(g_sig_envelope),
+              tamga_json_as_string(tamga_json_object_get(response, "envelope"), NULL));
+    copy_into(g_sig_expected_body, sizeof(g_sig_expected_body),
               tamga_json_as_string(tamga_json_object_get(response, "body"), NULL));
-    copy_into(g_sig_digest, sizeof(g_sig_digest),
-              tamga_json_as_string(tamga_json_object_get(headers, "Content-Digest"), NULL));
-    copy_into(g_sig_input, sizeof(g_sig_input),
-              tamga_json_as_string(tamga_json_object_get(headers, "Signature-Input"), NULL));
-    copy_into(g_sig_signature, sizeof(g_sig_signature),
-              tamga_json_as_string(tamga_json_object_get(headers, "Signature"), NULL));
+    copy_into(g_sig_key, sizeof(g_sig_key),
+              tamga_json_as_string(tamga_json_object_get(vectors, "public_key_b64"), NULL));
     tamga_json_free(vectors);
 
     walk_allocations("tamga_response_signature_verify", verify_signed_response, TAMGA_OK);
 }
 
 TT_TEST(key_set_construction_survives_every_allocation_failure) {
+    int written = snprintf(
+        g_key_set_document, sizeof(g_key_set_document),
+        "{\"data\":["
+        "{\"type\":\"signing-keys\",\"id\":\"%s\",\"attributes\":{\"algorithm\":\"ml_dsa_87\","
+        "\"publicKey\":\"%s\",\"status\":\"retired\",\"created\":\"2026-01-01T00:00:00Z\"}},"
+        "{\"type\":\"signing-keys\",\"id\":\"%s\",\"attributes\":{\"algorithm\":\"ml_dsa_87\","
+        "\"publicKey\":\"%s\",\"status\":\"active\",\"created\":\"2026-06-01T00:00:00Z\"}}"
+        "]}",
+        g_kid_a, g_key_a, g_kid_b, g_key_b);
+
+    TT_ASSERT(written > 0 && (size_t)written < sizeof(g_key_set_document));
+    g_key_set_document_len = (size_t)written;
     walk_allocations("tamga_signing_key_set_add_json", build_key_set_from_json, TAMGA_OK);
 }
 
 TT_TEST(key_set_verification_survives_every_allocation_failure) {
-    g_pem_len = tt_read_fixture("offline/license_plain.lic", (unsigned char *)g_pem, sizeof(g_pem));
-    TT_ASSERT(g_pem_len != (size_t)-1);
-    TT_ASSERT_EQ_SIZE(tt_read_fixture("offline/ed25519_pubkey.bin", g_ed25519_pubkey, 32u), 32u);
-
+    TT_ASSERT(g_key_set_document_len > 0u); /* built by the test above */
+    TT_ASSERT(load_hardening("lic_plain.lic"));
     walk_allocations("tamga_license_file_verify_at_with_key_set", verify_licence_file_with_key_set,
                      TAMGA_OK);
 }
@@ -1165,6 +1180,10 @@ TT_TEST(hardware_detection_never_falls_to_a_weaker_source_when_an_allocation_fai
 }
 
 int main(void) {
+    if (!load_hardening_keys()) {
+        (void)fprintf(stderr, "could not read the hardening keys\n");
+        return 1;
+    }
     TT_RUN(licence_file_verification_survives_every_allocation_failure);
     TT_RUN(machine_file_verification_survives_every_allocation_failure);
     TT_RUN(offline_proof_verification_survives_every_allocation_failure);

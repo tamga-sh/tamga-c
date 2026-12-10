@@ -1,16 +1,14 @@
 # The pre-1.3 C ABI harness, kept as the compatibility gate.
 #
-# These test_*.c sources were written against v1.x's public header and nothing
-# else. If they still compile and pass, the ABI genuinely did not break --
-# which is a stronger statement than any assertion this rewrite could make
-# about itself.
+# These test_*.c sources are written against the public header and nothing
+# else, and link the shared library, so they see exactly what a consumer sees.
 #
-# test_machine_file.c is the one file no longer byte-for-byte identical, and
-# the reason is recorded at the top of it: the machine file it shipped with is
-# offline format v1, which is now refused. That is a change in what a v1 file
-# means, not a change in the ABI -- every signature, enum value and ownership
-# rule it exercises is unchanged, and it still drives only tamga.h. Its
-# original bytes are kept in the file as the negative case.
+# The three test_*.c files were rewritten for 1.8.0, when signing moved to
+# ML-DSA-87: their Ed25519 and RSA fixtures can no longer verify. Every
+# signature, enum value and ownership rule they exercise is unchanged, and they
+# still drive only tamga.h; what changed is what the retired entry points
+# answer (TAMGA_ERR_UNSUPPORTED_SCHEME), which each file now asserts. They read
+# their fixtures from tests/fixtures/ through abi_fixture.h.
 #
 # They link the SHARED library on purpose. It is built with hidden visibility,
 # so only the exported entry points are reachable through it; a test that
@@ -37,14 +35,14 @@ function(tamga_add_abi_test NAME SOURCE)
         target_link_libraries(${NAME} PRIVATE tamga_static)
     endif()
     target_include_directories(${NAME} PRIVATE ${CMAKE_SOURCE_DIR}/include)
+    target_compile_definitions(${NAME} PRIVATE
+        TAMGA_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures")
+    tamga_set_warnings(${NAME})
     tamga_apply_sanitizers(${NAME})
     add_test(NAME ${NAME} COMMAND ${NAME})
     tamga_abi_test_finds_the_dll(${NAME})
 endfunction()
 
-# Deliberately not run through tamga_set_warnings: these sources are frozen
-# artefacts of the previous release, and holding them to warning settings
-# written after they were would mean editing them, which defeats the point.
 tamga_add_abi_test(test_license_file_abi  test_license_file.c)
 tamga_add_abi_test(test_machine_file_abi  test_machine_file.c)
 tamga_add_abi_test(test_offline_proof_abi test_offline_proof.c)

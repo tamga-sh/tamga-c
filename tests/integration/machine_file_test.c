@@ -1,160 +1,140 @@
 /*
- * The machine-file checks that do not need a well-formed v2 file.
+ * The machine-file checks: the caller's scheme, the PEM label, the pinned
+ * `alg`, the machine-file context and the argument guards.
  *
- * ⚠️ Every `.mach` in tests/fixtures/offline/ is offline format **v1** --
- * `alg` of `base64+ed25519` with no `+v2` -- because tools/fixture-generator/
- * built them to match what this SDK believed the format was. They are kept,
- * and this file now asserts that each one is REFUSED, which is the only thing
- * they are still evidence of.
- *
- * The positive coverage moved to server_machine_files_test.c, which runs
- * against files the server itself produced. A fixture generated and verified
- * by the same implementation proves only self-consistency, and here it proved
- * exactly that for two years while no real file would open.
+ * Driven by tests/fixtures/hardening/ (signed with Python `cryptography`'s
+ * ML-DSA-87) and by synthetic certificates for the shapes no generator emits.
+ * The positive end-to-end coverage against files the SERVER produced is
+ * server_machine_files_test.c.
  */
 #include "tamga_test.h"
 
 #include "machine_verify.h"
 
 #include "checkout/machine_file.h"
+#include "crypto/ml_dsa.h"
 #include "tamga_error.h"
 #include "tamga_mem.h"
 #include "util/base64.h"
 #include "util/json.h"
 
-#define FILE_CAP 8192
-#define KEY_CAP 512
+#include <stdio.h>
+#include <string.h>
 
-/* Any time at all: none of these files gets far enough for the clock to
- * matter. */
-#define ANY_TIME 1750000000
+#define FILE_CAP 32768
+#define NOW (1764460800 + 3600)
 
-static const char LICENCE_KEY[] = "MUP7-2TQK-7FBF-4Q6H-Y7ZR-9C3V";
-static const char FINGERPRINT[] = "9f8e7d6c5b4a39281706";
+static const char FINGERPRINT[] = "fp-hardening-0001";
 
-static void refuses_as_v1(const char *file, uint32_t scheme, const char *key_file,
-                          const char *license_key, const char *fingerprint) {
-    char pem[FILE_CAP];
-    unsigned char pubkey[KEY_CAP];
-    size_t pem_len;
-    size_t pubkey_len;
+static char g_pem[FILE_CAP];
+static unsigned char g_spki[TAMGA_ML_DSA_87_SPKI_LEN];
+static unsigned char g_other_spki[TAMGA_ML_DSA_87_SPKI_LEN];
+
+static bool load_key(const char *constant, unsigned char out[TAMGA_ML_DSA_87_SPKI_LEN]) {
+    char b64[4096];
+
+    return tt_fixture_string("hardening/constants.txt", constant, b64, sizeof(b64)) &&
+           tamga_ml_dsa_decode_public_key(b64, strlen(b64), out) == TAMGA_OK;
+}
+
+/* Verifies a hardening fixture under `scheme`; a refusal must hand nothing
+ * back. */
+static TamgaErrorCode status_of(const char *name, uint32_t scheme, const unsigned char *spki) {
+    char path[128];
+    size_t len;
     TamgaMachineFile *resource = NULL;
     TamgaErrorCode status;
 
-    pem_len = tt_read_fixture(file, (unsigned char *)pem, sizeof(pem));
-    pubkey_len = tt_read_fixture(key_file, pubkey, sizeof(pubkey));
-    if (pem_len == (size_t)-1 || pubkey_len == (size_t)-1) {
-        tt_failures_++;
-        (void)fprintf(stderr, "FAIL %s: could not load %s / %s\n", tt_current_, file, key_file);
-        return;
+    (void)snprintf(path, sizeof(path), "hardening/%s", name);
+    len = tt_read_fixture(path, (unsigned char *)g_pem, sizeof(g_pem) - 1u);
+    if (len == (size_t)-1) {
+        return TAMGA_ERR_UNKNOWN;
     }
+    status = tt_machine_verify(g_pem, len, scheme, spki, TAMGA_ML_DSA_87_SPKI_LEN, NULL, NULL,
+                               FINGERPRINT, NOW, &resource);
+    if (status != TAMGA_OK && resource != NULL) {
+        status = TAMGA_ERR_UNKNOWN;
+    }
+    tamga_machine_file_free(resource);
+    return status;
+}
 
-    status = tt_machine_verify(pem, pem_len, scheme, pubkey, pubkey_len, NULL, license_key,
-                               fingerprint, ANY_TIME, &resource);
-    if (status != TAMGA_ERR_UNSUPPORTED_SCHEME) {
-        tt_failures_++;
-        (void)fprintf(stderr, "FAIL %s: %s should be refused as format v1, got %s\n", tt_current_,
-                      file, tamga_error_name(status));
-    }
-    if (resource != NULL) {
-        tt_failures_++;
-        (void)fprintf(stderr, "FAIL %s: %s left a resource behind\n", tt_current_, file);
-        tamga_machine_file_free(resource);
+TT_TEST(a_genuine_machine_file_verifies_under_both_accepted_schemes) {
+    TT_ASSERT_EQ_INT(status_of("mach_plain.mach", (uint32_t)TAMGA_SCHEME_ML_DSA_87_SIGN, g_spki),
+                     TAMGA_OK);
+    /* NONE is what a licence with no scheme set means: ML-DSA-87. */
+    TT_ASSERT_EQ_INT(status_of("mach_plain.mach", (uint32_t)TAMGA_SCHEME_NONE, g_spki), TAMGA_OK);
+}
+
+/*
+ * Every retired scheme, and a value outside the enum entirely (a C enum has no
+ * validity range at the ABI level, so that is a reachable input), is refused
+ * before the file is read -- the file below would otherwise verify.
+ */
+TT_TEST(every_other_scheme_is_refused) {
+    static const uint32_t REFUSED[] = {
+        (uint32_t)TAMGA_SCHEME_ED25519_SIGN,
+        (uint32_t)TAMGA_SCHEME_RSA_2048_PKCS1_SIGN,
+        (uint32_t)TAMGA_SCHEME_RSA_2048_PKCS1_PSS_SIGN,
+        (uint32_t)TAMGA_SCHEME_RSA_2048_JWT_RS256,
+        (uint32_t)TAMGA_SCHEME_ECDSA_P256_SIGN,
+        7u,
+        9999u,
+    };
+    size_t i;
+
+    for (i = 0u; i < sizeof(REFUSED) / sizeof(REFUSED[0]); i++) {
+        if (status_of("mach_plain.mach", REFUSED[i], g_spki) != TAMGA_ERR_UNSUPPORTED_SCHEME) {
+            TT_FAIL_("scheme %u was not refused", (unsigned)REFUSED[i]);
+        }
     }
 }
 
 /*
- * A v1 file is refused with no fallback, exactly as a v1 licence file is. Its
- * payload carried no signed `exp`, so a file with a ttl was cryptographically
- * valid forever, and it derived its AES key by zero-padding the licence key
- * instead of running HKDF. Accepting one silently reinstates both.
- *
- * The signature on each of these is genuine and the key is the right one --
- * the rejection can only be the missing version marker.
+ * The caller's kind picks the context and the label: a licence file -- even
+ * a genuine one -- is refused by its label before the signature is read, and
+ * one relabelled as a machine file is refused by the signature, because it
+ * was made under the licence context.
  */
-TT_TEST(every_v1_fixture_is_refused_whatever_its_scheme) {
-    refuses_as_v1("offline/machine_ed25519.mach", (uint32_t)TAMGA_SCHEME_ED25519_SIGN,
-                  "offline/ed25519_pubkey.bin", NULL, NULL);
-    refuses_as_v1("offline/machine_rsa_pkcs1.mach", (uint32_t)TAMGA_SCHEME_RSA_2048_PKCS1_SIGN,
-                  "offline/rsa_spki.der", NULL, NULL);
-    refuses_as_v1("offline/machine_rsa_pss.mach", (uint32_t)TAMGA_SCHEME_RSA_2048_PKCS1_PSS_SIGN,
-                  "offline/rsa_spki.der", NULL, NULL);
-    refuses_as_v1("offline/machine_ecdsa.mach", (uint32_t)TAMGA_SCHEME_ECDSA_P256_SIGN,
-                  "offline/ecdsa_point.bin", NULL, NULL);
-    refuses_as_v1("offline/machine_ed25519_encrypted.mach", (uint32_t)TAMGA_SCHEME_ED25519_SIGN,
-                  "offline/ed25519_pubkey.bin", LICENCE_KEY, FINGERPRINT);
+TT_TEST(a_licence_file_is_never_a_machine_file) {
+    const uint32_t scheme = (uint32_t)TAMGA_SCHEME_ML_DSA_87_SIGN;
+
+    TT_ASSERT_REFUSED_AT(status_of("lic_plain.lic", scheme, g_spki), TAMGA_ERR_INVALID_PEM,
+                         "missing the opening PEM marker");
+    TT_ASSERT_REFUSED_AT(status_of("lic_relabelled_as_machine.mach", scheme, g_spki),
+                         TAMGA_ERR_SIGNATURE_INVALID, "machine-file signature did not verify");
+    TT_ASSERT_REFUSED_AT(status_of("mach_licence_context.mach", scheme, g_spki),
+                         TAMGA_ERR_SIGNATURE_INVALID, "machine-file signature did not verify");
 }
 
-/*
- * RSA_2048_JWT_RS256 is a real LicenseScheme value but never a legal
- * machine-file input -- the server itself returns 422 SCHEME_NOT_SUPPORTED
- * for it. It shares the "rsa-sha256" alg suffix with RSA_2048_PKCS1_SIGN,
- * which is precisely why the file cannot be trusted to declare the scheme.
- *
- * All three rejections happen before a single byte of the file is parsed,
- * which is why a v1 fixture is a perfectly good input here.
- */
-TT_TEST(rejects_the_jwt_scheme_and_the_none_scheme) {
-    char pem[FILE_CAP];
-    unsigned char pubkey[KEY_CAP];
-    size_t pem_len;
-    size_t pubkey_len;
-    TamgaMachineFile *resource = NULL;
+TT_TEST(a_retired_algorithm_and_another_key_are_refused) {
+    const uint32_t scheme = (uint32_t)TAMGA_SCHEME_ML_DSA_87_SIGN;
 
-    pem_len = tt_read_fixture("offline/machine_rsa_pkcs1.mach", (unsigned char *)pem, sizeof(pem));
-    pubkey_len = tt_read_fixture("offline/rsa_spki.der", pubkey, sizeof(pubkey));
-    TT_ASSERT(pem_len != (size_t)-1);
-    TT_ASSERT(pubkey_len != (size_t)-1);
-
-    TT_ASSERT_EQ_INT(tt_machine_verify(pem, pem_len, (uint32_t)TAMGA_SCHEME_RSA_2048_JWT_RS256,
-                                       pubkey, pubkey_len, NULL, NULL, NULL, ANY_TIME, &resource),
-                     TAMGA_ERR_UNSUPPORTED_SCHEME);
-    TT_ASSERT_EQ_INT(tt_machine_verify(pem, pem_len, (uint32_t)TAMGA_SCHEME_NONE, pubkey,
-                                       pubkey_len, NULL, NULL, NULL, ANY_TIME, &resource),
-                     TAMGA_ERR_UNSUPPORTED_SCHEME);
-    /* A value outside the enum entirely. A C enum has no validity range at
-     * the ABI level, so this is a reachable input, not a hypothetical. */
-    TT_ASSERT_EQ_INT(tt_machine_verify(pem, pem_len, 9999u, pubkey, pubkey_len, NULL, NULL, NULL,
-                                       ANY_TIME, &resource),
-                     TAMGA_ERR_UNSUPPORTED_SCHEME);
-    TT_ASSERT_NULL(resource);
-}
-
-/* The wrong marker text must be rejected, so a licence file cannot be
- * verified as a machine file or vice versa -- and that check runs before the
- * algorithm is looked at. */
-TT_TEST(rejects_a_licence_file_presented_as_a_machine_file) {
-    char pem[FILE_CAP];
-    unsigned char pubkey[32];
-    size_t pem_len;
-    TamgaMachineFile *resource = NULL;
-
-    pem_len = tt_read_fixture("offline/license_plain.lic", (unsigned char *)pem, sizeof(pem));
-    TT_ASSERT(pem_len != (size_t)-1);
-    TT_ASSERT_EQ_SIZE(tt_read_fixture("offline/ed25519_pubkey.bin", pubkey, sizeof(pubkey)), 32u);
-
-    TT_ASSERT_EQ_INT(tt_machine_verify(pem, pem_len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, pubkey,
-                                       sizeof(pubkey), NULL, NULL, NULL, ANY_TIME, &resource),
-                     TAMGA_ERR_INVALID_PEM);
-    TT_ASSERT_NULL(resource);
+    TT_ASSERT_REFUSED_AT(status_of("mach_alg_ed25519_v2.mach", scheme, g_spki),
+                         TAMGA_ERR_UNSUPPORTED_SCHEME, "unsupported machine-file algorithm");
+    TT_ASSERT_REFUSED_AT(status_of("mach_plain.mach", scheme, g_other_spki),
+                         TAMGA_ERR_SIGNATURE_INVALID, "machine-file signature did not verify");
+    TT_ASSERT_EQ_INT(status_of("mach_signed_by_other_key.mach", scheme, g_other_spki), TAMGA_OK);
 }
 
 /* The argument guards, which run before anything is read. */
 TT_TEST(rejects_missing_and_oversized_arguments) {
-    unsigned char pubkey[32];
     TamgaMachineFile *resource = NULL;
     static const char PEM[] = "-----BEGIN MACHINE FILE-----\ne30=\n-----END MACHINE FILE-----";
+    const uint32_t scheme = (uint32_t)TAMGA_SCHEME_ML_DSA_87_SIGN;
 
-    memset(pubkey, 0, sizeof(pubkey));
-
-    TT_ASSERT_EQ_INT(tt_machine_verify(NULL, 10u, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, pubkey,
-                                       sizeof(pubkey), NULL, NULL, NULL, ANY_TIME, &resource),
+    TT_ASSERT_EQ_INT(tt_machine_verify(NULL, 10u, scheme, g_spki, sizeof(g_spki), NULL, NULL, NULL,
+                                       NOW, &resource),
                      TAMGA_ERR_NULL_ARGUMENT);
-    TT_ASSERT_EQ_INT(tt_machine_verify(PEM, sizeof(PEM) - 1u, (uint32_t)TAMGA_SCHEME_ED25519_SIGN,
-                                       NULL, 32u, NULL, NULL, NULL, ANY_TIME, &resource),
+    TT_ASSERT_EQ_INT(tt_machine_verify(PEM, sizeof(PEM) - 1u, scheme, NULL, sizeof(g_spki), NULL,
+                                       NULL, NULL, NOW, &resource),
                      TAMGA_ERR_NULL_ARGUMENT);
-    TT_ASSERT_EQ_INT(tt_machine_verify(PEM, sizeof(PEM) - 1u, (uint32_t)TAMGA_SCHEME_ED25519_SIGN,
-                                       pubkey, 0u, NULL, NULL, NULL, ANY_TIME, &resource),
+    TT_ASSERT_EQ_INT(tt_machine_verify(PEM, sizeof(PEM) - 1u, scheme, g_spki, 0u, NULL, NULL, NULL,
+                                       NOW, &resource),
+                     TAMGA_ERR_LENGTH_INVALID);
+    /* A 32-byte key, as a pre-ML-DSA caller would pass, is the wrong length. */
+    TT_ASSERT_EQ_INT(tt_machine_verify(PEM, sizeof(PEM) - 1u, scheme, g_spki, 32u, NULL, NULL, NULL,
+                                       NOW, &resource),
                      TAMGA_ERR_LENGTH_INVALID);
     TT_ASSERT_NULL(resource);
 }
@@ -162,14 +142,12 @@ TT_TEST(rejects_missing_and_oversized_arguments) {
 /*
  * The alg parser itself, over synthetic certificates.
  *
- * The fixture-driven suite in server_machine_files_test.c rewrites each real
- * file's version marker, but every alg it starts from is well formed. These
- * are the shapes a real file never has and an attacker can still present:
- * empty segments, a doubled marker, and -- the one a length-unaware parser
- * gets wrong -- an interior NUL. A JSON string may contain one, so
- * `strlen(alg)` would make "base64+ed25519+v2\u0000junk" compare equal to the
- * algorithm it merely prefixes. TamgaCert carries alg_len for this reason and
- * every comparison in tamga_machine_alg_split() honours it.
+ * Every alg a real file carries is one of two strings. These are the shapes
+ * an attacker can still present: a retired algorithm, a suffix, a change of
+ * case, empty segments and -- the one a length-unaware comparison gets wrong
+ * -- an interior NUL. A JSON string may contain one, so `strlen(alg)` would
+ * make "base64+ml-dsa-87\u0000junk" compare equal to the algorithm it merely
+ * prefixes. TamgaCert carries alg_len for this reason.
  *
  * enc and sig are empty, so anything that gets PAST the alg check fails later
  * with a different code -- which is what distinguishes "refused here" from
@@ -181,10 +159,8 @@ static TamgaErrorCode status_for_alg(const char *alg_json_literal) {
     char *body;
     int written;
     TamgaMachineFile *resource = NULL;
-    unsigned char pubkey[32];
     TamgaErrorCode status;
 
-    memset(pubkey, 0, sizeof(pubkey));
     written = snprintf(json, sizeof(json), "{\"enc\":\"\",\"sig\":\"\",\"alg\":\"%s\"}",
                        alg_json_literal);
     if (written <= 0 || (size_t)written >= sizeof(json)) {
@@ -202,8 +178,8 @@ static TamgaErrorCode status_for_alg(const char *alg_json_literal) {
         return TAMGA_ERR_UNKNOWN;
     }
 
-    status = tt_machine_verify(pem, (size_t)written, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, pubkey,
-                               sizeof(pubkey), NULL, NULL, NULL, ANY_TIME, &resource);
+    status = tt_machine_verify(pem, (size_t)written, (uint32_t)TAMGA_SCHEME_ML_DSA_87_SIGN, g_spki,
+                               sizeof(g_spki), NULL, NULL, NULL, NOW, &resource);
     if (resource != NULL) {
         tt_failures_++;
         (void)fprintf(stderr, "FAIL %s: a failing verify still wrote a resource\n", tt_current_);
@@ -228,42 +204,43 @@ TT_TEST(the_alg_parser_is_length_aware_and_rejects_every_malformed_shape) {
      * (a typo in the JSON, a PEM that does not parse) they would all be
      * refused for some other reason and the test would pass while proving
      * nothing. A well-formed alg must get PAST it and die later, on the
-     * signature, against this all-zero key. Both encoding prefixes, because
-     * they are checked separately.
+     * signature. Both encoding prefixes, because they are checked
+     * separately.
      */
     static const char *const REFUSED[] = {
-        /* no version segment at all */
-        "base64+ed25519",
-        "base64",
         "",
-        /* a version segment that is not exactly v2 */
-        "base64+ed25519+v1",
-        "base64+ed25519+v3",
-        "base64+ed25519+V2",
-        "base64+ed25519+v2junk",
-        "base64+ed25519+v2+v2",
-        /* empty segments */
-        "+v2",
-        "++v2",
-        "base64++v2",
-        "+ed25519+v2",
-        /* an encoding prefix that only looks right */
-        "xbase64+ed25519+v2",
-        "base6+ed25519+v2",
-        "aes-256-gcm-x+ed25519+v2",
-        /* a signing suffix belonging to another scheme */
+        "base64",
+        "base64+",
+        "+ml-dsa-87",
+        "ml-dsa-87",
+        /* the retired algorithms, with and without the old version marker */
+        "base64+ed25519",
+        "base64+ed25519+v2",
+        "aes-256-gcm+ed25519+v2",
+        "base64+ecdsa-p384+v2",
         "base64+ecdsa-p256+v2",
         "base64+rsa-sha256+v2",
+        "base64+rsa-pss-sha256+v2",
+        /* near misses */
+        "base64+ml-dsa-87+v2",
+        "base64+ml-dsa-87+",
+        "base64+ml-dsa-65",
+        "base64+ml-dsa-87 ",
+        " base64+ml-dsa-87",
+        "BASE64+ML-DSA-87",
+        "base64+ML-DSA-87",
+        "base64++ml-dsa-87",
+        "xbase64+ml-dsa-87",
+        "aes-256-gcm-x+ml-dsa-87",
         /* an interior NUL: only alg_len can tell these from the real thing */
-        "base64+ed25519+v2\\u0000junk",
-        "base64+ed25519+v2\\u0000+v2",
-        "base64+ed25519\\u0000+v2",
-        "base64\\u0000+ed25519+v2",
+        "base64+ml-dsa-87\\u0000junk",
+        "base64+ml-dsa-87\\u0000",
+        "base64\\u0000+ml-dsa-87",
     };
     size_t i;
 
-    TT_ASSERT_EQ_INT(status_for_alg("base64+ed25519+v2"), TAMGA_ERR_SIGNATURE_INVALID);
-    TT_ASSERT_EQ_INT(status_for_alg("aes-256-gcm+ed25519+v2"), TAMGA_ERR_SIGNATURE_INVALID);
+    TT_ASSERT_EQ_INT(status_for_alg("base64+ml-dsa-87"), TAMGA_ERR_SIGNATURE_INVALID);
+    TT_ASSERT_EQ_INT(status_for_alg("aes-256-gcm+ml-dsa-87"), TAMGA_ERR_SIGNATURE_INVALID);
 
     for (i = 0u; i < (sizeof(REFUSED) / sizeof(REFUSED[0])); i++) {
         alg_is_refused(REFUSED[i]);
@@ -278,12 +255,31 @@ TT_TEST(the_ttl_range_matches_the_server) {
     TT_ASSERT_FALSE(tamga_machine_file_ttl_is_valid(TAMGA_MACHINE_FILE_MAX_TTL_SECONDS + 1));
 }
 
+/* A genuinely signed payload with `fingerprint` twice: a lenient parser
+ * would keep one of the two, and which one decides the binding. */
+TT_TEST(a_repeated_key_in_a_signed_payload_is_refused_by_the_parser) {
+    TT_ASSERT_EQ_INT(
+        status_of("mach_duplicate_fingerprint.mach", TAMGA_SCHEME_ML_DSA_87_SIGN, g_spki),
+        TAMGA_ERR_INVALID_JSON);
+    TT_ASSERT_NOT_NULL(strstr(tamga_last_error_message(), "duplicate key"));
+    /* Under a key that did not sign it, the parser is never reached. */
+    TT_ASSERT_EQ_INT(
+        status_of("mach_duplicate_fingerprint.mach", TAMGA_SCHEME_ML_DSA_87_SIGN, g_other_spki),
+        TAMGA_ERR_SIGNATURE_INVALID);
+}
+
 int main(void) {
-    TT_RUN(every_v1_fixture_is_refused_whatever_its_scheme);
-    TT_RUN(rejects_the_jwt_scheme_and_the_none_scheme);
-    TT_RUN(rejects_a_licence_file_presented_as_a_machine_file);
+    if (!load_key("public_key_b64", g_spki) || !load_key("other_public_key_b64", g_other_spki)) {
+        (void)fprintf(stderr, "could not read the hardening keys\n");
+        return 1;
+    }
+    TT_RUN(a_genuine_machine_file_verifies_under_both_accepted_schemes);
+    TT_RUN(every_other_scheme_is_refused);
+    TT_RUN(a_licence_file_is_never_a_machine_file);
+    TT_RUN(a_retired_algorithm_and_another_key_are_refused);
     TT_RUN(rejects_missing_and_oversized_arguments);
     TT_RUN(the_alg_parser_is_length_aware_and_rejects_every_malformed_shape);
     TT_RUN(the_ttl_range_matches_the_server);
+    TT_RUN(a_repeated_key_in_a_signed_payload_is_refused_by_the_parser);
     return TT_SUMMARY();
 }
