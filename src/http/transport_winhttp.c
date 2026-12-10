@@ -110,8 +110,11 @@ static void tamga_winhttp_parse_headers(const char *raw, TamgaHttpResponse *resp
                  * beats failing the whole response over a header nothing may read. The
                  * one visible consequence is that a dropped Retry-After silently costs
                  * the server's requested delay and falls back to exponential backoff,
-                 * which is a degradation rather than a wrong answer. */
-                (void)tamga_http_response_add_header(response, name, value);
+                 * which is a degradation rather than a wrong answer. Assigned rather
+                 * than cast to (void): GCC does not accept the cast for a
+                 * warn_unused_result function (see transport_curl.c). */
+                bool dropped = !tamga_http_response_add_header(response, name, value);
+                (void)dropped;
             }
         }
 
@@ -131,6 +134,7 @@ static bool tamga_winhttp_perform(void *user_data, const TamgaHttpRequest *reque
     wchar_t *url = NULL;
     wchar_t *method = NULL;
     wchar_t *headers = NULL;
+    unsigned char *request_body = NULL;
     HINTERNET connection = NULL;
     HINTERNET handle = NULL;
     TamgaBuf header_buf;
@@ -224,9 +228,18 @@ static bool tamga_winhttp_perform(void *user_data, const TamgaHttpRequest *reque
         }
     }
 
-    if (!WinHttpSendRequest(handle, headers, (DWORD)-1,
-                            (LPVOID)(request->body != NULL ? (void *)request->body : NULL),
-                            (DWORD)request->body_len, (DWORD)request->body_len, 0)) {
+    /* WinHttpSendRequest takes the body as a non-const pointer; it is sent
+     * from a private copy rather than by casting the caller's const away. */
+    if (request->body != NULL && request->body_len > 0u) {
+        request_body = (unsigned char *)tamga_malloc(request->body_len);
+        if (request_body == NULL) {
+            response->failure = TAMGA_TRANSPORT_FAIL_OUT_OF_MEMORY;
+            goto done;
+        }
+        memcpy(request_body, request->body, request->body_len);
+    }
+    if (!WinHttpSendRequest(handle, headers, (DWORD)-1, request_body, (DWORD)request->body_len,
+                            (DWORD)request->body_len, 0)) {
         goto done;
     }
     if (!WinHttpReceiveResponse(handle, NULL)) {
@@ -316,6 +329,7 @@ done:
     tamga_free(url);
     tamga_free(method);
     tamga_free(headers);
+    tamga_free(request_body);
     tamga_buf_free(&header_buf);
     tamga_buf_free(&body);
     return ok;
