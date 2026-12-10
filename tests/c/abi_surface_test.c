@@ -151,8 +151,9 @@ _Static_assert(TAMGA_FINGERPRINT_SIZE == TAMGA_FINGERPRINT_LENGTH + 1, "room for
  */
 _Static_assert(TAMGA_KEY_ID_LENGTH == 16, "a kid is 16 hex characters");
 _Static_assert(TAMGA_KEY_ID_SIZE == TAMGA_KEY_ID_LENGTH + 1, "room for the NUL");
+/* Retired, but still defined so existing code compiles. */
 _Static_assert(sizeof(TAMGA_UNPUBLISHED_KEY_ID) == TAMGA_KEY_ID_SIZE,
-               "the unpublished-account sentinel is itself a kid");
+               "the retired unpublished-account sentinel keeps its shape");
 
 /* --- frozen scheme values ---------------------------------------------- */
 _Static_assert(TAMGA_SCHEME_NONE == 0, "frozen ABI value changed");
@@ -161,6 +162,12 @@ _Static_assert(TAMGA_SCHEME_RSA_2048_PKCS1_SIGN == 2, "frozen ABI value changed"
 _Static_assert(TAMGA_SCHEME_RSA_2048_PKCS1_PSS_SIGN == 3, "frozen ABI value changed");
 _Static_assert(TAMGA_SCHEME_ECDSA_P256_SIGN == 4, "frozen ABI value changed");
 _Static_assert(TAMGA_SCHEME_RSA_2048_JWT_RS256 == 5, "frozen ABI value changed");
+/* Appended in 1.8.0, the only scheme a file may be signed with now. */
+_Static_assert(TAMGA_SCHEME_ML_DSA_87_SIGN == 6, "frozen ABI value changed");
+
+/* --- the ML-DSA-87 sizes ----------------------------------------------- */
+_Static_assert(TAMGA_ML_DSA_87_PUBLIC_KEY_LEN == 2614u, "an ML-DSA-87 SPKI is 2614 bytes");
+_Static_assert(TAMGA_ML_DSA_87_SIGNATURE_LEN == 4627u, "an ML-DSA-87 signature is 4627 bytes");
 
 int main(void) {
     /*
@@ -215,6 +222,9 @@ int main(void) {
         (AnyFn)tamga_hw_activation_options,
         (AnyFn)tamga_client_detect_fingerprint,
         (AnyFn)tamga_client_activate_machine_hw,
+        /* Appended in 1.8.0: the ML-DSA-87 offline proof. */
+        (AnyFn)tamga_proof_options_init,
+        (AnyFn)tamga_offline_proof_v3_verify,
     };
     size_t i;
     int failures = 0;

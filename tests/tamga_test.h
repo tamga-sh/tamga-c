@@ -115,6 +115,29 @@ TT_MAYBE_UNUSED static const char *tt_current_ = "<none>";
         }                                                                                          \
     } while (0)
 
+/*
+ * A refusal: `call` returns `expected` and the thread's error message names
+ * the step that refused it (`step` is a substring of the message), so a test
+ * cannot pass because an earlier, unrelated check happened to fail with the
+ * same code. Needs tamga.h for tamga_last_error_message().
+ */
+#define TT_ASSERT_REFUSED_AT(call, expected, step)                                                 \
+    do {                                                                                           \
+        long long tt_a_ = (long long)(call);                                                       \
+        long long tt_e_ = (long long)(expected);                                                   \
+        const char *tt_m_ = tamga_last_error_message();                                            \
+        if (tt_a_ != tt_e_) {                                                                      \
+            TT_FAIL_("%s: expected %lld, got %lld (%s)", #call, tt_e_, tt_a_,                      \
+                     (tt_m_ != NULL) ? tt_m_ : "no message");                                      \
+            return;                                                                                \
+        }                                                                                          \
+        if (tt_m_ == NULL || strstr(tt_m_, (step)) == NULL) {                                      \
+            TT_FAIL_("%s: refused, but not at \"%s\" (%s)", #call, (step),                         \
+                     (tt_m_ != NULL) ? tt_m_ : "no message");                                      \
+            return;                                                                                \
+        }                                                                                          \
+    } while (0)
+
 #define TT_ASSERT_NOT_NULL(ptr)                                                                    \
     do {                                                                                           \
         if ((const void *)(ptr) == NULL) {                                                         \
@@ -217,7 +240,55 @@ TT_MAYBE_UNUSED /*
     return read_bytes;
 }
 
-static int tt_summary_(void) {
+/*
+ * Reads the string value `key` names out of a fixture: `"key": "value"` in a
+ * JSON file (the first occurrence; the values read this way carry no escapes)
+ * or `key=value` on its own line in a .txt file. Returns false when the file,
+ * the key or the room in `out` is missing.
+ */
+static TT_MAYBE_UNUSED int tt_fixture_string(const char *relative_path, const char *key, char *out,
+                                             size_t out_cap) {
+    static char text[262144];
+    char needle[128];
+    const char *start;
+    const char *end;
+    size_t len = tt_read_fixture(relative_path, (unsigned char *)text, sizeof(text) - 1u);
+    int is_json;
+
+    if (len == (size_t)-1) {
+        return 0;
+    }
+    text[len] = '\0';
+    is_json = strstr(relative_path, ".json") != NULL;
+    (void)snprintf(needle, sizeof(needle), is_json ? "\"%s\": \"" : "%s=", key);
+    start = strstr(text, needle);
+    while (!is_json && start != NULL && start != text && start[-1] != '\n') {
+        start = strstr(start + 1, needle);
+    }
+    if (start == NULL) {
+        return 0;
+    }
+    start += strlen(needle);
+    end = is_json ? strchr(start, '"') : strchr(start, '\n');
+    if (end == NULL || (size_t)(end - start) >= out_cap) {
+        return 0;
+    }
+    memcpy(out, start, (size_t)(end - start));
+    out[end - start] = '\0';
+    return 1;
+}
+
+/* The vector key of one of tests/fixtures/vectors/'s files. */
+static TT_MAYBE_UNUSED int tt_vector_public_key(const char *vector_file, char *out,
+                                                size_t out_cap) {
+    char path[256];
+
+    (void)snprintf(path, sizeof(path), "vectors/%s", vector_file);
+    return tt_fixture_string(path, "public_key_b64", out, out_cap) ||
+           tt_fixture_string(path, "public_key_spki_b64", out, out_cap);
+}
+
+static TT_MAYBE_UNUSED int tt_summary_(void) {
     if (tt_failures_ == 0) {
         (void)fprintf(stderr, "ok: %d test(s) passed\n", tt_tests_run_);
         return 0;

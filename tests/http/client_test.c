@@ -464,7 +464,7 @@ TT_TEST(json_api_error_codes_map_to_typed_results) {
         {422,
          "{\"errors\":[{\"id\":\"01926b3e-0000-7000-8000-00000000000f\",\"status\":\"422\","
          "\"code\":\"SIGNING_KEY_MISSING\",\"title\":\"Unprocessable Entity\","
-         "\"detail\":\"the account has no Ed25519 signing key\"}]}",
+         "\"detail\":\"the account has no ML-DSA-87 signing key\"}]}",
          TAMGA_ERR_SIGNING_KEY_MISSING},
         {422, "{\"errors\":[{\"status\":\"422\",\"code\":\"SECRET_KEY_MISSING\"}]}",
          TAMGA_ERR_SECRET_KEY_MISSING},

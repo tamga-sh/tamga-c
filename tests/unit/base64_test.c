@@ -122,6 +122,38 @@ TT_TEST(decode_alloc_returns_null_on_bad_input) {
     TT_ASSERT_NULL(tamga_base64_decode_alloc("!!!!", 4u, &len));
 }
 
+TT_TEST(the_padded_decoder_demands_the_padding) {
+    size_t len = 0u;
+    unsigned char *decoded;
+    TamgaBase64Failure why = TAMGA_BASE64_FAILURE_OUT_OF_MEMORY;
+
+    decoded = tamga_base64_decode_padded_alloc_why("Zm9vYmE=", 8u, &len, &why);
+    TT_ASSERT_NOT_NULL(decoded);
+    TT_ASSERT_EQ_SIZE(len, 5u);
+    TT_ASSERT_EQ_MEM(decoded, "fooba", 5u);
+    tamga_free(decoded);
+    decoded = tamga_base64_decode_padded_alloc_why("Zm9v", 4u, &len, &why);
+    TT_ASSERT_NOT_NULL(decoded);
+    TT_ASSERT_EQ_SIZE(len, 3u);
+    tamga_free(decoded);
+
+    /* The same bytes unpadded, short of padding, or with padding that is
+     * present but wrong. */
+    TT_ASSERT_NULL(tamga_base64_decode_padded_alloc_why("Zm9vYmE", 7u, &len, &why));
+    TT_ASSERT_EQ_INT(why, TAMGA_BASE64_FAILURE_MALFORMED);
+    why = TAMGA_BASE64_FAILURE_OUT_OF_MEMORY;
+    TT_ASSERT_NULL(tamga_base64_decode_padded_alloc_why("Zm9vYg=", 7u, &len, &why));
+    TT_ASSERT_EQ_INT(why, TAMGA_BASE64_FAILURE_MALFORMED);
+    TT_ASSERT_NULL(tamga_base64_decode_padded_alloc_why("Zm9vY===", 8u, &len, &why));
+    TT_ASSERT_NULL(tamga_base64_decode_padded_alloc_why("Zm9v====", 8u, &len, NULL));
+    TT_ASSERT_NULL(tamga_base64_decode_padded_alloc_why("Zm-_", 4u, &len, NULL));
+
+    /* The lenient decoder still takes the unpadded form. */
+    decoded = tamga_base64_decode_alloc_why("Zm9vYmE", 7u, &len, &why);
+    TT_ASSERT_NOT_NULL(decoded);
+    tamga_free(decoded);
+}
+
 int main(void) {
     TT_RUN(rfc4648_vectors_round_trip);
     TT_RUN(rejects_characters_outside_the_alphabet);
@@ -132,5 +164,6 @@ int main(void) {
     TT_RUN(accepts_unpadded_input);
     TT_RUN(alloc_helpers_round_trip_binary_data);
     TT_RUN(decode_alloc_returns_null_on_bad_input);
+    TT_RUN(the_padded_decoder_demands_the_padding);
     return TT_SUMMARY();
 }

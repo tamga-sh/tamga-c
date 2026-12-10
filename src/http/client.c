@@ -106,7 +106,7 @@ bool tamga_header_value_is_safe(const char *value) {
  * quick-validate. Matched by the path's tail like the retry list below, so a
  * path built against a different prefix still counts.
  */
-#define TAMGA_ACCEPT_SIGNATURE_PREFIX "algorithm=\"ed25519\"; nonce=\""
+#define TAMGA_ACCEPT_SIGNATURE_PREFIX "algorithm=\"ml-dsa-87\"; nonce=\""
 
 static bool tamga_request_is_validation(const char *method, const char *path) {
     static const char by_id[] = "/actions/validate";
@@ -310,13 +310,10 @@ const char *tamga_response_offline_proof(const TamgaResponse *response) {
 }
 
 const char *tamga_response_offline_proof_v2(const TamgaResponse *response) {
-    if (response == NULL || response->json == NULL) {
-        return NULL;
-    }
-    /* Absent from a server that predates v2, and null where it declined to
-     * mint one: both read as "no v2 proof". */
-    return tamga_json_as_string(
-        tamga_json_object_get(tamga_json_object_get(response->json, "meta"), "proof_v2"), NULL);
+    /* The server no longer sends meta.proof_v2, and a v2 proof would not
+     * verify against an ML-DSA-87 key set anyway. */
+    (void)response;
+    return NULL;
 }
 
 /* Compares two UUID spellings by value, and anything else by bytes. */
@@ -1474,13 +1471,16 @@ TamgaErrorCode tamga_client_send_scoped(TamgaClient *client, TamgaPathScope scop
 
         /* A successful validation answer is only believed once its signature
          * checks out. `require` applies to 2xx replies only -- the server
-         * guarantees a signature there and nowhere else -- but a non-2xx reply
-         * that DOES carry signature headers is verified too, and a bad one is
-         * refused rather than waved through as an ordinary error. */
+         * signs there and nowhere else -- but a non-2xx reply that DOES carry
+         * the signed envelope is verified too, and a bad one is refused rather
+         * than waved through as an ordinary error. A verified reply is handed
+         * on as the body it carried, never as the envelope. */
         if (wants_signature) {
             const bool success = http.status >= 200 && http.status < 300;
             TamgaSignedRequest signed_request;
             TamgaSignedResponse signed_response;
+            char *signed_body = NULL;
+            size_t signed_body_len = 0u;
 
             signed_request.method = method;
             signed_request.url = url;
@@ -1490,15 +1490,17 @@ TamgaErrorCode tamga_client_send_scoped(TamgaClient *client, TamgaPathScope scop
             signed_response.status = http.status;
             signed_response.body = http.body;
             signed_response.body_len = http.body_len;
-            signed_response.content_digest = tamga_http_response_header(&http, "Content-Digest");
-            signed_response.signature_input = tamga_http_response_header(&http, "Signature-Input");
-            signed_response.signature = tamga_http_response_header(&http, "Signature");
-            status = tamga_response_signature_verify(client->signing_keys,
-                                                     client->signing_required && success,
-                                                     &signed_request, &signed_response);
+            status = tamga_response_signature_verify(
+                client->signing_keys, client->signing_required && success, &signed_request,
+                &signed_response, &signed_body, &signed_body_len);
             if (status != TAMGA_OK) {
                 tamga_http_response_free(&http);
                 goto cleanup;
+            }
+            if (signed_body != NULL) {
+                tamga_secure_free(http.body, http.body_len);
+                http.body = signed_body;
+                http.body_len = signed_body_len;
             }
         }
 

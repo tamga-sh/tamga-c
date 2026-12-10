@@ -1,69 +1,64 @@
 /**
  * verify_offline_proof.c
  *
- * Air-gapped proof-verification flow: call tamga_offline_proof_verify(...)
- * with a "v1x0.<sig>" proof string, the account's RSA-2048 public key (SPKI
- * DER, read from a file), and the same account/machine/fingerprint/dataset
- * values the server signed, then inspect the out_valid boolean.
+ * Air-gapped proof verification: a `v3.` offline proof, issued by the server
+ * and carried to a machine with no network, checked with
+ * tamga_offline_proof_v3_verify() against the account's ML-DSA-87 public key
+ * (the base64 `publicKey` from GET /signing-keys, read from a file).
  *
- * Usage: verify_offline_proof <proof-string> <rsa-pubkey-der-file>
- *                              <account-id> <machine-id> <fingerprint> <dataset-json>
+ * The proof is signed under the context `tamga/offline-proof/v3`, so no other
+ * Tamga signature verifies as one. Every expected id is compared with the
+ * signed payload, the dataset must match byte for byte (put a fresh nonce of
+ * your own in it, so an old proof cannot be replayed), and a maximum age is
+ * required.
+ *
+ * Usage: verify_offline_proof <proof-string> <public-key-file> <account-id>
+ *                             <machine-id> <fingerprint> <dataset-json> [max-age-seconds]
  */
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "example_io.h"
 #include "tamga.h"
 
 int main(int argc, char **argv) {
     if (argc < 7) {
         fprintf(stderr,
-                "usage: %s <proof-string> <rsa-pubkey-der-file> <account-id> "
-                "<machine-id> <fingerprint> <dataset-json>\n",
+                "usage: %s <proof-string> <public-key-file> <account-id> <machine-id> "
+                "<fingerprint> <dataset-json> [max-age-seconds]\n",
                 argv[0]);
         return 1;
     }
-    const char *proof_str = argv[1];
-    const char *pubkey_path = argv[2];
-    const char *account_id = argv[3];
-    const char *machine_id = argv[4];
-    const char *fingerprint = argv[5];
-    const char *dataset_json = argv[6];
 
-    FILE *f = fopen(pubkey_path, "rb");
-    if (!f) {
-        fprintf(stderr, "verify_offline_proof: failed to open %s\n", pubkey_path);
+    TamgaSigningKeySet *keys = key_set_from_file(argv[2]);
+    if (keys == NULL) {
+        const char *err = tamga_last_error_message();
+        fprintf(stderr, "verify_offline_proof: %s is not an ML-DSA-87 public key: %s\n", argv[2],
+                err ? err : "(unreadable)");
         return 1;
     }
-    fseek(f, 0, SEEK_END);
-    long size = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (size < 0) {
-        fprintf(stderr, "verify_offline_proof: failed to determine pubkey file size\n");
-        fclose(f);
-        return 1;
-    }
-    uint8_t *pubkey = malloc((size_t)size);
-    if (!pubkey || fread(pubkey, 1, (size_t)size, f) != (size_t)size) {
-        fprintf(stderr, "verify_offline_proof: failed to read %s\n", pubkey_path);
-        fclose(f);
-        free(pubkey);
-        return 1;
-    }
-    fclose(f);
 
-    bool valid = false;
-    TamgaErrorCode code = tamga_offline_proof_verify(proof_str, pubkey, (size_t)size, account_id,
-                                                     machine_id, fingerprint, dataset_json, &valid);
-    free(pubkey);
+    TamgaProofOptions options;
+    tamga_proof_options_init(&options);
+    options.expected_account_id = argv[3];
+    options.expected_machine_id = argv[4];
+    options.expected_fingerprint = argv[5];
+    options.expected_dataset_json = argv[6];
+    options.max_age_seconds = (argc >= 8) ? strtoll(argv[7], NULL, 10) : 300;
+    /* options.now_unix = <a trusted time>;  zero is the system clock. */
+
+    char *payload = NULL;
+    TamgaErrorCode code = tamga_offline_proof_v3_verify(argv[1], keys, &options, &payload);
+    tamga_signing_key_set_free(keys);
 
     if (code != TAMGA_OK) {
         const char *err = tamga_last_error_message();
-        fprintf(stderr, "verify_offline_proof: call failed (code=%d): %s\n", (int)code,
+        fprintf(stderr, "verify_offline_proof: refused (code=%d): %s\n", (int)code,
                 err ? err : "(no detail)");
         return 1;
     }
 
-    printf("proof valid: %s\n", valid ? "true" : "false");
-    return valid ? 0 : 1;
+    printf("proof valid. signed payload:\n%s\n", payload);
+    tamga_string_free(payload);
+    return 0;
 }

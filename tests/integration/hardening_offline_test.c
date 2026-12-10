@@ -19,9 +19,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#define FILE_CAP 16384
+#define FILE_CAP 32768
 
-#define PUBLIC_KEY_B64 "ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ="
 #define LICENCE_KEY "HARDENING-LICENSE-KEY-0001"
 #define FINGERPRINT "fp-hardening-0001"
 #define LICENCE_ID "01936f3e-0000-7000-8000-00000000b001"
@@ -36,6 +35,8 @@
 
 static char g_pem[FILE_CAP];
 static char g_machine_pem[FILE_CAP];
+/* The hardening key, read from tests/fixtures/hardening/constants.txt. */
+static char PUBLIC_KEY_B64[4096];
 
 static TamgaSigningKeySet *make_keys(void) {
     TamgaSigningKeySet *set = NULL;
@@ -96,8 +97,8 @@ static TamgaErrorCode mach(const char *name, const char *key, const char *finger
         return TAMGA_ERR_UNKNOWN;
     }
     status = tamga_machine_file_verify_ex(g_machine_pem, (uintptr_t)len,
-                                          (uint32_t)TAMGA_SCHEME_ED25519_SIGN, NULL, 0u, keys, key,
-                                          fingerprint, options, &handle);
+                                          (uint32_t)TAMGA_SCHEME_ML_DSA_87_SIGN, NULL, 0u, keys,
+                                          key, fingerprint, options, &handle);
     if (out_handle_returned != NULL) {
         *out_handle_returned = handle != NULL;
     }
@@ -167,7 +168,7 @@ TT_TEST(a_verified_licence_exposes_every_signed_field_plain_and_encrypted) {
          * accessor for is still there. */
         TT_ASSERT_EQ_INT(tamga_license_file_get_payload_json(handle, &payload, &payload_len),
                          TAMGA_OK);
-        TT_ASSERT_NOT_NULL(strstr(payload, "\"kid\":\"fa2c5e76886abdef\""));
+        TT_ASSERT_NOT_NULL(strstr(payload, "\"kid\":\"47c1e92a562defc9\""));
         TT_ASSERT_NOT_NULL(strstr(payload, "\"product_id\":\"" PRODUCT_ID "\""));
         TT_ASSERT_NOT_NULL(strstr(payload, "\"metadata\":{\"tier\":\"pro\"}"));
         tamga_string_free(payload);
@@ -189,7 +190,7 @@ TT_TEST(a_verified_machine_file_exposes_every_signed_field) {
     TT_ASSERT_NOT_NULL(keys);
     TT_ASSERT(len != (size_t)-1);
     TT_ASSERT_EQ_INT(tamga_machine_file_verify_ex(
-                         g_machine_pem, (uintptr_t)len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, NULL,
+                         g_machine_pem, (uintptr_t)len, (uint32_t)TAMGA_SCHEME_ML_DSA_87_SIGN, NULL,
                          0u, keys, LICENCE_KEY, FINGERPRINT, &options, &handle),
                      TAMGA_OK);
     TT_ASSERT_EQ_STR(tamga_machine_file_id(handle), MACHINE_ID);
@@ -227,8 +228,8 @@ static TamgaErrorCode open_machine(const char *name, TamgaMachineFile **out) {
         return TAMGA_ERR_UNKNOWN;
     }
     status = tamga_machine_file_verify_ex(g_machine_pem, (uintptr_t)len,
-                                          (uint32_t)TAMGA_SCHEME_ED25519_SIGN, NULL, 0u, keys, NULL,
-                                          FINGERPRINT, &options, out);
+                                          (uint32_t)TAMGA_SCHEME_ML_DSA_87_SIGN, NULL, 0u, keys,
+                                          NULL, FINGERPRINT, &options, out);
     tamga_signing_key_set_free(keys);
     return status;
 }
@@ -536,7 +537,7 @@ TT_TEST(the_older_entry_points_gain_the_key_and_fingerprint_comparisons) {
 
     len = load("mach_plain.mach", g_machine_pem);
     TT_ASSERT_EQ_INT(tamga_machine_file_verify_with_key_set(
-                         g_machine_pem, (uintptr_t)len, (uint32_t)TAMGA_SCHEME_ED25519_SIGN, keys,
+                         g_machine_pem, (uintptr_t)len, (uint32_t)TAMGA_SCHEME_ML_DSA_87_SIGN, keys,
                          NULL, "another-machine", &machine),
                      TAMGA_ERR_FINGERPRINT_MISMATCH);
     TT_ASSERT_NULL(machine);
@@ -756,7 +757,7 @@ static TamgaErrorCode machine_through_every_entry_point(const char *name, TamgaE
     TamgaSigningKeySet *keys = make_keys();
     TamgaMachineFile *handle = NULL;
     TamgaVerifyOptions options = options_at(NOW);
-    unsigned char key[32];
+    unsigned char key[TAMGA_ML_DSA_87_PUBLIC_KEY_LEN];
     size_t key_len = 0u;
     unsigned char *decoded =
         tamga_base64_decode_alloc(PUBLIC_KEY_B64, strlen(PUBLIC_KEY_B64), &key_len);
@@ -766,31 +767,31 @@ static TamgaErrorCode machine_through_every_entry_point(const char *name, TamgaE
     size_t i;
 
     *out_any_handle = false;
-    if (keys == NULL || decoded == NULL || key_len != 32u || len == (size_t)-1) {
+    if (keys == NULL || decoded == NULL || key_len != sizeof(key) || len == (size_t)-1) {
         tamga_signing_key_set_free(keys);
         tamga_free(decoded);
         return TAMGA_ERR_UNKNOWN;
     }
-    memcpy(key, decoded, 32u);
+    memcpy(key, decoded, sizeof(key));
     tamga_free(decoded);
 
     /* The oldest entry point: one raw key, no options. */
     status[0] = tamga_machine_file_verify(g_machine_pem, (uintptr_t)len,
-                                          (uint32_t)TAMGA_SCHEME_ED25519_SIGN, key, 32u, NULL, NULL,
-                                          &handle);
+                                          (uint32_t)TAMGA_SCHEME_ML_DSA_87_SIGN, key, sizeof(key),
+                                          NULL, NULL, &handle);
     *out_any_handle = *out_any_handle || handle != NULL;
     tamga_machine_file_free(handle);
     handle = NULL;
     /* The key-set variant. */
     status[1] = tamga_machine_file_verify_with_key_set(g_machine_pem, (uintptr_t)len,
-                                                       (uint32_t)TAMGA_SCHEME_ED25519_SIGN, keys,
+                                                       (uint32_t)TAMGA_SCHEME_ML_DSA_87_SIGN, keys,
                                                        NULL, NULL, &handle);
     *out_any_handle = *out_any_handle || handle != NULL;
     tamga_machine_file_free(handle);
     handle = NULL;
     /* The options-taking one, with nothing to compare. */
     status[2] = tamga_machine_file_verify_ex(g_machine_pem, (uintptr_t)len,
-                                             (uint32_t)TAMGA_SCHEME_ED25519_SIGN, NULL, 0u, keys,
+                                             (uint32_t)TAMGA_SCHEME_ML_DSA_87_SIGN, NULL, 0u, keys,
                                              NULL, FINGERPRINT, &options, &handle);
     *out_any_handle = *out_any_handle || handle != NULL;
     tamga_machine_file_free(handle);
@@ -844,6 +845,11 @@ TT_TEST(an_expired_machine_file_without_ids_is_expired_and_hands_nothing_back) {
 }
 
 int main(void) {
+    if (!tt_fixture_string("hardening/constants.txt", "public_key_b64", PUBLIC_KEY_B64,
+                           sizeof(PUBLIC_KEY_B64))) {
+        (void)fprintf(stderr, "could not read the hardening key\n");
+        return 1;
+    }
     TT_RUN(the_appended_error_codes_keep_their_numbers);
     TT_RUN(a_verified_licence_exposes_every_signed_field_plain_and_encrypted);
     TT_RUN(a_verified_machine_file_exposes_every_signed_field);

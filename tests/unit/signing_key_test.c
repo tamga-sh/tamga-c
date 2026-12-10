@@ -1,263 +1,133 @@
 /*
- * `kid` derivation and the key set that indexes by it.
+ * The public `kid` call and the key set that indexes by it.
  *
- * The vectors in tests/fixtures/signing-keys/ were produced by an independent
- * SHA-256 implementation and confirmed against tamga-rust's committed value --
- * deliberately not by this library, because a fixture the implementation under
- * test generated proves only that it agrees with itself. That is not a
- * hypothetical concern here: it is exactly how a two-year machine-file bug
- * survived in this repository with CI green throughout.
- *
- * The NEGATIVE vector is the one that matters. A `kid` derived by decoding the
- * base64 first is still sixteen well-formed hex characters, so a positive test
- * passes against an implementation that gets it backwards; only asserting the
- * wrong answer is NOT produced catches it.
+ * The keys are the hardening fixtures' two (tests/fixtures/hardening/
+ * constants.txt, each with the kid Python computed for it) and the server's
+ * machine-file key (tests/fixtures/server-machine-files/manifest.json, with
+ * the kid the server's own encoder stamped). Neither set was computed by this
+ * library, which is what makes them evidence.
  */
 #include "tamga_test.h"
 
 #include "checkout/key_set.h"
+#include "checkout/license_file.h"
 #include "tamga.h"
 #include "tamga_error.h"
 #include "tamga_mem.h"
-#include "util/base64.h"
 #include "util/json.h"
 
+#include <stdio.h>
 #include <string.h>
 
-#define FIXTURE_CAP 16384
+static char g_key_a[4096];
+static char g_key_b[4096];
+static char g_kid_a[TAMGA_KEY_ID_SIZE];
+static char g_kid_b[TAMGA_KEY_ID_SIZE];
+static char g_document[16384];
 
-/* The all-zero 32-byte key and its published id, used wherever a test needs a
- * key that is well-formed and nothing else. */
-static const char ZERO_KEY_B64[] = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-static const char ZERO_KEY_KID[] = "51643eac9777b63a";
+/* A `signing-keys` collection in the server's own shape. */
+static size_t key_set_document(const char *id_a, const char *status_a, const char *algorithm_a,
+                               const char *key_a, const char *id_b, const char *key_b) {
+    int written = snprintf(
+        g_document, sizeof(g_document),
+        "{\"data\":["
+        "{\"type\":\"signing-keys\",\"id\":\"%s\",\"attributes\":{\"algorithm\":\"%s\","
+        "\"publicKey\":\"%s\",\"status\":\"%s\",\"created\":\"2026-01-01T00:00:00Z\","
+        "\"retired\":\"2026-06-01T00:00:00Z\"}},"
+        "{\"type\":\"signing-keys\",\"id\":\"%s\",\"attributes\":{\"algorithm\":\"ml_dsa_87\","
+        "\"publicKey\":\"%s\",\"status\":\"active\",\"created\":\"2026-06-01T00:00:00Z\"}}"
+        "]}",
+        id_a, algorithm_a, key_a, status_a, id_b, key_b);
 
-static TamgaJson *load_json_fixture(const char *relative_path) {
-    static char buffer[FIXTURE_CAP];
-    size_t len = tt_read_fixture(relative_path, (unsigned char *)buffer, sizeof(buffer));
-
-    if (len == (size_t)-1) {
-        return NULL;
-    }
-    return tamga_json_parse(buffer, len, NULL);
+    return (written > 0 && (size_t)written < sizeof(g_document)) ? (size_t)written : 0u;
 }
 
-TT_TEST(the_key_id_of_every_published_vector_is_reproduced) {
-    TamgaJson *fixture = load_json_fixture("signing-keys/signing-key-ids.json");
-    const TamgaJson *vectors;
-    size_t count;
-    size_t i;
-
-    TT_ASSERT_NOT_NULL(fixture);
-    vectors = tamga_json_object_get(fixture, "vectors");
-    count = tamga_json_array_len(vectors);
-    /* A fixture that stopped loading would turn this whole file into a no-op
-     * that still reports success. */
-    TT_ASSERT(count >= 5u);
-
-    for (i = 0u; i < count; i++) {
-        const TamgaJson *vector = tamga_json_array_at(vectors, i);
-        const char *public_key =
-            tamga_json_as_string(tamga_json_object_get(vector, "publicKey"), NULL);
-        const char *expected = tamga_json_as_string(tamga_json_object_get(vector, "kid"), NULL);
-        const char *name = tamga_json_as_string(tamga_json_object_get(vector, "name"), NULL);
-        char computed[TAMGA_KEY_ID_SIZE];
-
-        if (public_key == NULL || expected == NULL) {
-            tt_failures_++;
-            (void)fprintf(stderr, "FAIL %s: vector %zu is unreadable\n", tt_current_, i);
-            break;
-        }
-        if (tamga_signing_key_id(public_key, computed) != TAMGA_OK) {
-            tt_failures_++;
-            (void)fprintf(stderr, "FAIL %s: %s did not compute\n", tt_current_,
-                          (name != NULL) ? name : "?");
-            break;
-        }
-        if (strcmp(computed, expected) != 0) {
-            tt_failures_++;
-            (void)fprintf(stderr, "FAIL %s: %s expected %s, got %s\n", tt_current_,
-                          (name != NULL) ? name : "?", expected, computed);
-            break;
-        }
-        /* Sixteen characters, from the first EIGHT digest bytes -- not the
-         * whole thirty-two-byte digest. */
-        if (strlen(computed) != (size_t)TAMGA_KEY_ID_LENGTH) {
-            tt_failures_++;
-            (void)fprintf(stderr, "FAIL %s: %s is %zu characters, expected %d\n", tt_current_,
-                          (name != NULL) ? name : "?", strlen(computed), TAMGA_KEY_ID_LENGTH);
-            break;
-        }
-    }
-    tamga_json_free(fixture);
-}
-
-TT_TEST(the_key_id_hashes_the_base64_string_and_never_the_decoded_bytes) {
-    TamgaJson *fixture = load_json_fixture("signing-keys/signing-key-ids.json");
-    const TamgaJson *negative;
-    const char *public_key;
-    const char *correct;
-    const char *wrong_if_decoded_first;
-    char computed[TAMGA_KEY_ID_SIZE];
-    unsigned char *decoded;
-    size_t decoded_len = 0u;
-    char computed_over_bytes[TAMGA_KEY_ID_SIZE];
-
-    TT_ASSERT_NOT_NULL(fixture);
-    negative = tamga_json_object_get(fixture, "negative");
-    public_key = tamga_json_as_string(tamga_json_object_get(negative, "publicKey"), NULL);
-    correct = tamga_json_as_string(tamga_json_object_get(negative, "correctKid"), NULL);
-    wrong_if_decoded_first =
-        tamga_json_as_string(tamga_json_object_get(negative, "wrongKidIfDecodedFirst"), NULL);
-    TT_ASSERT_NOT_NULL(public_key);
-    TT_ASSERT_NOT_NULL(correct);
-    TT_ASSERT_NOT_NULL(wrong_if_decoded_first);
-
-    TT_ASSERT_EQ_INT(tamga_signing_key_id(public_key, computed), TAMGA_OK);
-    TT_ASSERT_EQ_STR(computed, correct);
-    /* The assertion that actually bites: a decode-first implementation returns
-     * an equally well-formed sixteen-character id, so only refusing THIS value
-     * distinguishes the two. */
-    TT_ASSERT(strcmp(computed, wrong_if_decoded_first) != 0);
-
-    /*
-     * And the two really are different, proved here rather than assumed. If
-     * the vector's two values ever coincided the assertion above would pass
-     * vacuously against any implementation at all.
-     */
-    decoded = tamga_base64_decode_alloc(public_key, strlen(public_key), &decoded_len);
-    TT_ASSERT_NOT_NULL(decoded);
-    TT_ASSERT_EQ_SIZE(decoded_len, 32u);
-    tamga_signing_key_id_compute((const char *)decoded, decoded_len, computed_over_bytes);
-    tamga_free(decoded);
-    TT_ASSERT_EQ_STR(computed_over_bytes, wrong_if_decoded_first);
-    TT_ASSERT(strcmp(computed_over_bytes, correct) != 0);
-
-    tamga_json_free(fixture);
-}
-
-TT_TEST(an_account_with_no_published_key_stamps_the_one_sentinel_id) {
+TT_TEST(the_key_id_of_every_fixture_key_is_reproduced) {
     char computed[TAMGA_KEY_ID_SIZE];
 
-    /*
-     * `key_id(account.ed25519_public_key.unwrap_or_default())` -- an account
-     * whose column was never populated hashes the empty string, so every file
-     * it signs names this one id. The empty key must therefore be a legal
-     * input rather than a rejected one.
-     */
-    TT_ASSERT_EQ_INT(tamga_signing_key_id("", computed), TAMGA_OK);
-    TT_ASSERT_EQ_STR(computed, TAMGA_UNPUBLISHED_KEY_ID);
+    TT_ASSERT_EQ_INT(tamga_signing_key_id(g_key_a, computed), TAMGA_OK);
+    TT_ASSERT_EQ_STR(computed, g_kid_a);
+    TT_ASSERT_EQ_INT(tamga_signing_key_id(g_key_b, computed), TAMGA_OK);
+    TT_ASSERT_EQ_STR(computed, g_kid_b);
+    TT_ASSERT_NULL(tamga_last_error_message());
 }
 
 TT_TEST(the_servers_own_machine_file_manifest_agrees_with_the_hash_rule) {
-    /*
-     * A second confirmation from an unrelated source: these twelve files came
-     * out of the server's own encoder, and their kid claims are in a manifest
-     * this repository did not compute. For an Ed25519 entry the kid is the
-     * hash of the manifest's public key, and of the base64 STRING, never of the
-     * decoded key.
-     *
-     * ⚠️ Only for Ed25519. The server computes the claim from the ACCOUNT's
-     * Ed25519 key whatever scheme signed the bytes, so an RSA or ECDSA entry
-     * carries the kid of a key the manifest does not list; for those the
-     * manifest can only be checked for the shape of the id. Do not extend this
-     * loop into an assertion that a non-Ed25519 file's kid names its own
-     * signing key. It is also why the key-set machine path refuses every scheme
-     * but Ed25519.
-     */
-    TamgaJson *manifest = load_json_fixture("server-machine-files/manifest.json");
-    size_t count;
+    static char manifest_text[65536];
+    size_t len = tt_read_fixture("server-machine-files/manifest.json",
+                                 (unsigned char *)manifest_text, sizeof(manifest_text) - 1u);
+    TamgaJson *manifest;
     size_t i;
 
+    TT_ASSERT(len != (size_t)-1);
+    manifest = tamga_json_parse(manifest_text, len, NULL);
     TT_ASSERT_NOT_NULL(manifest);
-    count = tamga_json_object_len(manifest);
-    TT_ASSERT(count >= 12u);
-
-    for (i = 0u; i < count; i++) {
+    TT_ASSERT(tamga_json_object_len(manifest) >= 3u);
+    for (i = 0u; i < tamga_json_object_len(manifest); i++) {
         const TamgaJson *entry = tamga_json_object_value_at(manifest, i);
-        const char *name = tamga_json_object_key_at(manifest, i);
         const char *public_key =
             tamga_json_as_string(tamga_json_object_get(entry, "public_key_b64"), NULL);
         const char *expected = tamga_json_as_string(tamga_json_object_get(entry, "kid"), NULL);
-        const char *scheme = tamga_json_as_string(tamga_json_object_get(entry, "scheme"), NULL);
         char computed[TAMGA_KEY_ID_SIZE];
 
-        if (public_key == NULL || expected == NULL || scheme == NULL) {
-            tt_failures_++;
-            (void)fprintf(stderr, "FAIL %s: manifest entry %s is unreadable\n", tt_current_,
-                          (name != NULL) ? name : "?");
-            break;
-        }
-        if (strcmp(scheme, "Ed25519Sign") == 0) {
-            tamga_signing_key_id_compute(public_key, strlen(public_key), computed);
-            if (strcmp(computed, expected) != 0) {
-                tt_failures_++;
-                (void)fprintf(stderr, "FAIL %s: %s expected %s, got %s\n", tt_current_,
-                              (name != NULL) ? name : "?", expected, computed);
-                break;
-            }
-        } else if (strlen(expected) != 16u || strspn(expected, "0123456789abcdef") != 16u) {
-            tt_failures_++;
-            (void)fprintf(stderr,
-                          "FAIL %s: %s has a kid that is not sixteen lowercase hex digits\n",
-                          tt_current_, (name != NULL) ? name : "?");
+        if (public_key == NULL || expected == NULL ||
+            tamga_signing_key_id(public_key, computed) != TAMGA_OK ||
+            strcmp(computed, expected) != 0) {
+            TT_FAIL_("manifest entry %s does not agree", tamga_json_object_key_at(manifest, i));
             break;
         }
     }
     tamga_json_free(manifest);
 }
 
+TT_TEST(a_key_that_is_not_an_ml_dsa_87_spki_has_no_id) {
+    char computed[TAMGA_KEY_ID_SIZE] = "untouched";
+
+    TT_ASSERT_EQ_INT(tamga_signing_key_id("not base64 at all", computed), TAMGA_ERR_INVALID_BASE64);
+    /* An Ed25519 key, and the empty key whose id used to mean "unpublished". */
+    TT_ASSERT_EQ_INT(tamga_signing_key_id("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", computed),
+                     TAMGA_ERR_LENGTH_INVALID);
+    TT_ASSERT_EQ_INT(tamga_signing_key_id("", computed), TAMGA_ERR_LENGTH_INVALID);
+    TT_ASSERT_EQ_STR(computed, "untouched");
+    TT_ASSERT_NOT_NULL(tamga_last_error_message());
+}
+
 /* --- the key set --------------------------------------------------------- */
 
 TT_TEST(a_pinned_key_indexes_itself_by_its_computed_id) {
     TamgaSigningKeySet *set = NULL;
-    unsigned char found[32];
-    unsigned char expected[32];
-    unsigned char *decoded;
-    size_t decoded_len = 0u;
+    unsigned char buffer[33];
 
     TT_ASSERT_EQ_INT(tamga_signing_key_set_new(&set), TAMGA_OK);
     TT_ASSERT_EQ_SIZE(tamga_signing_key_set_count(set), 0u);
-    TT_ASSERT_EQ_INT(tamga_signing_key_set_add_public_key(set, ZERO_KEY_B64), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_signing_key_set_add_public_key(set, g_key_a), TAMGA_OK);
     TT_ASSERT_EQ_SIZE(tamga_signing_key_set_count(set), 1u);
-
-    TT_ASSERT(tamga_signing_key_set_find(set, ZERO_KEY_KID, found));
-    decoded = tamga_base64_decode_alloc(ZERO_KEY_B64, strlen(ZERO_KEY_B64), &decoded_len);
-    TT_ASSERT_NOT_NULL(decoded);
-    memcpy(expected, decoded, 32u);
-    tamga_free(decoded);
-    TT_ASSERT_EQ_MEM(found, expected, 32u);
-
-    /* Membership alone, with no buffer. */
-    TT_ASSERT(tamga_signing_key_set_find(set, ZERO_KEY_KID, NULL));
-    tamga_signing_key_set_free(set);
-}
-
-TT_TEST(a_lookup_that_misses_writes_nothing_at_all) {
-    TamgaSigningKeySet *set = NULL;
-    unsigned char buffer[32];
-    unsigned char untouched[32];
-    size_t i;
-
-    for (i = 0u; i < 32u; i++) {
-        buffer[i] = (unsigned char)(i + 1u);
-        untouched[i] = (unsigned char)(i + 1u);
-    }
-
-    TT_ASSERT_EQ_INT(tamga_signing_key_set_new(&set), TAMGA_OK);
-    TT_ASSERT_EQ_INT(tamga_signing_key_set_add_public_key(set, ZERO_KEY_B64), TAMGA_OK);
+    TT_ASSERT(tamga_signing_key_set_find(set, g_kid_a, NULL));
+    TT_ASSERT_FALSE(tamga_signing_key_set_find(set, g_kid_b, NULL));
+    TT_ASSERT_NOT_NULL(tamga_key_set_lookup(set, g_kid_a));
+    TT_ASSERT_NULL(tamga_key_set_lookup(set, g_kid_b));
 
     /*
-     * A caller that ignores the return value must read back what it already
-     * had, never a half-written or zeroed key that would then verify nothing
-     * and look like a signature failure.
+     * The key-copying form wrote 32 bytes, the size of the keys it was
+     * designed for. An ML-DSA-87 key does not fit the caller's buffer, so it
+     * answers false and zeroes those 32 bytes -- and only those -- rather
+     * than overrunning it or leaving stale bytes that pass for a key.
      */
-    TT_ASSERT_FALSE(tamga_signing_key_set_find(set, "0f0f0f0f0f0f0f0f", buffer));
-    TT_ASSERT_EQ_MEM(buffer, untouched, 32u);
+    memset(buffer, 0x5a, sizeof(buffer));
+    TT_ASSERT_FALSE(tamga_signing_key_set_find(set, g_kid_a, buffer));
+    TT_ASSERT_NOT_NULL(strstr(tamga_last_error_message(), "does not fit the 32-byte"));
+    TT_ASSERT_EQ_INT(buffer[0], 0);
+    TT_ASSERT_EQ_INT(buffer[31], 0);
+    TT_ASSERT_EQ_INT(buffer[32], 0x5a);
+    memset(buffer, 0x5a, sizeof(buffer));
+    TT_ASSERT_FALSE(tamga_signing_key_set_find(set, g_kid_b, buffer));
+    TT_ASSERT_EQ_INT(buffer[31], 0);
     tamga_signing_key_set_free(set);
 }
 
 TT_TEST(a_mistyped_pinned_key_fails_loudly_rather_than_silently) {
     TamgaSigningKeySet *set = NULL;
+    char truncated[4096];
 
     TT_ASSERT_EQ_INT(tamga_signing_key_set_new(&set), TAMGA_OK);
     /*
@@ -269,109 +139,238 @@ TT_TEST(a_mistyped_pinned_key_fails_loudly_rather_than_silently) {
                      TAMGA_ERR_INVALID_BASE64);
     TT_ASSERT_EQ_INT(tamga_signing_key_set_add_public_key(set, "QUJD"), TAMGA_ERR_LENGTH_INVALID);
     TT_ASSERT_EQ_INT(tamga_signing_key_set_add_public_key(set, ""), TAMGA_ERR_LENGTH_INVALID);
+    /* A key with its last base64 quantum cut off. */
+    (void)snprintf(truncated, sizeof(truncated), "%.*s", (int)(strlen(g_key_a) - 4u), g_key_a);
+    TT_ASSERT_EQ_INT(tamga_signing_key_set_add_public_key(set, truncated),
+                     TAMGA_ERR_LENGTH_INVALID);
     TT_ASSERT_EQ_SIZE(tamga_signing_key_set_count(set), 0u);
     tamga_signing_key_set_free(set);
 }
 
-/* A `signing-keys` collection in the server's own shape. */
-static const char KEY_SET_JSON[] =
-    "{\"data\":["
-    "{\"type\":\"signing-keys\",\"id\":\"aaaaaaaaaaaaaaaa\",\"attributes\":{"
-    "\"algorithm\":\"ed25519\","
-    "\"publicKey\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\","
-    "\"status\":\"retired\",\"created\":\"2026-01-01T00:00:00Z\","
-    "\"retired\":\"2026-06-01T00:00:00Z\"}},"
-    "{\"type\":\"signing-keys\",\"id\":\"bbbbbbbbbbbbbbbb\",\"attributes\":{"
-    "\"algorithm\":\"ed25519\","
-    "\"publicKey\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\","
-    "\"status\":\"active\",\"created\":\"2026-06-01T00:00:00Z\"}}"
-    "]}";
-
-TT_TEST(a_fetched_key_set_indexes_by_the_served_id_not_the_computed_one) {
+TT_TEST(a_fetched_key_set_indexes_by_the_served_id_and_keeps_retired_keys) {
     TamgaSigningKeySet *set = NULL;
     uintptr_t added = 0u;
     uintptr_t skipped = 0u;
     uintptr_t mismatched = 0u;
+    size_t len = key_set_document(g_kid_a, "retired", "ml_dsa_87", g_key_a, g_kid_b, g_key_b);
 
+    TT_ASSERT(len > 0u);
     TT_ASSERT_EQ_INT(tamga_signing_key_set_new(&set), TAMGA_OK);
-    TT_ASSERT_EQ_INT(tamga_signing_key_set_add_json(set, KEY_SET_JSON,
-                                                    (uintptr_t)strlen(KEY_SET_JSON), &added,
-                                                    &skipped, &mismatched),
-                     TAMGA_OK);
+    TT_ASSERT_EQ_INT(
+        tamga_signing_key_set_add_json(set, g_document, len, &added, &skipped, &mismatched),
+        TAMGA_OK);
     TT_ASSERT_EQ_SIZE(added, 2u);
     TT_ASSERT_EQ_SIZE(skipped, 0u);
-    TT_ASSERT_EQ_SIZE(tamga_signing_key_set_count(set), 2u);
-
-    /* The resource id IS the kid: it is what an offline file names, so it is
-     * what the set is keyed by. Nothing is hashed on this path. */
-    TT_ASSERT(tamga_signing_key_set_find(set, "aaaaaaaaaaaaaaaa", NULL));
-    TT_ASSERT(tamga_signing_key_set_find(set, "bbbbbbbbbbbbbbbb", NULL));
-    TT_ASSERT_FALSE(tamga_signing_key_set_find(set, ZERO_KEY_KID, NULL));
-
-    /* Both served ids were invented for this fixture, so both disagree with
-     * the locally computed value -- which is the cross-check reporting, not a
-     * reason to drop either entry. */
-    TT_ASSERT_EQ_SIZE(mismatched, 2u);
+    TT_ASSERT_EQ_SIZE(mismatched, 0u);
     /*
-     * And the computed id is NOT a second way in. The assertion three lines
-     * above -- that the zero key's own computed kid finds nothing, even though
-     * that key is in the set under a different served id -- is what pins the
-     * absence of a lenient "either id matches" fallback. One reference port
-     * documents the lenient rule; this one matches the served id alone,
-     * because that is what the wire actually names, and because a fallback
-     * would silently swallow the mismatch this counter exists to report.
+     * Key A carries status "retired". Filtering it out would leave every file
+     * checked out before the rotation unverifiable -- which is the defect a
+     * key set exists to fix.
      */
+    TT_ASSERT(tamga_signing_key_set_find(set, g_kid_a, NULL));
+    TT_ASSERT(tamga_signing_key_set_find(set, g_kid_b, NULL));
     tamga_signing_key_set_free(set);
 }
 
-TT_TEST(a_retired_key_is_kept_because_it_is_the_whole_point) {
+/* The id and the key arrive together; when they disagree neither is trusted,
+ * so the row is left out rather than indexed under either. */
+TT_TEST(a_served_id_that_disagrees_with_the_key_leaves_the_row_out) {
     TamgaSigningKeySet *set = NULL;
+    uintptr_t added = 99u;
+    uintptr_t skipped = 99u;
+    uintptr_t mismatched = 0u;
+    size_t len =
+        key_set_document("aaaaaaaaaaaaaaaa", "active", "ml_dsa_87", g_key_a, g_kid_b, g_key_b);
 
     TT_ASSERT_EQ_INT(tamga_signing_key_set_new(&set), TAMGA_OK);
-    TT_ASSERT_EQ_INT(tamga_signing_key_set_add_json(
-                         set, KEY_SET_JSON, (uintptr_t)strlen(KEY_SET_JSON), NULL, NULL, NULL),
-                     TAMGA_OK);
-    /*
-     * "aaaaaaaaaaaaaaaa" carries status "retired" and a `retired` timestamp.
-     * Filtering it out would leave every file checked out before the rotation
-     * unverifiable -- which is the defect this module exists to fix, so a
-     * filter here would reinstate it exactly.
-     */
-    TT_ASSERT(tamga_signing_key_set_find(set, "aaaaaaaaaaaaaaaa", NULL));
-    TT_ASSERT_EQ_SIZE(tamga_signing_key_set_count(set), 2u);
+    TT_ASSERT_EQ_INT(
+        tamga_signing_key_set_add_json(set, g_document, len, &added, &skipped, &mismatched),
+        TAMGA_OK);
+    TT_ASSERT_EQ_SIZE(added, 1u);
+    TT_ASSERT_EQ_SIZE(skipped, 0u);
+    TT_ASSERT_EQ_SIZE(mismatched, 1u);
+    TT_ASSERT_FALSE(tamga_signing_key_set_find(set, "aaaaaaaaaaaaaaaa", NULL));
+    TT_ASSERT_FALSE(tamga_signing_key_set_find(set, g_kid_a, NULL));
+    TT_ASSERT(tamga_signing_key_set_find(set, g_kid_b, NULL));
     tamga_signing_key_set_free(set);
 }
 
-TT_TEST(an_unusable_row_is_skipped_without_stranding_the_usable_ones) {
-    static const char MIXED[] = "{\"data\":["
-                                "{\"type\":\"signing-keys\",\"id\":\"future\",\"attributes\":{"
-                                "\"algorithm\":\"dilithium5\",\"publicKey\":\"AAA=\","
-                                "\"status\":\"active\",\"created\":\"2026-01-01T00:00:00Z\"}},"
-                                "{\"type\":\"signing-keys\",\"id\":\"undecodable\",\"attributes\":{"
-                                "\"algorithm\":\"ed25519\",\"publicKey\":\"!!!not base64!!!\","
-                                "\"status\":\"active\",\"created\":\"2026-01-01T00:00:00Z\"}},"
-                                "{\"type\":\"signing-keys\",\"id\":\"tooshort\",\"attributes\":{"
-                                "\"algorithm\":\"ed25519\",\"publicKey\":\"QUJD\","
-                                "\"status\":\"active\",\"created\":\"2026-01-01T00:00:00Z\"}},"
-                                "{\"type\":\"signing-keys\",\"id\":\"good\",\"attributes\":{"
-                                "\"algorithm\":\"ED25519\","
-                                "\"publicKey\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\","
-                                "\"status\":\"active\",\"created\":\"2026-01-01T00:00:00Z\"}}"
-                                "]}";
+/* A retired row still verifies files and proofs, so it is held -- but it is
+ * never a key a live validation response may be checked under. */
+TT_TEST(a_retired_row_is_held_but_never_live) {
+    TamgaSigningKeySet *set = NULL;
+    TamgaSigningKeySet *copy = NULL;
+    size_t len = key_set_document(g_kid_a, "retired", "ml_dsa_87", g_key_a, g_kid_b, g_key_b);
+
+    TT_ASSERT_EQ_INT(tamga_signing_key_set_new(&set), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_signing_key_set_add_json(set, g_document, len, NULL, NULL, NULL),
+                     TAMGA_OK);
+    TT_ASSERT_NOT_NULL(tamga_key_set_lookup(set, g_kid_a));
+    TT_ASSERT_NULL(tamga_key_set_lookup_live(set, g_kid_a));
+    TT_ASSERT_NOT_NULL(tamga_key_set_lookup_live(set, g_kid_b));
+    /* The flag survives the copy the client keeps. */
+    TT_ASSERT_EQ_INT(tamga_key_set_clone(set, &copy), TAMGA_OK);
+    TT_ASSERT_NULL(tamga_key_set_lookup_live(copy, g_kid_a));
+    TT_ASSERT_NOT_NULL(tamga_key_set_lookup_live(copy, g_kid_b));
+    tamga_signing_key_set_free(copy);
+    tamga_signing_key_set_free(set);
+
+    /* A pinned key carries no status and is never retired. */
+    TT_ASSERT_EQ_INT(tamga_signing_key_set_new(&set), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_signing_key_set_add_public_key(set, g_key_a), TAMGA_OK);
+    TT_ASSERT_NOT_NULL(tamga_key_set_lookup_live(set, g_kid_a));
+    tamga_signing_key_set_free(set);
+}
+
+/* A one-row `signing-keys` collection for key A, with `tail` spliced into its
+ * attributes after `publicKey`. */
+static size_t one_row_document(const char *id, const char *algorithm, const char *tail) {
+    int written = snprintf(g_document, sizeof(g_document),
+                           "{\"data\":[{\"type\":\"signing-keys\",\"id\":\"%s\",\"attributes\":{"
+                           "\"algorithm\":\"%s\",\"publicKey\":\"%s\"%s}}]}",
+                           id, algorithm, g_key_a, tail);
+
+    return (written > 0 && (size_t)written < sizeof(g_document)) ? (size_t)written : 0u;
+}
+
+/* The plain hardening licence file, signed by key A, verified under `set`. */
+static TamgaErrorCode licence_file_status(const TamgaSigningKeySet *set) {
+    static char pem[32768];
+    TamgaJson *resource = NULL;
+    TamgaErrorCode status;
+    size_t len = tt_read_fixture("hardening/lic_plain.lic", (unsigned char *)pem, sizeof(pem) - 1u);
+
+    if (len == (size_t)-1) {
+        return TAMGA_ERR_UNKNOWN;
+    }
+    status = tamga_license_file_verify_at_with_key_set(pem, len, set, NULL, 1764460800 + 3600,
+                                                       &resource, NULL);
+    tamga_json_free(resource);
+    return status;
+}
+
+/*
+ * Live is an allowlist: exactly "active" and no `retired` member. Every other
+ * row is held -- it still verifies files and proofs -- but never checks a live
+ * validation response.
+ */
+TT_TEST(only_an_active_row_without_a_retired_member_is_live) {
+    static const char *const NOT_LIVE[] = {
+        ",\"status\":\"revoked\"",
+        ",\"status\":\"Retired\"",
+        ",\"status\":\"retired\"",
+        ",\"status\":\"ACTIVE\"",
+        ",\"status\":\"active \"",
+        ",\"status\":\"\"",
+        ",\"status\":true",
+        "",
+        ",\"status\":\"active\",\"retired\":true",
+        ",\"status\":\"active\",\"retired\":null",
+        ",\"status\":\"active\",\"retired\":\"2026-06-01T00:00:00Z\"",
+        /* An embedded NUL does not make "active\0x" read as "active". */
+        ",\"status\":\"active\\u0000x\"",
+    };
+    size_t i;
+
+    for (i = 0u; i < sizeof(NOT_LIVE) / sizeof(NOT_LIVE[0]); i++) {
+        TamgaSigningKeySet *set = NULL;
+        uintptr_t added = 0u;
+        size_t len = one_row_document(g_kid_a, "ml_dsa_87", NOT_LIVE[i]);
+
+        TT_ASSERT_EQ_INT(tamga_signing_key_set_new(&set), TAMGA_OK);
+        TT_ASSERT_EQ_INT(tamga_signing_key_set_add_json(set, g_document, len, &added, NULL, NULL),
+                         TAMGA_OK);
+        if (added != 1u || tamga_key_set_lookup(set, g_kid_a) == NULL) {
+            TT_FAIL_("row with attributes '%s' was not held", NOT_LIVE[i]);
+        }
+        if (tamga_key_set_lookup_live(set, g_kid_a) != NULL) {
+            TT_FAIL_("row with attributes '%s' is live", NOT_LIVE[i]);
+        }
+        if (licence_file_status(set) != TAMGA_OK) {
+            TT_FAIL_("row with attributes '%s' no longer verifies a licence file", NOT_LIVE[i]);
+        }
+        tamga_signing_key_set_free(set);
+    }
+
+    {
+        TamgaSigningKeySet *set = NULL;
+        size_t len = one_row_document(g_kid_a, "ml_dsa_87", ",\"status\":\"active\"");
+
+        TT_ASSERT_EQ_INT(tamga_signing_key_set_new(&set), TAMGA_OK);
+        TT_ASSERT_EQ_INT(tamga_signing_key_set_add_json(set, g_document, len, NULL, NULL, NULL),
+                         TAMGA_OK);
+        TT_ASSERT_NOT_NULL(tamga_key_set_lookup_live(set, g_kid_a));
+        TT_ASSERT_EQ_INT(licence_file_status(set), TAMGA_OK);
+        tamga_signing_key_set_free(set);
+    }
+}
+
+/* The algorithm and the served id are compared by their stored length, so an
+ * embedded NUL cannot cut either down to the string it starts with. */
+TT_TEST(an_embedded_nul_never_truncates_the_algorithm_or_the_served_id) {
+    char id_with_nul[TAMGA_KEY_ID_SIZE + 16];
     TamgaSigningKeySet *set = NULL;
     uintptr_t added = 0u;
     uintptr_t skipped = 0u;
+    uintptr_t mismatched = 0u;
+    size_t len;
 
     TT_ASSERT_EQ_INT(tamga_signing_key_set_new(&set), TAMGA_OK);
-    /* One unusable row in a whole key history must not strand every file the
-     * account has already signed, so these are counted rather than fatal. */
-    TT_ASSERT_EQ_INT(tamga_signing_key_set_add_json(set, MIXED, (uintptr_t)strlen(MIXED), &added,
-                                                    &skipped, NULL),
+    len = one_row_document(g_kid_a, "ml_dsa_87\\u0000x", ",\"status\":\"active\"");
+    TT_ASSERT_EQ_INT(
+        tamga_signing_key_set_add_json(set, g_document, len, &added, &skipped, &mismatched),
+        TAMGA_OK);
+    TT_ASSERT_EQ_SIZE(added, 0u);
+    TT_ASSERT_EQ_SIZE(skipped, 1u);
+    TT_ASSERT_EQ_SIZE(mismatched, 0u);
+
+    (void)snprintf(id_with_nul, sizeof(id_with_nul), "%s\\u0000x", g_kid_a);
+    len = one_row_document(id_with_nul, "ml_dsa_87", ",\"status\":\"active\"");
+    TT_ASSERT_EQ_INT(
+        tamga_signing_key_set_add_json(set, g_document, len, &added, &skipped, &mismatched),
+        TAMGA_OK);
+    TT_ASSERT_EQ_SIZE(added, 0u);
+    TT_ASSERT_EQ_SIZE(skipped, 0u);
+    TT_ASSERT_EQ_SIZE(mismatched, 1u);
+    TT_ASSERT_EQ_SIZE(tamga_key_set_count(set), 0u);
+    tamga_signing_key_set_free(set);
+}
+
+TT_TEST(only_the_ml_dsa_87_algorithm_is_admitted) {
+    static const char *const OTHERS[] = {"ed25519",   "ecdsa_p384", "ecdsa_p256", "rsa",
+                                         "ML_DSA_87", "ml-dsa-87",  "ml_dsa_65",  ""};
+    size_t i;
+
+    for (i = 0u; i < sizeof(OTHERS) / sizeof(OTHERS[0]); i++) {
+        TamgaSigningKeySet *set = NULL;
+        uintptr_t added = 0u;
+        uintptr_t skipped = 0u;
+        size_t len = key_set_document(g_kid_a, "active", OTHERS[i], g_key_a, g_kid_b, g_key_b);
+
+        TT_ASSERT_EQ_INT(tamga_signing_key_set_new(&set), TAMGA_OK);
+        /* One unusable row must not strand the usable one, so it is counted
+         * rather than fatal. */
+        TT_ASSERT_EQ_INT(
+            tamga_signing_key_set_add_json(set, g_document, len, &added, &skipped, NULL), TAMGA_OK);
+        if (added != 1u || skipped != 1u || tamga_signing_key_set_find(set, g_kid_a, NULL)) {
+            TT_FAIL_("algorithm \"%s\" was admitted", OTHERS[i]);
+        }
+        tamga_signing_key_set_free(set);
+    }
+}
+
+TT_TEST(an_undecodable_row_is_skipped_without_stranding_the_usable_ones) {
+    TamgaSigningKeySet *set = NULL;
+    uintptr_t added = 0u;
+    uintptr_t skipped = 0u;
+    size_t len = key_set_document(g_kid_a, "active", "ml_dsa_87", "QUJD", g_kid_b, g_key_b);
+
+    TT_ASSERT_EQ_INT(tamga_signing_key_set_new(&set), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_signing_key_set_add_json(set, g_document, len, &added, &skipped, NULL),
                      TAMGA_OK);
     TT_ASSERT_EQ_SIZE(added, 1u);
-    TT_ASSERT_EQ_SIZE(skipped, 3u);
-    /* The algorithm comparison is case-insensitive: "ED25519" is the same key. */
-    TT_ASSERT(tamga_signing_key_set_find(set, "good", NULL));
+    TT_ASSERT_EQ_SIZE(skipped, 1u);
+    TT_ASSERT(tamga_signing_key_set_find(set, g_kid_b, NULL));
     tamga_signing_key_set_free(set);
 }
 
@@ -382,25 +381,19 @@ TT_TEST(a_malformed_document_leaves_the_set_exactly_as_it_was) {
     uintptr_t mismatched = 99u;
 
     TT_ASSERT_EQ_INT(tamga_signing_key_set_new(&set), TAMGA_OK);
-    TT_ASSERT_EQ_INT(tamga_signing_key_set_add_public_key(set, ZERO_KEY_B64), TAMGA_OK);
-
+    TT_ASSERT_EQ_INT(tamga_signing_key_set_add_public_key(set, g_key_a), TAMGA_OK);
     TT_ASSERT_EQ_INT(
         tamga_signing_key_set_add_json(set, "{not json", 9u, &added, &skipped, &mismatched),
         TAMGA_ERR_INVALID_JSON);
     /* An error document is well-formed JSON and still has no key set in it. */
     TT_ASSERT_EQ_INT(tamga_signing_key_set_add_json(set, "{\"errors\":[]}", 13u, NULL, NULL, NULL),
                      TAMGA_ERR_INVALID_JSON);
-
-    /*
-     * Neither counter was written, and the set is untouched. A half-merged key
-     * set verifies some of an account's files and reports the rest as forged,
-     * which is worse than not merging at all.
-     */
+    /* Neither counter was written, and the set is untouched: a half-merged
+     * set verifies some files and reports the rest as forged. */
     TT_ASSERT_EQ_SIZE(added, 99u);
     TT_ASSERT_EQ_SIZE(skipped, 99u);
     TT_ASSERT_EQ_SIZE(mismatched, 99u);
     TT_ASSERT_EQ_SIZE(tamga_signing_key_set_count(set), 1u);
-    TT_ASSERT(tamga_signing_key_set_find(set, ZERO_KEY_KID, NULL));
     tamga_signing_key_set_free(set);
 }
 
@@ -409,8 +402,6 @@ TT_TEST(an_empty_collection_is_a_healthy_account_and_not_an_error) {
     uintptr_t added = 99u;
 
     TT_ASSERT_EQ_INT(tamga_signing_key_set_new(&set), TAMGA_OK);
-    /* `account_signing_keys` is written only by the rotation handler, so an
-     * account that has never rotated answers {"data": []}. */
     TT_ASSERT_EQ_INT(tamga_signing_key_set_add_json(set, "{\"data\":[]}", 11u, &added, NULL, NULL),
                      TAMGA_OK);
     TT_ASSERT_EQ_SIZE(added, 0u);
@@ -423,15 +414,13 @@ TT_TEST(every_null_argument_is_refused_rather_than_dereferenced) {
     char key_id[TAMGA_KEY_ID_SIZE];
 
     TT_ASSERT_EQ_INT(tamga_signing_key_id(NULL, key_id), TAMGA_ERR_NULL_ARGUMENT);
-    TT_ASSERT_EQ_INT(tamga_signing_key_id(ZERO_KEY_B64, NULL), TAMGA_ERR_NULL_ARGUMENT);
+    TT_ASSERT_EQ_INT(tamga_signing_key_id(g_key_a, NULL), TAMGA_ERR_NULL_ARGUMENT);
     TT_ASSERT_EQ_INT(tamga_signing_key_set_new(NULL), TAMGA_ERR_NULL_ARGUMENT);
-    TT_ASSERT_EQ_INT(tamga_signing_key_set_add_public_key(NULL, ZERO_KEY_B64),
-                     TAMGA_ERR_NULL_ARGUMENT);
+    TT_ASSERT_EQ_INT(tamga_signing_key_set_add_public_key(NULL, g_key_a), TAMGA_ERR_NULL_ARGUMENT);
     TT_ASSERT_EQ_INT(tamga_signing_key_set_add_json(NULL, "{}", 2u, NULL, NULL, NULL),
                      TAMGA_ERR_NULL_ARGUMENT);
-    TT_ASSERT_FALSE(tamga_signing_key_set_find(NULL, ZERO_KEY_KID, NULL));
+    TT_ASSERT_FALSE(tamga_signing_key_set_find(NULL, g_kid_a, NULL));
     TT_ASSERT_EQ_SIZE(tamga_signing_key_set_count(NULL), 0u);
-    /* Freeing null is a documented no-op, not a crash. */
     tamga_signing_key_set_free(NULL);
 
     TT_ASSERT_EQ_INT(tamga_signing_key_set_new(&set), TAMGA_OK);
@@ -444,66 +433,65 @@ TT_TEST(every_null_argument_is_refused_rather_than_dereferenced) {
     tamga_signing_key_set_free(set);
 }
 
-TT_TEST(selection_names_the_condition_rather_than_calling_everything_a_forgery) {
+/* The refusal names what the set holds, and never anything the input says. */
+TT_TEST(a_refusal_is_always_signature_invalid_and_names_the_held_kids) {
     TamgaSigningKeySet *set = NULL;
-    unsigned char selected[32];
+    const char *message;
 
     TT_ASSERT_EQ_INT(tamga_signing_key_set_new(&set), TAMGA_OK);
-    TT_ASSERT_EQ_INT(tamga_signing_key_set_add_public_key(set, ZERO_KEY_B64), TAMGA_OK);
-
-    TT_ASSERT_EQ_INT(tamga_key_set_select(set, ZERO_KEY_KID, selected), TAMGA_OK);
-    /* A stale set: refetch and retry. */
-    TT_ASSERT_EQ_INT(tamga_key_set_select(set, "0f0f0f0f0f0f0f0f", selected),
-                     TAMGA_ERR_UNKNOWN_SIGNING_KEY);
-    /* An account that never published a key: refetching will never help, so it
-     * has to be a different answer. */
-    TT_ASSERT_EQ_INT(tamga_key_set_select(set, TAMGA_UNPUBLISHED_KEY_ID, selected),
-                     TAMGA_ERR_SIGNING_KEY_NOT_PUBLISHED);
-    /* A payload with its claims stripped is a malformed payload, not a key
-     * problem -- saying "unknown key" would send the caller to refetch a key
-     * set that was never the issue. */
-    TT_ASSERT_EQ_INT(tamga_key_set_select(set, NULL, selected), TAMGA_ERR_INVALID_JSON);
-    TT_ASSERT_EQ_INT(tamga_key_set_select(set, "", selected), TAMGA_ERR_INVALID_JSON);
+    TT_ASSERT_EQ_INT(tamga_key_set_refuse(set, "licence-file"), TAMGA_ERR_SIGNATURE_INVALID);
+    TT_ASSERT_NOT_NULL(strstr(tamga_last_error_message(), "kids none"));
+    TT_ASSERT_EQ_INT(tamga_signing_key_set_add_public_key(set, g_key_a), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_signing_key_set_add_public_key(set, g_key_b), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_key_set_refuse(set, "machine-file"), TAMGA_ERR_SIGNATURE_INVALID);
+    message = tamga_last_error_message();
+    TT_ASSERT_NOT_NULL(strstr(message, "machine-file signature"));
+    TT_ASSERT_NOT_NULL(strstr(message, g_kid_a));
+    TT_ASSERT_NOT_NULL(strstr(message, g_kid_b));
+    TT_ASSERT_NOT_NULL(strstr(message, "2 held key(s)"));
     tamga_signing_key_set_free(set);
 }
 
-TT_TEST(a_published_sentinel_key_is_used_rather_than_refused) {
+/* Past eight keys the list is cut and the rest are counted. */
+TT_TEST(a_refusal_from_a_large_set_stays_inside_the_message_slot) {
     TamgaSigningKeySet *set = NULL;
-    static const char SENTINEL_SET[] =
-        "{\"data\":[{\"type\":\"signing-keys\",\"id\":\"e3b0c44298fc1c14\",\"attributes\":{"
-        "\"algorithm\":\"ed25519\","
-        "\"publicKey\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\","
-        "\"status\":\"active\",\"created\":\"2026-01-01T00:00:00Z\"}}]}";
-    unsigned char selected[32];
+    size_t i;
 
     TT_ASSERT_EQ_INT(tamga_signing_key_set_new(&set), TAMGA_OK);
-    TT_ASSERT_EQ_INT(tamga_signing_key_set_add_json(
-                         set, SENTINEL_SET, (uintptr_t)strlen(SENTINEL_SET), NULL, NULL, NULL),
-                     TAMGA_OK);
-    /*
-     * The sentinel check runs only AFTER the lookup misses. An account that
-     * has since published a key under that id verifies normally, and answering
-     * "not published" while actually holding the key would be wrong.
-     */
-    TT_ASSERT_EQ_INT(tamga_key_set_select(set, TAMGA_UNPUBLISHED_KEY_ID, selected), TAMGA_OK);
+    for (i = 0u; i < 10u; i++) {
+        TT_ASSERT_EQ_INT(tamga_signing_key_set_add_public_key(set, (i % 2u) ? g_key_a : g_key_b),
+                         TAMGA_OK);
+    }
+    TT_ASSERT_EQ_INT(tamga_key_set_refuse(set, "licence-file"), TAMGA_ERR_SIGNATURE_INVALID);
+    TT_ASSERT_NOT_NULL(strstr(tamga_last_error_message(), "and 2 more"));
     tamga_signing_key_set_free(set);
 }
 
 int main(void) {
-    TT_RUN(the_key_id_of_every_published_vector_is_reproduced);
-    TT_RUN(the_key_id_hashes_the_base64_string_and_never_the_decoded_bytes);
-    TT_RUN(an_account_with_no_published_key_stamps_the_one_sentinel_id);
+    if (!tt_fixture_string("hardening/constants.txt", "public_key_b64", g_key_a, sizeof(g_key_a)) ||
+        !tt_fixture_string("hardening/constants.txt", "other_public_key_b64", g_key_b,
+                           sizeof(g_key_b)) ||
+        !tt_fixture_string("hardening/constants.txt", "kid", g_kid_a, sizeof(g_kid_a)) ||
+        !tt_fixture_string("hardening/constants.txt", "other_kid", g_kid_b, sizeof(g_kid_b))) {
+        (void)fprintf(stderr, "could not read the hardening keys\n");
+        return 1;
+    }
+    TT_RUN(the_key_id_of_every_fixture_key_is_reproduced);
     TT_RUN(the_servers_own_machine_file_manifest_agrees_with_the_hash_rule);
+    TT_RUN(a_key_that_is_not_an_ml_dsa_87_spki_has_no_id);
     TT_RUN(a_pinned_key_indexes_itself_by_its_computed_id);
-    TT_RUN(a_lookup_that_misses_writes_nothing_at_all);
     TT_RUN(a_mistyped_pinned_key_fails_loudly_rather_than_silently);
-    TT_RUN(a_fetched_key_set_indexes_by_the_served_id_not_the_computed_one);
-    TT_RUN(a_retired_key_is_kept_because_it_is_the_whole_point);
-    TT_RUN(an_unusable_row_is_skipped_without_stranding_the_usable_ones);
+    TT_RUN(a_fetched_key_set_indexes_by_the_served_id_and_keeps_retired_keys);
+    TT_RUN(a_served_id_that_disagrees_with_the_key_leaves_the_row_out);
+    TT_RUN(a_retired_row_is_held_but_never_live);
+    TT_RUN(only_an_active_row_without_a_retired_member_is_live);
+    TT_RUN(an_embedded_nul_never_truncates_the_algorithm_or_the_served_id);
+    TT_RUN(only_the_ml_dsa_87_algorithm_is_admitted);
+    TT_RUN(an_undecodable_row_is_skipped_without_stranding_the_usable_ones);
     TT_RUN(a_malformed_document_leaves_the_set_exactly_as_it_was);
     TT_RUN(an_empty_collection_is_a_healthy_account_and_not_an_error);
     TT_RUN(every_null_argument_is_refused_rather_than_dereferenced);
-    TT_RUN(selection_names_the_condition_rather_than_calling_everything_a_forgery);
-    TT_RUN(a_published_sentinel_key_is_used_rather_than_refused);
+    TT_RUN(a_refusal_is_always_signature_invalid_and_names_the_held_kids);
+    TT_RUN(a_refusal_from_a_large_set_stays_inside_the_message_slot);
     return TT_SUMMARY();
 }

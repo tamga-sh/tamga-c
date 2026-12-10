@@ -38,6 +38,9 @@
 #include "util/json.h"
 #include "util/rfc3339.h"
 
+/* The output buffer tamga_signing_key_set_find() was frozen with. */
+#define TAMGA_LEGACY_PUBLIC_KEY_BUFFER_LEN 32u
+
 /* A handle owns the WHOLE verified payload, `{data, meta}`; `resource` is the
  * `data` member inside it, borrowed. Keeping the payload is what lets a field
  * the SDK has no accessor for yet still be read. */
@@ -105,24 +108,33 @@ TamgaErrorCode tamga_hkdf_derive_license_file_key(const char *license_key, uint8
 
 /* --- signing keys ------------------------------------------------------- */
 
-TamgaErrorCode tamga_signing_key_id(const char *ed25519_public_key, char *out_key_id) {
+TamgaErrorCode tamga_signing_key_id(const char *public_key, char *out_key_id) {
+    unsigned char spki[TAMGA_ML_DSA_87_SPKI_LEN];
+    char key_id[TAMGA_ML_DSA_KEY_ID_SIZE];
+    TamgaErrorCode status;
+
     tamga_error_clear();
 
-    if (ed25519_public_key == NULL) {
-        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "ed25519_public_key must not be null");
+    if (public_key == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "public_key must not be null");
     }
     if (out_key_id == NULL) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "out_key_id must not be null");
     }
-    /*
-     * No validation of the key itself, on purpose. The server hashes whatever
-     * string its column holds, and an EMPTY one is the case a caller most
-     * needs to be able to reproduce -- it is what an account that predates the
-     * public-key backfill signs every file with. Rejecting it here would put
-     * TAMGA_UNPUBLISHED_KEY_ID out of reach of the very code that has to
-     * recognise it.
-     */
-    tamga_signing_key_id_compute(ed25519_public_key, strlen(ed25519_public_key), out_key_id);
+    status = tamga_ml_dsa_decode_public_key(public_key, strlen(public_key), spki);
+    if (status == TAMGA_ERR_INVALID_BASE64) {
+        return tamga_error_set(status, "the public key is not standard base64");
+    }
+    if (status == TAMGA_ERR_LENGTH_INVALID) {
+        return tamga_error_set(status, "the public key is not an ML-DSA-87 SubjectPublicKeyInfo "
+                                       "(2614 bytes of DER)");
+    }
+    if (status != TAMGA_OK) {
+        return tamga_error_set(status, "could not decode the public key");
+    }
+    /* Over the decoded SPKI DER, not the base64 text and not the raw key. */
+    tamga_ml_dsa_key_id(spki, key_id);
+    memcpy(out_key_id, key_id, sizeof(key_id));
     return TAMGA_OK;
 }
 
@@ -143,16 +155,16 @@ void tamga_signing_key_set_free(struct TamgaSigningKeySet *set) {
 }
 
 TamgaErrorCode tamga_signing_key_set_add_public_key(struct TamgaSigningKeySet *set,
-                                                    const char *ed25519_public_key) {
+                                                    const char *public_key) {
     tamga_error_clear();
 
     if (set == NULL) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "set must not be null");
     }
-    if (ed25519_public_key == NULL) {
-        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "ed25519_public_key must not be null");
+    if (public_key == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "public_key must not be null");
     }
-    return tamga_key_set_add_public_key(set, ed25519_public_key);
+    return tamga_key_set_add_public_key(set, public_key);
 }
 
 TamgaErrorCode tamga_signing_key_set_add_json(struct TamgaSigningKeySet *set, const char *json,
@@ -178,8 +190,7 @@ TamgaErrorCode tamga_signing_key_set_add_json(struct TamgaSigningKeySet *set, co
         /* Not one of the three is written on a failure. A caller that read a
          * count back from a call that failed would believe keys had been
          * merged that were not, and would then read the resulting
-         * TAMGA_ERR_UNKNOWN_SIGNING_KEY as a rotation it had already caught up
-         * with. */
+         * TAMGA_ERR_SIGNATURE_INVALID as a forgery. */
         return status;
     }
     if (out_added != NULL) {
@@ -195,11 +206,24 @@ TamgaErrorCode tamga_signing_key_set_add_json(struct TamgaSigningKeySet *set, co
 }
 
 bool tamga_signing_key_set_find(const struct TamgaSigningKeySet *set, const char *key_id,
-                                uint8_t *out_ed25519_pubkey) {
+                                uint8_t *out_public_key) {
     tamga_error_clear();
-    /* A miss writes nothing, so a caller that ignores the return value reads
-     * back whatever it already had rather than a key it did not earn. */
-    return tamga_key_set_lookup(set, key_id, out_ed25519_pubkey);
+    /* The buffer this signature was frozen with holds 32 bytes; an ML-DSA-87
+     * key is 2614. Writing it would overrun every caller built against the
+     * old contract, so the key is never copied out: membership only. */
+    if (out_public_key != NULL) {
+        memset(out_public_key, 0, TAMGA_LEGACY_PUBLIC_KEY_BUFFER_LEN);
+    }
+    if (key_id == NULL || tamga_key_set_lookup(set, key_id) == NULL) {
+        return false;
+    }
+    if (out_public_key != NULL) {
+        (void)tamga_error_set(TAMGA_ERR_UNSUPPORTED_SCHEME,
+                              "an ML-DSA-87 key does not fit the 32-byte output buffer; pass NULL "
+                              "to test membership");
+        return false;
+    }
+    return true;
 }
 
 uintptr_t tamga_signing_key_set_count(const struct TamgaSigningKeySet *set) {
@@ -279,11 +303,9 @@ static bool tamga_license_verdict_keeps_file(TamgaErrorCode status) {
 
 /*
  * The one body behind every licence-file entry point. `options` is the
- * caller's (or NULL), `strict` demands the signed ids, and exactly one of
- * `pubkey` and `keys` is set.
+ * caller's (or NULL), `strict` demands the signed ids, and `keys` is set.
  */
 static TamgaErrorCode tamga_license_verify_entry(const char *pem, uintptr_t pem_len,
-                                                 const uint8_t *pubkey,
                                                  const struct TamgaSigningKeySet *keys,
                                                  const char *license_key, bool strict,
                                                  const TamgaVerifyOptions *options,
@@ -308,7 +330,7 @@ static TamgaErrorCode tamga_license_verify_entry(const char *pem, uintptr_t pem_
     if (status != TAMGA_OK) {
         return status;
     }
-    verdict = tamga_license_file_verify_full(pem, (size_t)pem_len, pubkey, keys, license_key,
+    verdict = tamga_license_file_verify_full(pem, (size_t)pem_len, NULL, 0u, keys, license_key,
                                              strict, &resolved, &payload, &claims);
     if (verdict == TAMGA_OK) {
         return tamga_license_handle_new(payload, &claims, out_handle);
@@ -331,15 +353,27 @@ static TamgaErrorCode tamga_license_verify_entry(const char *pem, uintptr_t pem_
     return verdict;
 }
 
-TamgaErrorCode tamga_license_file_verify(const char *pem, uintptr_t pem_len,
-                                         const uint8_t *ed25519_pubkey, const char *license_key,
-                                         struct TamgaLicenseFile **out_handle) {
-    tamga_error_clear();
-    if (ed25519_pubkey == NULL) {
-        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "ed25519_pubkey must not be null");
+/* The single-key licence entry points took a 32-byte key with no length. An
+ * ML-DSA-87 key is 2614 bytes, and reading that many through a pointer a
+ * caller sized for 32 would overrun it, so these refuse instead. */
+static TamgaErrorCode tamga_license_single_key_retired(struct TamgaLicenseFile **out_handle) {
+    if (out_handle != NULL) {
+        *out_handle = NULL;
     }
-    return tamga_license_verify_entry(pem, pem_len, ed25519_pubkey, NULL, license_key, false, NULL,
-                                      out_handle);
+    return tamga_error_set(TAMGA_ERR_UNSUPPORTED_SCHEME,
+                           "licence files are signed with ML-DSA-87, whose key this call cannot "
+                           "take: add the key to a TamgaSigningKeySet and verify through it");
+}
+
+TamgaErrorCode tamga_license_file_verify(const char *pem, uintptr_t pem_len,
+                                         const uint8_t *public_key, const char *license_key,
+                                         struct TamgaLicenseFile **out_handle) {
+    (void)pem;
+    (void)pem_len;
+    (void)public_key;
+    (void)license_key;
+    tamga_error_clear();
+    return tamga_license_single_key_retired(out_handle);
 }
 
 TamgaErrorCode tamga_license_file_verify_with_key_set(const char *pem, uintptr_t pem_len,
@@ -350,23 +384,23 @@ TamgaErrorCode tamga_license_file_verify_with_key_set(const char *pem, uintptr_t
     if (keys == NULL) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "keys must not be null");
     }
-    return tamga_license_verify_entry(pem, pem_len, NULL, keys, license_key, false, NULL,
-                                      out_handle);
+    return tamga_license_verify_entry(pem, pem_len, keys, license_key, false, NULL, out_handle);
 }
 
 TamgaErrorCode tamga_license_file_verify_ex(const char *pem, uintptr_t pem_len,
-                                            const uint8_t *ed25519_pubkey,
+                                            const uint8_t *public_key,
                                             const struct TamgaSigningKeySet *keys,
                                             const char *license_key,
                                             const TamgaVerifyOptions *options,
                                             struct TamgaLicenseFile **out_handle) {
     tamga_error_clear();
-    if ((ed25519_pubkey == NULL) == (keys == NULL)) {
-        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT,
-                               "exactly one of ed25519_pubkey and keys must be given");
+    if (public_key != NULL) {
+        return tamga_license_single_key_retired(out_handle);
     }
-    return tamga_license_verify_entry(pem, pem_len, ed25519_pubkey, keys, license_key, true,
-                                      options, out_handle);
+    if (keys == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "keys must not be null");
+    }
+    return tamga_license_verify_entry(pem, pem_len, keys, license_key, true, options, out_handle);
 }
 
 TamgaErrorCode tamga_license_file_get_json(const struct TamgaLicenseFile *handle, char **out_ptr,
@@ -739,7 +773,7 @@ TamgaErrorCode tamga_verify_license_and_machine(const char *license_pem, uintptr
     machine_options.required_entitlement_count = 0u;
     machine_options.skip_license_state = true;
 
-    status = tamga_license_verify_entry(license_pem, license_pem_len, NULL, keys, license_key, true,
+    status = tamga_license_verify_entry(license_pem, license_pem_len, keys, license_key, true,
                                         &licence_options, &licence);
     if (status != TAMGA_OK) {
         /* The three verdicts that keep the file readable keep it here too. */
@@ -761,7 +795,7 @@ TamgaErrorCode tamga_verify_license_and_machine(const char *license_pem, uintptr
     machine_options.expected_license_id = licence_id;
 
     status = tamga_machine_verify_entry(machine_pem, machine_pem_len,
-                                        (uint32_t)TAMGA_SCHEME_ED25519_SIGN, NULL, 0u, keys,
+                                        (uint32_t)TAMGA_SCHEME_ML_DSA_87_SIGN, NULL, 0u, keys,
                                         license_key, fingerprint, true, &machine_options, &machine);
     if (status != TAMGA_OK) {
         tamga_machine_file_free(machine);
@@ -791,50 +825,106 @@ TamgaErrorCode tamga_verify_license_and_machine(const char *license_pem, uintptr
 
 /* --- offline proof ------------------------------------------------------ */
 
-TamgaErrorCode tamga_offline_proof_verify(const char *proof_str, const uint8_t *rsa_pubkey,
-                                          uintptr_t rsa_pubkey_len, const char *account_id,
+TamgaErrorCode tamga_offline_proof_verify(const char *proof_str, const uint8_t *public_key,
+                                          uintptr_t public_key_len, const char *account_id,
                                           const char *machine_id, const char *fingerprint,
                                           const char *dataset_json, bool *out_valid) {
-    TamgaErrorCode status;
+    (void)proof_str;
+    (void)public_key;
+    (void)public_key_len;
+    (void)account_id;
+    (void)machine_id;
+    (void)fingerprint;
+    (void)dataset_json;
 
     tamga_error_clear();
-
-    status = tamga_check_span(rsa_pubkey, (size_t)rsa_pubkey_len, "rsa_pubkey");
-    if (status != TAMGA_OK) {
-        return status;
+    if (out_valid != NULL) {
+        *out_valid = false;
     }
-    if (out_valid == NULL) {
-        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "out_valid must not be null");
-    }
-    *out_valid = false;
-
-    /*
-     * An invalid proof is not a call failure, so this returns TAMGA_OK with
-     * *out_valid false and leaves the error slot clear. Populating an error
-     * message here would break the "TAMGA_OK implies no message" contract --
-     * a regression this SDK's Rust predecessor shipped and had corrected in
-     * review.
-     */
-    return tamga_proof_verify(proof_str, rsa_pubkey, (size_t)rsa_pubkey_len, account_id, machine_id,
-                              fingerprint, dataset_json, out_valid);
+    return tamga_error_set(TAMGA_ERR_UNSUPPORTED_SCHEME,
+                           "the v1x0 offline proof is retired: verify the server's v3 proof with "
+                           "tamga_offline_proof_v3_verify()");
 }
 
-void tamga_proof_v2_options_init(TamgaProofV2Options *options) {
+void tamga_proof_options_init(TamgaProofOptions *options) {
     if (options != NULL) {
         memset(options, 0, sizeof(*options));
         options->struct_size = sizeof(*options);
     }
 }
 
+void tamga_proof_v2_options_init(TamgaProofV2Options *options) {
+    tamga_proof_options_init(options);
+}
+
 TamgaErrorCode tamga_offline_proof_v2_verify(const char *proof,
                                              const struct TamgaSigningKeySet *keys,
                                              const TamgaProofV2Options *options,
                                              char **out_payload_json) {
-    TamgaProofV2Options resolved;
-    TamgaJson *payload = NULL;
-    TamgaErrorCode status;
+    (void)proof;
+    (void)keys;
+    (void)options;
+
+    tamga_error_clear();
+    if (out_payload_json != NULL) {
+        *out_payload_json = NULL;
+    }
+    return tamga_error_set(TAMGA_ERR_UNSUPPORTED_SCHEME,
+                           "the v2 offline proof is retired: verify the server's v3 proof with "
+                           "tamga_offline_proof_v3_verify()");
+}
+
+/* Copies the caller's options into a full-size struct, validates them and
+ * fills in the clock. */
+static TamgaErrorCode tamga_proof_options_resolve(const TamgaProofOptions *options,
+                                                  TamgaProofOptions *resolved) {
     int64_t now = 0;
     size_t known;
+
+    if (!tamga_options_size_is_valid(options->struct_size, _Alignof(TamgaProofOptions))) {
+        return tamga_error_set(TAMGA_ERR_LENGTH_INVALID,
+                               "options->struct_size is not set or is not a size this library "
+                               "knows; call tamga_proof_options_init() first");
+    }
+    memset(resolved, 0, sizeof(*resolved));
+    known = (options->struct_size < sizeof(*resolved)) ? options->struct_size : sizeof(*resolved);
+    memcpy(resolved, options, known);
+    resolved->struct_size = sizeof(*resolved);
+
+    if (resolved->expected_account_id == NULL || resolved->expected_machine_id == NULL ||
+        resolved->expected_fingerprint == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT,
+                               "a proof must be checked against an expected account, machine "
+                               "and fingerprint");
+    }
+    /* Required, and "unlimited" has to be spelled out. */
+    if (resolved->max_age_seconds != TAMGA_PROOF_MAX_AGE_UNLIMITED &&
+        resolved->max_age_seconds <= 0) {
+        return tamga_error_set(TAMGA_ERR_LENGTH_INVALID,
+                               "max_age_seconds is required: a positive age, or "
+                               "TAMGA_PROOF_MAX_AGE_UNLIMITED");
+    }
+    if (resolved->now_unix < 0) {
+        return tamga_error_set(TAMGA_ERR_LENGTH_INVALID, "now_unix must not be negative");
+    }
+    if (resolved->now_unix == 0) {
+        if (!tamga_time_now_unix(&now)) {
+            return tamga_error_set(TAMGA_ERR_UNKNOWN,
+                                   "the system clock could not be read, so the proof's age "
+                                   "could not be checked");
+        }
+        resolved->now_unix = now;
+    }
+    return TAMGA_OK;
+}
+
+TamgaErrorCode tamga_offline_proof_v3_verify(const char *proof,
+                                             const struct TamgaSigningKeySet *keys,
+                                             const TamgaProofOptions *options,
+                                             char **out_payload_json) {
+    TamgaProofOptions resolved;
+    TamgaJson *payload = NULL;
+    TamgaErrorCode status;
 
     tamga_error_clear();
     if (out_payload_json != NULL) {
@@ -843,42 +933,11 @@ TamgaErrorCode tamga_offline_proof_v2_verify(const char *proof,
     if (proof == NULL || keys == NULL || options == NULL) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "proof, keys and options are required");
     }
-    if (!tamga_options_size_is_valid(options->struct_size, _Alignof(TamgaProofV2Options))) {
-        return tamga_error_set(TAMGA_ERR_LENGTH_INVALID,
-                               "options->struct_size is not set or is not a size this library "
-                               "knows; call tamga_proof_v2_options_init() first");
+    status = tamga_proof_options_resolve(options, &resolved);
+    if (status != TAMGA_OK) {
+        return status;
     }
-    memset(&resolved, 0, sizeof(resolved));
-    known = (options->struct_size < sizeof(resolved)) ? options->struct_size : sizeof(resolved);
-    memcpy(&resolved, options, known);
-    resolved.struct_size = sizeof(resolved);
-
-    if (resolved.expected_account_id == NULL || resolved.expected_machine_id == NULL ||
-        resolved.expected_fingerprint == NULL) {
-        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT,
-                               "a proof must be checked against an expected account, machine "
-                               "and fingerprint");
-    }
-    /* Required, and "unlimited" has to be spelled out. */
-    if (resolved.max_age_seconds != TAMGA_PROOF_MAX_AGE_UNLIMITED &&
-        resolved.max_age_seconds <= 0) {
-        return tamga_error_set(TAMGA_ERR_LENGTH_INVALID,
-                               "max_age_seconds is required: a positive age, or "
-                               "TAMGA_PROOF_MAX_AGE_UNLIMITED");
-    }
-    if (resolved.now_unix < 0) {
-        return tamga_error_set(TAMGA_ERR_LENGTH_INVALID, "now_unix must not be negative");
-    }
-    if (resolved.now_unix == 0) {
-        if (!tamga_time_now_unix(&now)) {
-            return tamga_error_set(TAMGA_ERR_UNKNOWN,
-                                   "the system clock could not be read, so the proof's age "
-                                   "could not be checked");
-        }
-        resolved.now_unix = now;
-    }
-
-    status = tamga_proof_v2_verify(proof, keys, &resolved, &payload);
+    status = tamga_proof_v3_verify(proof, keys, &resolved, &payload);
     if (status != TAMGA_OK) {
         return status;
     }
@@ -893,10 +952,10 @@ TamgaErrorCode tamga_offline_proof_v2_verify(const char *proof,
     return TAMGA_OK;
 }
 
-TamgaErrorCode tamga_offline_proof_generate(const char *rsa_privkey, const char *account_id,
+TamgaErrorCode tamga_offline_proof_generate(const char *private_key, const char *account_id,
                                             const char *machine_id, const char *fingerprint,
                                             const char *dataset_json, char **out_proof_str) {
-    (void)rsa_privkey;
+    (void)private_key;
     (void)account_id;
     (void)machine_id;
     (void)fingerprint;
@@ -913,8 +972,8 @@ TamgaErrorCode tamga_offline_proof_generate(const char *rsa_privkey, const char 
      *
      * Proof generation is a server-side operation. This SDK is a client that
      * verifies server-issued material and holds no signing keys; adding a
-     * local RSA private-key operation would introduce the highest-risk
-     * primitive in the library for no protocol benefit. Use
+     * local private-key operation would introduce the highest-risk primitive
+     * in the library for no protocol benefit. Use
      * tamga_client_generate_offline_proof(), which performs the real call.
      */
     return tamga_error_set(TAMGA_ERR_UNKNOWN,

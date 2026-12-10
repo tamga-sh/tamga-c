@@ -33,10 +33,29 @@ can set. That shapes several decisions that would be wrong in another context:
   table-driven GHASH indexes memory with data derived from the ciphertext and
   the hash subkey.
 - **Signature verification has no secrets at all.** Every input — signature,
-  message, public key — is public, so the Ed25519, RSA and P-256 code carries
-  no constant-time obligation and says so in its own headers. A signing
-  primitive could not reuse any of it, which is one reason there is no signing
-  primitive.
+  message, public key — is public, so the ML-DSA-87 verifier carries no
+  constant-time obligation. Only its verify entry points are compiled in: the
+  library holds no key-generation or signing code.
+- **The format picks the context, never the input.** Every signature is
+  checked under the FIPS 204 context string of the format the caller asked
+  for (`tamga/license-file/v1`, `tamga/machine-file/v1`,
+  `tamga/offline-proof/v3`, `tamga/validation-response/v1`). The PEM label
+  and `alg` are outside the signed bytes, so neither may choose it: a label
+  that does not match the call is refused, and `alg` must be one of two exact
+  strings.
+- **A key set is tried in full, and the `kid` is never read.** The `kid` is
+  not signed. When no held key verifies a file or proof, the refusal is
+  always `TAMGA_ERR_SIGNATURE_INVALID` naming the kids the set holds; the
+  unverified payload is not decoded, decrypted or parsed to label it.
+- **Retired keys verify files and proofs, never responses.** A validation
+  response is live, so the active key signed it; a key marked `retired` in a
+  fetched set is skipped there. A fetched row whose served id is not the kid
+  computed from its key is dropped.
+- **Strict JSON for everything verified.** Offline payloads, certificates,
+  proofs, signed envelopes and key-set documents refuse repeated keys (a
+  second spelling would let a relay or a forger pick which value a lenient
+  parser keeps), and no document may carry `NaN`, `Infinity` or a number
+  outside the double range.
 
 ## What a valid signature does not tell you
 
@@ -51,38 +70,51 @@ proxy, an edited config) can add their own key and sign any licence.
 
 ## Why the cryptography is implemented here
 
-Every primitive this library uses is implemented in this repository. That is a
-deliberate choice with a real cost, made for a specific reason: **Ed25519
-exists in neither Windows CNG nor Apple's Security framework.** Any build
-would need an in-repo implementation regardless, and a platform-backed build
-would then have three code paths — one per operating system — instead of one,
-each with its own behaviour and its own bugs.
+Tamga signs only with ML-DSA-87 (FIPS 204), a post-quantum signature. Neither
+Windows CNG nor Apple's Security framework offers it on every supported OS
+version, so any build needs portable code regardless, and a platform-backed
+build would have one code path per operating system instead of one.
+
+The ML-DSA-87 verifier is the one primitive not written here.
+[mldsa-native](https://github.com/pq-code-package/mldsa-native) is vendored
+unmodified under `third_party/mldsa-native/`, pinned to an upstream tag and
+commit, with only the portable C backend and the verify entry points compiled
+in. Writing a lattice verifier from scratch would repeat the risk below for no
+gain. Everything else — SHA-2, HMAC, HKDF, AES-256-GCM, base64, PEM, JSON — is
+implemented in this repository.
 
 The mitigation for reimplementation risk is the discipline this SDK family
-adopted after a cross-repo audit found the *same* ECDSA curve-confusion
+adopted after a cross-repo audit found the *same* curve-confusion
 vulnerability independently present in three of its from-scratch
 implementations:
 
 - **Every primitive is pinned to the published vectors for its
-  specification** — FIPS 180-4, RFC 2104, RFC 4231, RFC 5869, RFC 8032, NIST
+  specification** — FIPS 180-4, RFC 2104, RFC 4231, RFC 5869, NIST
   SP 800-38D, NIST CAVP — including the boundary cases short vectors miss.
 - **Every protocol gotcha has a negative test**, not just a positive one. A
-  signature over the decoded bytes instead of the base64 string must *fail*; a
-  key declaring the wrong curve must be *rejected*; a non-canonical scalar must
-  be *refused*.
-- **Interoperability is verified against another implementation.** The offline
-  fixtures in `tests/fixtures/offline/` were produced independently and run
-  through `tamga-rust`'s verifier before being committed. A test that passes
+  signature over the decoded bytes instead of the base64 string must *fail*;
+  a signature under another format's context, an empty context, or with the
+  context prepended to the message must *fail*; a key whose SPKI prefix names
+  another parameter set must be *rejected*; a signature one byte short or long
+  must be *refused* before the verifier reads it.
+- **Interoperability is verified against another implementation.** The
+  vectors in `tests/fixtures/vectors/` are generated by the server's tooling
+  with Python `cryptography`, independent of both the server's own signer and
+  this verifier; the hardening fixtures are made the same way, and the
+  machine files in `tests/fixtures/server-machine-files/` by the server
+  itself. ML-DSA signing is randomised, so these are verify-only: a test never
+  compares signature bytes. A test that passes
   only against material this code also generated proves self-consistency, not
   interoperability.
 - **Every parser that reads untrusted bytes is fuzzed** under ASan and UBSan:
-  PEM, base64, JSON, DER, and both offline file formats end to end. Three
+  PEM, base64, JSON, both offline file formats and the offline proof end to
+  end. Three
   things have to be true for that sentence to mean anything, and all three
   are now checked rather than assumed: the harnesses are linked against an
   instrumented build (they were not, once, and sat at a coverage counter of 3
   for 43 million executions), each harness reaches the code it claims to
-  (one passed a single key length for four signature schemes and never
-  reached Ed25519 at all), and the runs start from the committed seed corpus
+  (one once passed a key of the wrong length and never reached the verifier at
+  all), and the runs start from the committed seed corpus
   in `tests/fuzz/corpus/` rather than from empty input.
 - **Allocation failures are exercised, not assumed.** An allocator that can
   be made to fail walks every allocation on the offline path and in the

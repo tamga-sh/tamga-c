@@ -1,8 +1,7 @@
 /*
  * sha256.h -- FIPS 180-4 SHA-256.
  *
- * Used for: HMAC/HKDF key derivation, the digest inside every RSA and ECDSA
- * signature this library verifies, and MGF1 for RSA-PSS.
+ * Used for: HMAC/HKDF key derivation and machine fingerprints.
  */
 #ifndef TAMGA_CRYPTO_SHA256_H
 #define TAMGA_CRYPTO_SHA256_H

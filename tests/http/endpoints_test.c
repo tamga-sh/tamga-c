@@ -1567,19 +1567,38 @@ TT_TEST(health_is_not_account_scoped) {
  * checked out before a rotation names the key that signed it, and without that
  * key it fails verification with the same error a forgery produces.
  */
+/* The hardening fixtures' two ML-DSA-87 keys and their kids. */
+static char g_key_a[4096];
+static char g_key_b[4096];
+static char g_kid_a[TAMGA_KEY_ID_SIZE];
+static char g_kid_b[TAMGA_KEY_ID_SIZE];
+static char g_signing_keys_body[16384];
+
+static bool load_signing_keys_body(void) {
+    int written;
+
+    if (!tt_fixture_string("hardening/constants.txt", "public_key_b64", g_key_a, sizeof(g_key_a)) ||
+        !tt_fixture_string("hardening/constants.txt", "other_public_key_b64", g_key_b,
+                           sizeof(g_key_b)) ||
+        !tt_fixture_string("hardening/constants.txt", "kid", g_kid_a, sizeof(g_kid_a)) ||
+        !tt_fixture_string("hardening/constants.txt", "other_kid", g_kid_b, sizeof(g_kid_b))) {
+        return false;
+    }
+    written = snprintf(g_signing_keys_body, sizeof(g_signing_keys_body),
+                       "{\"data\":["
+                       "{\"type\":\"signing-keys\",\"id\":\"%s\",\"attributes\":{"
+                       "\"algorithm\":\"ml_dsa_87\",\"publicKey\":\"%s\","
+                       "\"status\":\"retired\",\"created\":\"2026-01-01T00:00:00Z\","
+                       "\"retired\":\"2026-06-01T00:00:00Z\"}},"
+                       "{\"type\":\"signing-keys\",\"id\":\"%s\",\"attributes\":{"
+                       "\"algorithm\":\"ml_dsa_87\",\"publicKey\":\"%s\","
+                       "\"status\":\"active\",\"created\":\"2026-06-01T00:00:00Z\"}}"
+                       "]}",
+                       g_kid_a, g_key_a, g_kid_b, g_key_b);
+    return written > 0 && (size_t)written < sizeof(g_signing_keys_body);
+}
+
 TT_TEST(the_signing_key_listing_carries_retired_keys_too) {
-    static const char BODY[] =
-        "{\"data\":["
-        "{\"type\":\"signing-keys\",\"id\":\"dc45aa88aa947b02\",\"attributes\":{"
-        "\"algorithm\":\"ed25519\","
-        "\"publicKey\":\"AQAg/HkMCKUVnpDfZAVDWheJo2UmA6fiBHTUDgCFC0g=\","
-        "\"status\":\"retired\",\"created\":\"2026-01-01T00:00:00Z\","
-        "\"retired\":\"2026-06-01T00:00:00Z\"}},"
-        "{\"type\":\"signing-keys\",\"id\":\"5f301887c15a1d3d\",\"attributes\":{"
-        "\"algorithm\":\"ed25519\","
-        "\"publicKey\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\","
-        "\"status\":\"active\",\"created\":\"2026-06-01T00:00:00Z\"}}"
-        "]}";
     MockTransport mock;
     TamgaClient *client;
     TamgaResponse *response = NULL;
@@ -1593,7 +1612,8 @@ TT_TEST(the_signing_key_listing_carries_retired_keys_too) {
     uintptr_t body_len = 0u;
 
     mock_reset(&mock);
-    mock_reply(&mock, 200, BODY);
+    TT_ASSERT(load_signing_keys_body());
+    mock_reply(&mock, 200, g_signing_keys_body);
     client = make_client(&mock);
     TT_ASSERT_NOT_NULL(client);
 
@@ -1608,12 +1628,12 @@ TT_TEST(the_signing_key_listing_carries_retired_keys_too) {
                                             &created, &retired));
     /* ⚠️ On this route the resource id IS the kid -- not a UUID like every
      * other resource this SDK reads. */
-    TT_ASSERT_EQ_STR(key_id, "dc45aa88aa947b02");
-    TT_ASSERT_EQ_STR(algorithm, "ed25519");
+    TT_ASSERT_EQ_STR(key_id, g_kid_a);
+    TT_ASSERT_EQ_STR(algorithm, "ml_dsa_87");
     /* ⚠️ Read from `publicKey`: the one camelCase field on an otherwise
      * snake_case resource. Reading `public_key` here would yield NULL and take
      * the whole row down with it. */
-    TT_ASSERT_EQ_STR(public_key, "AQAg/HkMCKUVnpDfZAVDWheJo2UmA6fiBHTUDgCFC0g=");
+    TT_ASSERT_EQ_STR(public_key, g_key_a);
     TT_ASSERT_EQ_STR(status, "retired");
     TT_ASSERT_EQ_STR(created, "2026-01-01T00:00:00Z");
     TT_ASSERT_EQ_STR(retired, "2026-06-01T00:00:00Z");
@@ -1640,7 +1660,8 @@ TT_TEST(the_signing_key_listing_carries_retired_keys_too) {
                                                     body_len, NULL, NULL, NULL),
                      TAMGA_OK);
     TT_ASSERT_EQ_SIZE(tamga_signing_key_set_count(set), 2u);
-    TT_ASSERT(tamga_signing_key_set_find(set, "dc45aa88aa947b02", NULL));
+    TT_ASSERT(tamga_signing_key_set_find(set, g_kid_a, NULL));
+    TT_ASSERT(tamga_signing_key_set_find(set, g_kid_b, NULL));
     tamga_signing_key_set_free(set);
 
     tamga_response_free(response);
@@ -1718,7 +1739,7 @@ TT_TEST(a_signing_key_row_missing_a_field_is_refused_whole) {
     mock_reset(&mock);
     mock_reply(&mock, 200,
                "{\"data\":[{\"type\":\"signing-keys\",\"id\":\"abcdef0123456789\","
-               "\"attributes\":{\"algorithm\":\"ed25519\","
+               "\"attributes\":{\"algorithm\":\"ml_dsa_87\","
                "\"status\":\"active\",\"created\":\"2026-01-01T00:00:00Z\"}}]}");
     client = make_client(&mock);
     TT_ASSERT_NOT_NULL(client);

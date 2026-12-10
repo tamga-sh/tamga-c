@@ -11,47 +11,69 @@
  *
  *   secure_integration <account-id> <license-key> <fingerprint> <licence.lic> <machine.mach>
  *
- * The key and the product below are the golden-vector demo values; replace
- * them with your account's.
+ * The key and the product below are the cross-SDK vectors' demo values
+ * (tests/fixtures/vectors/); replace them with your account's.
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "example_io.h"
 #include "tamga.h"
 
-/* 1. Your account's Ed25519 public keys, as a build-time constant. Ship the
- *    next key in a release BEFORE the account rotates, and keep retired keys
- *    in the list. Never merge keys fetched from GET /signing-keys into it. */
+/* 1. Your account's ML-DSA-87 public keys -- the base64 `publicKey` of each
+ *    row of GET /signing-keys -- as a build-time constant. Ship the next key in
+ *    a release BEFORE the account rotates, and keep retired keys in the list.
+ *    Never merge keys fetched at runtime into it. */
+static const char DEMO_KEY_B64[] =
+    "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";
 static const char *const PINNED_KEYS_B64[] = {
-    "ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ=",
+    DEMO_KEY_B64,
 };
 static const char PRODUCT_ID[] = "01936f3e-0000-7000-8000-00000000d001";
-
-static char *read_file(const char *path, size_t *out_len) {
-    FILE *file = fopen(path, "rb");
-    char *data;
-    long size;
-
-    if (file == NULL) {
-        return NULL;
-    }
-    if (fseek(file, 0, SEEK_END) != 0 || (size = ftell(file)) < 0 ||
-        fseek(file, 0, SEEK_SET) != 0) {
-        (void)fclose(file);
-        return NULL;
-    }
-    data = (char *)malloc((size_t)size + 1u);
-    if (data == NULL || fread(data, 1u, (size_t)size, file) != (size_t)size) {
-        free(data);
-        (void)fclose(file);
-        return NULL;
-    }
-    (void)fclose(file);
-    data[size] = '\0';
-    *out_len = (size_t)size;
-    return data;
-}
 
 static TamgaSigningKeySet *pinned_key_set(void) {
     TamgaSigningKeySet *keys = NULL;

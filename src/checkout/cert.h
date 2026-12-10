@@ -24,7 +24,7 @@ typedef struct TamgaCert {
     const char *alg;
     /* JSON strings may contain an interior NUL, so alg carries its length and
      * every comparison against it is length-aware. Treating it as a C string
-     * would make "base64+ed25519+v2\0anything" compare equal to the algorithm
+     * would make "base64+ml-dsa-87\0anything" compare equal to the algorithm
      * it only prefixes. */
     size_t alg_len;
 } TamgaCert;

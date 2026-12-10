@@ -72,6 +72,12 @@ TamgaErrorCode tamga_pem_extract(const char *pem, size_t pem_len, const char *be
     tamga_buf_init(&buf);
     for (i = 0u; i < body_len; i++) {
         char c = pem[body_start + i];
+        if (c == '\0') {
+            /* Refused here: the body is detached as a C string, which cannot
+             * hold a NUL, and that refusal would read as out of memory. */
+            tamga_buf_free(&buf);
+            return tamga_error_set(TAMGA_ERR_INVALID_PEM, "the PEM body contains a NUL byte");
+        }
         if (!tamga_pem_is_space(c)) {
             tamga_buf_append_byte(&buf, (unsigned char)c);
         }

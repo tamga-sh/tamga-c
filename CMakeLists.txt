@@ -49,6 +49,7 @@ function(tamga_configure_library TARGET)
             $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
         PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src
+            ${TAMGA_MLDSA_INCLUDE_DIR}
     )
     set_target_properties(${TARGET} PROPERTIES
         OUTPUT_NAME tamga
