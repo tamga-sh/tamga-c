@@ -29,6 +29,13 @@
  * threads on distinct handles. The last-error slot behind
  * tamga_last_error_message is per-thread. A single handle must not be used
  * concurrently from two threads without external synchronisation.
+ *
+ * Memory: an ML-DSA-87 signature check allocates its working buffers (about
+ * 70 KiB) on the heap through the library's allocator, and frees them zeroed
+ * before it returns, so the verify calls run on small thread stacks -- a full
+ * licence-file verification passes on a 16 KiB thread stack. If those buffers
+ * cannot be allocated the call returns TAMGA_ERR_OUT_OF_MEMORY, never a
+ * signature verdict.
  */
 
 #ifndef TAMGA_H
@@ -700,7 +707,8 @@ TAMGA_API enum TamgaErrorCode tamga_hkdf_derive_license_file_key(const char *lic
  * Parameters:
  * - `public_key`: the key exactly as the server publishes it (the account's
  *   `mlDsa87PublicKey`, a key set's `publicKey`): standard base64 of the
- *   2614-byte SPKI DER. Not standard base64 -> `TAMGA_ERR_INVALID_BASE64`;
+ *   2614-byte SPKI DER. Not standard base64 with its `=` padding ->
+ *   `TAMGA_ERR_INVALID_BASE64`;
  *   not an ML-DSA-87 SPKI (length or the fixed 22-byte prefix) ->
  *   `TAMGA_ERR_LENGTH_INVALID`.
  * - `out_key_id`: receives TAMGA_KEY_ID_LENGTH characters plus a NUL, and only
@@ -740,7 +748,7 @@ TAMGA_API void tamga_signing_key_set_free(struct TamgaSigningKeySet *set);
  * `publicKey` on a key-set entry).
  *
  * Strict on purpose, and the opposite of tamga_signing_key_set_add_json(): a
- * value that is not standard base64 is `TAMGA_ERR_INVALID_BASE64`, and one
+ * value that is not padded standard base64 is `TAMGA_ERR_INVALID_BASE64`, and one
  * that does not decode to an ML-DSA-87 SPKI (2614 bytes beginning with the
  * fixed 22-byte prefix) is `TAMGA_ERR_LENGTH_INVALID` -- never a silently
  * skipped entry. A typo in a key compiled into an application has to fail
@@ -789,11 +797,13 @@ TAMGA_API enum TamgaErrorCode tamga_signing_key_set_add_public_key(struct TamgaS
  * do not belong together are not a pairing anything vouches for. A non-zero
  * `*out_mismatched` is worth a log line.
  *
- * A row whose `status` is `"retired"`, or that carries a `retired` time, is
- * added and marked retired: it still verifies files and offline proofs signed
- * before the rotation, and never a signed validation response, which is live
- * and therefore signed by the active key. Keys added with
- * tamga_signing_key_set_add_public_key() are never marked retired.
+ * A row is live only when its `status` is exactly `"active"` and it has no
+ * `retired` member (both compared by their full length). Every other row --
+ * `"retired"`, `"revoked"`, a status this build does not know, no status, any
+ * `retired` value -- is added and marked retired: it still verifies files and
+ * offline proofs signed before the rotation, and never a signed validation
+ * response, which is live and therefore signed by the active key. Keys added
+ * with tamga_signing_key_set_add_public_key() are always live.
  *
  * Atomic. On any non-`TAMGA_OK` return the set holds exactly what it held
  * before and NONE of the three counters is written -- a half-merged key set is
@@ -891,10 +901,11 @@ TAMGA_API enum TamgaErrorCode tamga_license_file_verify(const char *pem, uintptr
  * JSON parser. When no held key verifies, nothing is decoded -- not even the
  * `kid` the file claims, which is unsigned -- and the answer is
  * `TAMGA_ERR_SIGNATURE_INVALID`, with the kids the set holds in
- * tamga_last_error_message(). For a genuine file that means the build
- * predates a rotation: ship an update with the new public key. A VENDOR
- * backend may refresh its own key set; an application on a customer's machine
- * must not (see "Signing keys and key rotation").
+ * tamga_last_error_message(). That one answer covers every bad `sig`: not
+ * padded standard base64, not 4627 bytes, or bytes no key verifies. For a genuine file that means
+ * the build predates a rotation: ship an update with the new public key. A VENDOR backend may
+ * refresh its own key set; an application on a customer's machine must not (see "Signing keys and
+ * key rotation").
  *
  * Once a signature has verified, `TAMGA_ERR_DECRYPTION_FAILED` can only mean
  * the wrong licence key.
@@ -1407,11 +1418,14 @@ TAMGA_API enum TamgaErrorCode tamga_offline_proof_v2_verify(const char *proof,
  * licence files. The payload carries the licence's state and a timestamp.
  *
  * In order, the first failure being the answer:
- *   1. the shape (`v3.` + two base64url segments):
- *      `TAMGA_ERR_INVALID_BASE64`;
- *   2. the signature -- exactly TAMGA_ML_DSA_87_SIGNATURE_LEN bytes, over the
- *      ASCII of the middle segment and BEFORE it is decoded, through any key
- *      in `keys`: `TAMGA_ERR_SIGNATURE_INVALID`;
+ *   1. the shape: a prefix other than `v3.` (a retired v1x0 or v2 proof
+ *      included) is `TAMGA_ERR_UNSUPPORTED_SCHEME`; anything but two
+ *      non-empty segments after it is `TAMGA_ERR_INVALID_JSON`;
+ *   2. the signature -- unpadded base64url of exactly
+ *      TAMGA_ML_DSA_87_SIGNATURE_LEN bytes, over the ASCII of the middle
+ *      segment and BEFORE it is decoded, through any key in `keys`:
+ *      `TAMGA_ERR_SIGNATURE_INVALID` naming the held kids, the same answer
+ *      for a segment that is not base64url or not that length;
  *   3. decode and parse; `"v"` must be 3: `TAMGA_ERR_INVALID_JSON`;
  *   4. account id, machine id and fingerprint: `TAMGA_ERR_PROOF_MISMATCH`;
  *   5. the optional licence id (`TAMGA_ERR_LICENSE_MISMATCH`) and product
@@ -2042,9 +2056,10 @@ TAMGA_API TamgaErrorCode tamga_client_set_product_id(TamgaClient *client, const 
  *      exact request body bytes sent;
  *   6. the 4627-byte signature verifies under the key `keyid` names, and that
  *      key only -- a set without it fails, and no other held key is tried.
- *      A key marked retired (a `GET /signing-keys` row with status
- *      `"retired"`) is never used here: a response is live, so the active key
- *      signed it. Retired keys still verify files and proofs;
+ *      Only a live key is used here (a `GET /signing-keys` row with status
+ *      exactly `"active"` and no `retired` member, or a pinned key): a
+ *      response is live, so the active key signed it. Every other key still
+ *      verifies files and proofs;
  *   7. `|created - ts| <= 60 s` -- `meta.ts`, or quick-validate's top-level
  *      `ts`; both signed, the local clock plays no part.
  *

@@ -136,11 +136,20 @@ other kind's context. `tests/integration/ml_dsa_vectors_test.c` and the
 `*_relabelled_*` hardening fixtures pin both directions, and each refusal is
 proven to be the context by verifying the same bytes under the right one.
 
-The verifier is mldsa-native's, vendored verify-only under the `tamga_mldsa`
-prefix. It is the one cryptographic primitive not written here, because a
-lattice verifier is not something to write from scratch; signing is not
-compiled at all. A key is the 2614-byte SPKI DER, accepted only with its fixed
-22-byte prefix, and a signature is exactly 4627 bytes.
+The verifier is mldsa-native's, vendored verify-only; `tamga_mldsa_verify()` is
+its one exported symbol (everything upstream is `static`). It is the one
+cryptographic primitive not written here, because a lattice verifier is not
+something to write from scratch; signing is not compiled at all. A key is the
+2614-byte SPKI DER, accepted only with its fixed 22-byte prefix and standard
+base64 padding, and a signature is exactly 4627 bytes. Its ~70 KiB of working
+buffers are heap-allocated (`MLD_CONFIG_CUSTOM_ALLOC_FREE`), so
+`tamga_ml_dsa_87_verify()` returns TAMGA_OK / SIGNATURE_INVALID /
+OUT_OF_MEMORY and every caller must pass an allocation failure through as one.
+With a key set, every bad signature -- not base64, wrong length, wrong bytes --
+goes through `tamga_key_set_verify()` to the one `tamga_key_set_refuse()`
+answer. A key is live for signed responses only with `status` exactly
+`"active"` and no `retired` member (NUL-safe comparisons throughout).
+`third_party/mldsa-native/SHA256SUMS` pins the vendored files; CI checks it.
 
 ### Canonical JSON sorts keys by UTF-8 bytes
 

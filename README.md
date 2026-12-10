@@ -1046,6 +1046,13 @@ the server's tooling with an independent implementation
 (`tests/fixtures/vectors/`). Everything else — SHA-2, HKDF, AES-256-GCM,
 base64, JSON — is implemented in this repository.
 
+A signature check allocates about 70 KiB of working memory on the heap rather
+than the stack, so verification runs on small thread stacks (a full
+licence-file verification passes on a 16 KiB stack, macOS's minimum). When
+that memory cannot be allocated, the answer is `TAMGA_ERR_OUT_OF_MEMORY`,
+never `TAMGA_ERR_SIGNATURE_INVALID`. `third_party/mldsa-native/SHA256SUMS`
+pins every vendored upstream file and CI checks it.
+
 Signed validation responses: `tamga_client_set_response_signing()` sends
 `Tamga-Accept-Signature: algorithm="ml-dsa-87"; nonce="…"` with a fresh 24-byte
 nonce, and the server answers with
@@ -1053,8 +1060,9 @@ nonce, and the server answers with
 in the body (about 6 KB of base64 does not fit in a proxy's header buffer).
 The signature base is rebuilt from this client's own request, so a relayed or
 replayed answer does not verify. It is checked under the one key its `keyid`
-names, and never under a key the set marks retired: a live response is signed
-by the active key.
+names, and only if that key is live: published with `status` exactly
+`"active"` and no `retired` member. A live response is signed by the active
+key; every other key in the set still verifies files and proofs.
 
 ---
 

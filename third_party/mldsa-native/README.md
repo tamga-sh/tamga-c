@@ -20,16 +20,33 @@ in the remaining files includes them unless `MLD_CONFIG_USE_NATIVE_BACKEND_*` is
 set, and Tamga never sets it.
 
 `tamga_mldsa.c` and `tamga_mldsa.h` are Tamga's own. The `.c` file configures the
-upstream single-translation-unit build: parameter set 87, the `tamga_mldsa_`
-namespace, internal functions `static`, and key generation, signing and
-randomised APIs compiled out. The library therefore exports one ML-DSA entry
-point family (`tamga_mldsa_verify*`) and holds no signing code.
+upstream single-translation-unit build: parameter set 87, the core API only,
+key generation, signing and randomised APIs compiled out, and every upstream
+function -- internal and external -- `static`. It then defines
+`tamga_mldsa_verify()` (FIPS 204 pure verify with a context string) from the
+two upstream functions it is made of, so that one function is the only ML-DSA
+symbol in the shared library and the static archive, and no signing code is
+present.
+
+It also sets `MLD_CONFIG_CUSTOM_ALLOC_FREE`, so the verifier's large working
+buffers (about 70 KiB) come from `tamga_malloc()` instead of the stack.
+Upstream zeroises each buffer before freeing it, and an allocation failure is
+returned as `TAMGA_MLDSA_ERR_OUT_OF_MEMORY` (upstream's `MLD_ERR_OUT_OF_MEMORY`),
+which the library reports as `TAMGA_ERR_OUT_OF_MEMORY`, never as a bad
+signature.
+
+## Integrity
+
+`SHA256SUMS` lists the SHA-256 of every file under `mldsa/`, and CI runs
+`sha256sum -c SHA256SUMS` from this directory, so an edit to a vendored file
+fails the build instead of passing silently.
 
 ## Updating
 
 1. Check out the new upstream tag and diff its `mldsa/` against this copy.
 2. Copy the same file set over (never `src/native/` or `src/fips202/native/`).
-3. Update the tag and commit above.
+3. Update the tag and commit above, and regenerate `SHA256SUMS`
+   (`find mldsa -type f | LC_ALL=C sort | xargs sha256sum > SHA256SUMS`).
 4. Run the full test suite: `tests/unit/ml_dsa_test.c` covers the key, length
    and context checks around the verifier, and
    `tests/integration/ml_dsa_vectors_test.c` verifies the server-generated
