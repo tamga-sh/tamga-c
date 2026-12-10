@@ -13,9 +13,15 @@ libc alone.
 
 Protocol source of truth: the Tamga API protocol specification. Where any
 other description of the wire format disagrees with it, the specification
-wins. `tamga-rust` is the reference implementation, and this repository is
-checked against it directly — see "Interoperability is verified, not assumed"
-below.
+wins. The server (`tamga-api`) publishes conformance vectors for every signed
+format, and this repository is checked against them directly — see
+"Interoperability is verified, not assumed" below.
+
+**Signatures are ML-DSA-87 (FIPS 204, pure) only**, with a context string per
+format. The earlier algorithms were removed in the 1.8 line; their scheme enum
+values and entry points stay in the frozen ABI and refuse every call by name.
+The README's "Upgrading to ML-DSA-87" is the only place the old algorithms are
+described.
 
 **History that matters for reading the code:** through v1.2 this repository
 was a Rust crate that wrapped `tamga-rust` and exposed it through a
@@ -37,8 +43,8 @@ tamga-c/
 │   ├── util/               # buf, base64, hex, uuid, rfc3339, fingerprint,
 │   │                       #   json (parse + two writers), hardware_fingerprint
 │   │                       #   + hw_* (readers, SMBIOS/udev/normalise parsers)
-│   ├── crypto/             # sha256/512, hmac, hkdf, aes, gcm, ed25519+fe25519,
-│   │                       #   bn, rsa, p256, ecdsa, der, ct
+│   ├── crypto/             # sha256/512, hmac, hkdf, aes, gcm, ct, and ml_dsa
+│   │                       #   (verify-only wrapper over third_party/mldsa-native)
 │   ├── checkout/           # pem, cert, claims, license_file, machine_file
 │   ├── proof.c             # machine offline proof
 │   ├── models/validation.c # the 24 validation codes
@@ -52,7 +58,8 @@ tamga-c/
 │   ├── fixtures/           # committed key material and offline files (see its README);
 │   │                       #   server-machine-files/ is the only set this repo did not produce
 │   └── c/                  # THE v1.2.2 ABI harness (see its CMakeLists for the one edit)
-├── tools/fixture-generator/ # dev-only; cross-verifies fixtures against tamga-rust
+├── third_party/mldsa-native/ # vendored ML-DSA-87 verifier, verify-only (see its README)
+├── tools/fixture-generator/ # dev-only: hardening_fixtures.py (Python cryptography >= 48)
 └── examples/
 ```
 
@@ -112,20 +119,28 @@ A `.lic` or machine file's signature is computed over the ASCII bytes of the
 before decoding. Getting this backwards produces a verifier that rejects every
 real server-issued file while looking like a key problem.
 
-Pinned by `tests/fixtures/offline/license_signed_over_decoded_bytes.lic`,
+Pinned by `tests/fixtures/hardening/lic_signed_over_decoded_bytes.lic`,
 which is signed the wrong way round on purpose and must fail.
 
-### ECDSA must pin the curve, not read it
+### The caller's kind picks the ML-DSA context, never the file
 
-An attacker-supplied SubjectPublicKeyInfo can declare secp256k1 while carrying
-a point of exactly the right length, and several widely used parsers accept
-it. A cross-repo audit found that gap live in three of this family's
-from-scratch implementations. `src/crypto/ecdsa.c` compares both the algorithm
-OID and the curve OID explicitly and hardwires the arithmetic to P-256.
+Every signature is made under a FIPS 204 context string:
+`tamga/license-file/v1`, `tamga/machine-file/v1`, `tamga/offline-proof/v3`,
+`tamga/validation-response/v1` (`TamgaSigningContext`, `crypto/ml_dsa.h`).
+The licence entry points always verify under the licence context and the
+machine entry points under the machine context. The PEM label and `alg` sit
+outside the signed bytes, so neither may choose: a label that does not match
+the call is `TAMGA_ERR_INVALID_PEM` before anything is verified, and a file
+relabelled to match fails its signature, because it was signed under the
+other kind's context. `tests/integration/ml_dsa_vectors_test.c` and the
+`*_relabelled_*` hardening fixtures pin both directions, and each refusal is
+proven to be the context by verifying the same bytes under the right one.
 
-`tests/unit/ecdsa_test.c::rejects_a_key_declaring_the_wrong_curve` builds the
-actual attack and first proves the spliced point verifies when presented
-honestly — so the rejection can only be the OID check.
+The verifier is mldsa-native's, vendored verify-only under the `tamga_mldsa`
+prefix. It is the one cryptographic primitive not written here, because a
+lattice verifier is not something to write from scratch; signing is not
+compiled at all. A key is the 2614-byte SPKI DER, accepted only with its fixed
+22-byte prefix, and a signature is exactly 4627 bytes.
 
 ### Canonical JSON sorts keys by UTF-8 bytes
 
@@ -142,81 +157,37 @@ decimal/exponential threshold is ryu's, not printf's `%g`; and `serde_json`'s
 *parser* is one ULP off on at least one input, while its writer agrees with
 this one given identical bits.
 
-### A `kid` hashes the base64 STRING, and a machine file's names the wrong key
+### A `kid` hashes the SPKI DER with SHA-384, and it is never trusted
 
-`key_id()` (`tamga-api/src/shared/crypto/license_file.rs`) takes a `&str` and
-digests `.as_bytes()`, so a `kid` is
-`lowercase_hex(SHA-256(<the base64 text>)[0..8])` — sixteen characters from
-**eight** bytes. Hashing the 32 decoded bytes instead is the natural assumption
-and it is wrong silently: it yields an equally well-formed sixteen-character id
-that matches nothing the server ever issued, so every genuine file reports an
-unknown signing key and the bug reads as a rotation problem rather than a
-hashing one.
+`kid` = lowercase hex of the first eight bytes of `SHA-384(<SPKI DER>)` —
+sixteen characters. Not over the base64 text, and not over the raw 2592-byte
+key inside the SPKI; both mistakes yield a well-formed id that matches
+nothing. `tests/unit/ml_dsa_test.c` pins the vectors from
+`tests/fixtures/vectors/ml_dsa_vectors.json` and both negative forms.
 
-Pinned twice, from two unrelated sources.
-`tests/fixtures/signing-keys/signing-key-ids.json` carries a **negative**
-vector — the same key yields `905f28def18eaac0` correctly and
-`630dcd2966c43366` decoded-first — and it was produced outside this SDK
-family. `tests/fixtures/server-machine-files/manifest.json` was produced by the
-server's own encoder and agrees, which
-`signing_key_test.c::the_servers_own_machine_file_manifest_agrees_with_the_hash_rule`
-asserts.
+The `kid` in a file or proof is **not signed**, so it decides nothing:
 
-⚠️ But that manifest may be used for the hash rule on its Ed25519 entries and
-**nothing else**. Each scheme group has its own generated account key set, so
-the four groups carry four kids, and for the RSA and ECDSA groups the kid is the
-hash of the account's Ed25519 key, which the manifest does not list. Both
-live checkout handlers compute the claim from
-`account.ed25519_public_key.unwrap_or_default()` **whatever scheme signed the
-bytes** (`check_out_license.rs:92-94`, `check_out_machine.rs:125-127`), while
-the machine file's signing key is chosen by the licence's scheme
-(`check_out_machine.rs:83-96`).
-
-Three consequences, and each one silently breaks the obvious implementation:
-
-- **A `kid` can only select a key for a licence file or an Ed25519 machine
-  file.** For RSA and ECDSA the claim names a key that had no part in the
-  signature, so a scheme-agnostic `kid`-to-key lookup would report an authentic
-  file as forged — reintroducing the very defect in a new place.
-  `tamga_machine_file_verify_with_key_set()` refuses them by name with
-  `TAMGA_ERR_KEY_ID_NOT_APPLICABLE`. Nothing is lost: `rotate_ed25519` is the
-  only rotation there is, so no other scheme has one to survive.
-- **`unwrap_or_default()` means the empty string is a real input.** An account
-  whose key column was never populated stamps `e3b0c44298fc1c14` —
-  `SHA-256("")` — into every file it signs. `TAMGA_ERR_SIGNING_KEY_NOT_PUBLISHED`
-  exists so that this is not reported as a stale key set: refetching the keys
-  will never produce a match, however many times it is tried.
-  `tamga_signing_key_id()` therefore validates nothing about its input, or that
-  value would be out of reach.
+- **Every held key is tried** against the signature before a byte of the
+  payload is decoded. When none verifies, the answer is always
+  `TAMGA_ERR_SIGNATURE_INVALID`, whose message names the kids the *set* holds
+  (`tamga_key_set_refuse`). The unverified payload is never decoded,
+  decrypted or parsed to read its `kid` and label the failure — that would
+  trust bytes no key vouches for. `TAMGA_ERR_UNKNOWN_SIGNING_KEY` keeps its
+  value in the frozen ABI and is no longer produced. A
+  `TAMGA_ERR_DECRYPTION_FAILED` therefore always follows a verified signature
+  and means the wrong licence key or fingerprint.
+- **A fetched set computes each kid itself.** `tamga_signing_key_set_add_json`
+  keeps only `algorithm: "ml_dsa_87"` rows, computes the kid from the row's
+  key and drops a row whose served `id` differs, counting it in
+  `*out_mismatched`. Nothing is ever indexed under a served id.
+- **Retired keys verify files and proofs, never responses.** A row with
+  `status: "retired"` stays in the set, because files checked out before a
+  rotation are still genuine; `tamga_key_set_lookup_live` skips it for signed
+  validation responses, which only the active key signs.
 - **A licence key cannot fetch the key set.** `GET /signing-keys` needs
-  `account.read`, which `Role::LicenseToken` lacks, and unlike `policy.read`
-  there is no second route to the same resource. So the key set is built from
-  bytes (`tamga_signing_key_set_add_json`) or from pinned keys
-  (`tamga_signing_key_set_add_public_key`), never from a client — otherwise
-  offline verification would stop being offline.
-
-The resource `id` on that route **is** the `kid`, not a UUID, so a fetched set
-is indexed by the served id and the local computation is only a cross-check;
-`tamga_signing_key_set_add_json` counts a disagreement in `*out_mismatched`
-and still adds the key under the served id, because that is what a file names.
-Retired keys are kept for the same reason — filtering them out reinstates the
-whole defect.
-
-Lookup matches the **served id alone**, never the computed one as a fallback.
-`tamga-swift` documents the lenient rule (either id matches); `tamga-rust` and
-`tamga-dotnet` match the served id, and so does this one. It is not a security
-difference — the signature still has to verify against that key's bytes, so a
-wrong selection fails closed — but a fallback would swallow the very signal
-`*out_mismatched` exists to raise, and would invent a matching rule the wire
-does not have. `a_fetched_key_set_indexes_by_the_served_id_not_the_computed_one`
-pins the absence of the second path.
-
-Every held key is tried against the signature before a byte of `enc` is
-decoded; the `kid` is read only when none verifies, to label the failure (held
-→ forgery, unknown → stale set, `e3b0…` → not published). The single-key and
-key-set paths share one order now, and a `TAMGA_ERR_DECRYPTION_FAILED` after a
-verified signature can only mean the wrong licence key or fingerprint. Do not
-reinstate kid-selects-the-key.
+  `account.read`, which `Role::LicenseToken` lacks. Embedded clients build the
+  set from pinned keys (`tamga_signing_key_set_add_public_key`); see the trust
+  anchor rule below.
 
 ### The two key derivations are not interchangeable
 
@@ -234,25 +205,15 @@ not a KDF" over a `naive_key.rs` that no longer exists — that text predates
 format v2. The code, `tamga-rust/src/checkout/license_file.rs`, calls
 `crypto::hkdf::derive_license_file_key`.
 
-### Both offline formats are v2 only, and the marker is the LAST `+` segment
+### `alg` is one of two exact strings
 
-`alg` must end in `+v2`; a v1 file is rejected with no fallback. In v1 the ttl
-lived in the JSON envelope *outside* the signature, so a 24-hour trial file
-was cryptographically valid forever — the client holds the file and can edit
-anything the signature does not cover. Accepting both formats hands that back.
-
-The licence file's `alg` is one of two fixed strings, matched whole. The
-machine file's is not: it is `<encoding>+<signing suffix>+v2`, where the
-encoding is `base64` or `aes-256-gcm` and the suffix is one of four. Both
-outer parts contain hyphens of their own, so the only correct delimiters are
-the **first** `+` and the **last** `+` — `src/checkout/machine_file.c`'s
-`tamga_machine_alg_split`. Two wrong readings have shipped across this SDK
-family: splitting once and comparing the whole remainder (which rejects every
-real file, because the remainder still carries `+v2`), and a substring
-`contains("+v2")` test (which accepts `base64+ed25519+v2junk` and
-`xbase64+ed25519+v2`). Pinned per-fixture in
-`tests/integration/server_machine_files_test.c`, which rewrites each real
-file's marker to `""`, `+v1`, `+v3`, `+v2junk` and `+v2+v2` in turn.
+Both offline formats accept exactly `base64+ml-dsa-87` and
+`aes-256-gcm+ml-dsa-87`, compared whole and length-aware (a JSON string can
+carry an interior NUL, so a prefix match would accept
+`base64+ml-dsa-87\u0000junk`). Every other string — a suffix, a retired
+algorithm, a change of case — is `TAMGA_ERR_UNSUPPORTED_SCHEME` before
+the signature is read. `alg` is outside the signature, so it may only
+confirm what the caller expects, never select anything.
 
 ### An encrypted machine file's payload is dot-separated; a licence file's is not
 
@@ -295,19 +256,10 @@ an error. Both formats run the check through `tamga_claims_are_expired()` in
 
 ### The machine file's scheme comes from the caller, never from the file
 
-`RSA_2048_PKCS1_SIGN` and `RSA_2048_JWT_RS256` share the `rsa-sha256` alg
-suffix server-side, so the file cannot disambiguate its own scheme — and
-letting untrusted input select a cryptographic primitive is algorithm
-confusion regardless. The caller passes the licence's `scheme`; the file's
-declared suffix must match it. `RSA_2048_JWT_RS256` and `NONE` are rejected
-outright.
-
-### The RSA public key is PKCS#1 RSAPublicKey, not SPKI
-
-`aws-lc-rs`'s RSA verification API takes `SEQUENCE { INTEGER n, INTEGER e }`,
-so that is what `tamga-rust` exchanges — despite its doc comment calling it
-SPKI, and despite `tests/fixtures/offline/rsa_spki.der` keeping that name.
-This library accepts both encodings; they are unambiguous to tell apart.
+The caller passes the licence's `scheme`. `TAMGA_SCHEME_ML_DSA_87_SIGN` (and
+`NONE`, which means the same, as a NULL scheme does server-side) is the only
+one accepted; every retired scheme value is refused by name. Letting the
+file select a primitive is algorithm confusion regardless.
 
 ### PEM marker checks need a combined-length guard
 
@@ -323,7 +275,7 @@ exception type; here it would be an out-of-bounds read.
 Its parser trims only the ends of the body and hands the rest to a strict
 base64 decoder. `tamga-swift` and `tamga-java` strip embedded whitespace and
 accept either form. This SDK follows the lenient majority, pinned by
-`license_plain_wrapped.lic`.
+`tests/fixtures/hardening/lic_wrapped.lic`.
 
 ### A JSON child belongs to its parent only once it has been set into it
 
@@ -356,10 +308,10 @@ run either succeeds or returns `TAMGA_ERR_OUT_OF_MEMORY`, with no blocks left
 outstanding. Every misreport above was found by it.
 
 The key-set walk is there for a reason of its own: on that path a failed
-`strdup` of a key id would leave the set short of the key a genuine file names,
-and the caller would read the resulting `TAMGA_ERR_UNKNOWN_SIGNING_KEY` as
-"this file belongs to another licence". The walk asserts that no allocation
-failure can produce a verdict -- only `TAMGA_OK` or `TAMGA_ERR_OUT_OF_MEMORY`.
+copy of a key would leave the set short of the key a genuine file needs, and
+the caller would read the resulting `TAMGA_ERR_SIGNATURE_INVALID` as a
+forgery. The walk asserts that no allocation failure can produce a verdict --
+only `TAMGA_OK` or `TAMGA_ERR_OUT_OF_MEMORY`.
 
 ### The same over-limit activation is reported two different ways
 
@@ -833,8 +785,8 @@ off are how the gap shipped:
 point only. `license_id` / `policy_id` (machine) are required by EVERY public
 machine-file entry point, old and new -- the server has signed them since
 2026-09-06, and an older cached `.mach` must be checked out again. There is no
-internal path that skips the requirement: the twelve real server fixtures in
-`tests/fixtures/server-machine-files/` were regenerated with the ids and go
+internal path that skips the requirement: the real server fixtures in
+`tests/fixtures/server-machine-files/` carry the ids and go
 through the public `tamga_machine_file_verify_ex()` (tests use
 `tests/machine_verify.h`). The id-less and otherwise malformed machine files
 are `tests/fixtures/hardening/mach_*`. The older licence entry points do not
@@ -848,9 +800,12 @@ and the doc comments of `tamga_signing_key_set_add_json()` and
 they stop. Do not write "fetch the set again" as advice for a client.
 
 **Signed validation responses** (`response_signature.c`) are checked against
-`tests/fixtures/vectors/response-signature.json` (version 2, 11 cases), copied
-from the contract's generator; so is the v2 offline proof. Never edit those
-files here. The reply is bound to the REQUEST body: a request with a body gets
+`tests/fixtures/vectors/response-signature.json` (version 4, 11 cases), copied
+from the contract's generator; so is `offline-proof-v3.json`. Never edit those
+files here. The signed reply travels in the body,
+`{"meta":{"signed":{"body","content_digest","signature_input","signature"}}}`,
+parsed strictly (no repeated keys), and only the decoded `body` is ever handed
+back -- never the unsigned envelope. The reply is bound to the REQUEST body: a request with a body gets
 the five-component `Signature-Input` and a sixth base line, recomputed from the
 exact bytes this client sent (never read from the reply); one without gets the
 four-component form; the other form either way is `RESPONSE_SIGNATURE_INVALID`.
@@ -909,32 +864,32 @@ the negative one proves the check is there.
 against an instrumented library (`tests/fuzz/CMakeLists.txt` records what
 happened when they were not -- 43M executions at a coverage counter of 3),
 each harness must actually reach the code it names (`machine_file_fuzz.c`
-passed one key length for four schemes and never reached Ed25519), and the
+once passed one key length for four schemes and so never reached three of
+them), and the
 seed corpus in `tests/fuzz/corpus/` must be used (measured: `cov: 455` cold
 versus `cov: 1221` seeded, same 30 seconds).
 
 **Whitebox tests compile the module under test instead of linking it**, via
-`tamga_add_whitebox_test`. That is how `p256_test.c` reaches static Montgomery
-arithmetic and how `alloc_failure_test.c` substitutes an allocator, without
-either putting a test-only symbol in the library.
+`tamga_add_whitebox_test`. That is how `fingerprint_sort_test.c` reaches
+static helpers and how `alloc_failure_test.c` substitutes an allocator,
+without either putting a test-only symbol in the library.
 
-**Interoperability is verified, not assumed.** The offline fixtures were
-produced by `tools/fixture-generator/` and run through `tamga-rust`'s verifier
-before being committed. That tool needs Rust and a sibling `tamga-rust`
-checkout, and is deliberately outside the CMake build — the library itself
-must never grow a dependency, and a fixture generated and checked by the same
-implementation proves only self-consistency.
+**Interoperability is verified, not assumed.** `tests/fixtures/vectors/` is
+copied byte for byte from `tamga-api`'s conformance vectors (generated with
+Python `cryptography`, an ML-DSA implementation independent of the one
+vendored here); its README records the commit and SHA-256 of each file.
+`tests/fixtures/server-machine-files/` came from the server's own encoder.
+ML-DSA signing is hedged, so a regenerated signature never equals a committed
+one: verify, never compare bytes. The hardening fixtures are this
+repository's (`tools/fixture-generator/hardening_fixtures.py`, fixed seeds)
+and exist for the caller-expectation checks the server does not produce on
+demand; they are not a format oracle.
 
-**And self-consistency is not enough — it hid a two-year bug.** Every machine
-file under `tests/fixtures/offline/` and `tests/fixtures/cross-sdk/` is
-offline format **v1**, because the generator was written from the same
-misreading of the format the verifier had. CI was green the whole time and no
-build of this SDK could open a file the server actually emitted.
-`tests/fixtures/server-machine-files/` is the answer: twelve files from the
-server's own `encode_machine_file`, driven from a `manifest.json` so a new
-fixture needs no test edit. **Do not generate a machine-file fixture here.**
-Ask for one from the server's encoder. The v1 sets are kept as the negative
-corpus and are asserted to be refused.
+**And self-consistency is not enough — it once hid a two-year bug**: every
+machine file this repository generated was a format the server never
+emitted, because the generator shared the verifier's misreading. **Do not
+generate a machine-file fixture here as proof of the format.** Ask for one
+from the server's encoder.
 
 Note that those server fixtures were issued with a one-hour ttl, so a test
 that verifies one against the wall clock starts failing an hour later. Use
