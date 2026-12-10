@@ -7,6 +7,7 @@
  * licence files are in tests/fixtures/vectors/ and run in
  * ml_dsa_vectors_test.c.
  */
+#include "cert_edit.h"
 #include "tamga_test.h"
 
 #include "checkout/license_file.h"
@@ -269,8 +270,9 @@ TT_TEST(rejects_another_key_and_a_tampered_body) {
             break;
         }
     }
-    TT_ASSERT(tamga_license_file_verify_at(g_pem, len, g_spki, TAMGA_ML_DSA_87_SPKI_LEN, NULL, NOW,
-                                           &resource, NULL) != TAMGA_OK);
+    TT_ASSERT_REFUSED_AT(tamga_license_file_verify_at(g_pem, len, g_spki, TAMGA_ML_DSA_87_SPKI_LEN,
+                                                      NULL, NOW, &resource, NULL),
+                         TAMGA_ERR_SIGNATURE_INVALID, "licence-file signature did not verify");
     TT_ASSERT_NULL(resource);
 }
 
@@ -280,14 +282,86 @@ TT_TEST(rejects_a_key_that_is_not_an_ml_dsa_87_spki) {
 
     TT_ASSERT(len != (size_t)-1);
     /* One byte short, and the right length with the SPKI prefix broken. */
-    TT_ASSERT(tamga_license_file_verify_at(g_pem, len, g_spki, TAMGA_ML_DSA_87_SPKI_LEN - 1u, NULL,
-                                           NOW, &resource, NULL) != TAMGA_OK);
+    TT_ASSERT_REFUSED_AT(tamga_license_file_verify_at(g_pem, len, g_spki,
+                                                      TAMGA_ML_DSA_87_SPKI_LEN - 1u, NULL, NOW,
+                                                      &resource, NULL),
+                         TAMGA_ERR_LENGTH_INVALID, "not an ML-DSA-87 SubjectPublicKeyInfo");
     TT_ASSERT_NULL(resource);
     g_spki[3] ^= 0x01u;
-    TT_ASSERT(tamga_license_file_verify_at(g_pem, len, g_spki, TAMGA_ML_DSA_87_SPKI_LEN, NULL, NOW,
-                                           &resource, NULL) != TAMGA_OK);
+    TT_ASSERT_REFUSED_AT(tamga_license_file_verify_at(g_pem, len, g_spki, TAMGA_ML_DSA_87_SPKI_LEN,
+                                                      NULL, NOW, &resource, NULL),
+                         TAMGA_ERR_LENGTH_INVALID, "not an ML-DSA-87 SubjectPublicKeyInfo");
     g_spki[3] ^= 0x01u;
     TT_ASSERT_NULL(resource);
+}
+
+/* The plain licence fixture with its `sig` edited, verified under one pinned key or a key set
+ * holding that same key. */
+static TamgaErrorCode licence_status_with_sig(TtSigEdit edit, const char *replacement,
+                                              bool with_set) {
+    static char edited[FILE_CAP];
+    TamgaJson *resource = NULL;
+    TamgaSigningKeySet *set = NULL;
+    char b64[4096];
+    size_t len = load("lic_plain.lic");
+    TamgaErrorCode status;
+
+    if (len == (size_t)-1) {
+        return TAMGA_ERR_UNKNOWN;
+    }
+    g_pem[len] = '\0';
+    len = tt_rebuild_with_sig(g_pem, "LICENSE FILE", edit, replacement, edited, sizeof(edited));
+    if (len == 0u) {
+        return TAMGA_ERR_UNKNOWN;
+    }
+    if (with_set) {
+        if (!tt_fixture_string("hardening/constants.txt", "public_key_b64", b64, sizeof(b64)) ||
+            tamga_signing_key_set_new(&set) != TAMGA_OK ||
+            tamga_signing_key_set_add_public_key(set, b64) != TAMGA_OK) {
+            tamga_signing_key_set_free(set);
+            return TAMGA_ERR_UNKNOWN;
+        }
+        status =
+            tamga_license_file_verify_at_with_key_set(edited, len, set, NULL, NOW, &resource, NULL);
+    } else {
+        status = tamga_license_file_verify_at(edited, len, g_spki, TAMGA_ML_DSA_87_SPKI_LEN, NULL,
+                                              NOW, &resource, NULL);
+    }
+    tamga_signing_key_set_free(set);
+    if (status != TAMGA_OK && resource != NULL) {
+        status = TAMGA_ERR_UNKNOWN; /* a refusal must never hand anything back */
+    }
+    tamga_json_free(resource);
+    return status;
+}
+
+TT_TEST(licence_a_key_set_gives_one_refusal_for_every_bad_signature) {
+    static const char REFUSED[] =
+        "licence-file signature did not verify under any of the 1 held key(s)";
+
+    TT_ASSERT_EQ_INT(licence_status_with_sig(TT_SIG_KEEP, NULL, true), TAMGA_OK);
+    /* Not base64, unpadded, empty, and the wrong length all read as one
+     * refusal naming the held kids -- the same one a wrong signature gets. */
+    TT_ASSERT_REFUSED_AT(licence_status_with_sig(TT_SIG_REPLACE, "!!!!", true),
+                         TAMGA_ERR_SIGNATURE_INVALID, REFUSED);
+    TT_ASSERT_REFUSED_AT(licence_status_with_sig(TT_SIG_STRIP_PADDING, NULL, true),
+                         TAMGA_ERR_SIGNATURE_INVALID, REFUSED);
+    TT_ASSERT_REFUSED_AT(licence_status_with_sig(TT_SIG_REPLACE, "", true),
+                         TAMGA_ERR_SIGNATURE_INVALID, REFUSED);
+    TT_ASSERT_REFUSED_AT(licence_status_with_sig(TT_SIG_REPLACE, "AAAA", true),
+                         TAMGA_ERR_SIGNATURE_INVALID, REFUSED);
+}
+
+TT_TEST(licence_one_pinned_key_needs_a_padded_signature_of_the_right_length) {
+    TT_ASSERT_EQ_INT(licence_status_with_sig(TT_SIG_KEEP, NULL, false), TAMGA_OK);
+    /* The server always pads `sig`; the same bytes without the padding are
+     * refused, so a signature has exactly one accepted spelling. */
+    TT_ASSERT_REFUSED_AT(licence_status_with_sig(TT_SIG_STRIP_PADDING, NULL, false),
+                         TAMGA_ERR_INVALID_BASE64, "not valid base64");
+    TT_ASSERT_REFUSED_AT(licence_status_with_sig(TT_SIG_REPLACE, "!!!!", false),
+                         TAMGA_ERR_INVALID_BASE64, "not valid base64");
+    TT_ASSERT_REFUSED_AT(licence_status_with_sig(TT_SIG_REPLACE, "AAAA", false),
+                         TAMGA_ERR_SIGNATURE_INVALID, "signature is not the expected length");
 }
 
 TT_TEST(rejects_malformed_envelopes) {
@@ -326,6 +400,19 @@ TT_TEST(rejects_malformed_envelopes) {
     TT_ASSERT_NULL(resource);
 }
 
+/* A NUL inside the PEM body is a malformed file, not an allocation failure. */
+TT_TEST(an_interior_nul_in_the_pem_body_is_invalid_pem) {
+    static const char with_nul[] = "-----BEGIN LICENSE FILE-----\neyJl\0bmMi\n"
+                                   "-----END LICENSE FILE-----\n";
+    TamgaJson *resource = NULL;
+
+    TT_ASSERT_REFUSED_AT(tamga_license_file_verify_at(with_nul, sizeof(with_nul) - 1u, g_spki,
+                                                      TAMGA_ML_DSA_87_SPKI_LEN, NULL, NOW,
+                                                      &resource, NULL),
+                         TAMGA_ERR_INVALID_PEM, "contains a NUL byte");
+    TT_ASSERT_NULL(resource);
+}
+
 /* A line-wrapped body verifies: embedded whitespace is stripped first. */
 TT_TEST(accepts_a_line_wrapped_body) {
     TT_ASSERT_EQ_INT(status_of("lic_wrapped.lic", g_spki), TAMGA_OK);
@@ -347,6 +434,9 @@ int main(void) {
     TT_RUN(rejects_another_key_and_a_tampered_body);
     TT_RUN(rejects_a_key_that_is_not_an_ml_dsa_87_spki);
     TT_RUN(rejects_malformed_envelopes);
+    TT_RUN(an_interior_nul_in_the_pem_body_is_invalid_pem);
+    TT_RUN(licence_a_key_set_gives_one_refusal_for_every_bad_signature);
+    TT_RUN(licence_one_pinned_key_needs_a_padded_signature_of_the_right_length);
     TT_RUN(accepts_a_line_wrapped_body);
     TT_RUN(a_repeated_key_or_an_out_of_range_number_is_refused_after_the_signature);
     TT_RUN(an_unverified_encrypted_file_is_never_decrypted);

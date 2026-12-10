@@ -1,4 +1,4 @@
-/* The verify-first key-set path: tamga_key_set_find_verifier() tries every
+/* The verify-first key-set path: tamga_key_set_verify() tries every
  * held key against the signature before a byte of `enc` is decoded (see
  * checkout/key_set.h), a different code path from the single-key one
  * license_file_fuzz.c drives. The set holds the key that signs the seeds under

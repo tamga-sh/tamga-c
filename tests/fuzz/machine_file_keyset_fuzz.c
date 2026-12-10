@@ -1,7 +1,7 @@
 /* The verify-first key-set path for machine files. The set holds the key that
  * signs the seeds under corpus/machine_file_keyset/ (the server fixtures,
  * tests/fixtures/server-machine-files/) and a second, unrelated key -- what an
- * account would sign with after a rotation -- so tamga_key_set_find_verifier()
+ * account would sign with after a rotation -- so tamga_key_set_verify()
  * loops more than once and a seed still verifies on the first run. */
 #include <stdbool.h>
 #include <stdint.h>

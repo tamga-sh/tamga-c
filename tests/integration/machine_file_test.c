@@ -9,6 +9,7 @@
  */
 #include "tamga_test.h"
 
+#include "cert_edit.h"
 #include "machine_verify.h"
 
 #include "checkout/machine_file.h"
@@ -268,6 +269,77 @@ TT_TEST(a_repeated_key_in_a_signed_payload_is_refused_by_the_parser) {
         TAMGA_ERR_SIGNATURE_INVALID);
 }
 
+/* The plain machine fixture with its `sig` edited, verified under one pinned key or a key set
+ * holding that same key. */
+static TamgaErrorCode machine_status_with_sig(TtSigEdit edit, const char *replacement,
+                                              bool with_set) {
+    static char edited[FILE_CAP];
+    TamgaMachineFile *resource = NULL;
+    TamgaSigningKeySet *set = NULL;
+    char b64[4096];
+    size_t len =
+        tt_read_fixture("hardening/mach_plain.mach", (unsigned char *)g_pem, sizeof(g_pem) - 1u);
+    TamgaErrorCode status;
+
+    if (len == (size_t)-1) {
+        return TAMGA_ERR_UNKNOWN;
+    }
+    g_pem[len] = '\0';
+    len = tt_rebuild_with_sig(g_pem, "MACHINE FILE", edit, replacement, edited, sizeof(edited));
+    if (len == 0u) {
+        return TAMGA_ERR_UNKNOWN;
+    }
+    if (with_set) {
+        if (!tt_fixture_string("hardening/constants.txt", "public_key_b64", b64, sizeof(b64)) ||
+            tamga_signing_key_set_new(&set) != TAMGA_OK ||
+            tamga_signing_key_set_add_public_key(set, b64) != TAMGA_OK) {
+            tamga_signing_key_set_free(set);
+            return TAMGA_ERR_UNKNOWN;
+        }
+        status = tt_machine_verify(edited, len, (uint32_t)TAMGA_SCHEME_ML_DSA_87_SIGN, NULL, 0u,
+                                   set, NULL, FINGERPRINT, NOW, &resource);
+    } else {
+        status =
+            tt_machine_verify(edited, len, (uint32_t)TAMGA_SCHEME_ML_DSA_87_SIGN, g_spki,
+                              TAMGA_ML_DSA_87_SPKI_LEN, NULL, NULL, FINGERPRINT, NOW, &resource);
+    }
+    tamga_signing_key_set_free(set);
+    if (status != TAMGA_OK && resource != NULL) {
+        status = TAMGA_ERR_UNKNOWN; /* a refusal must never hand anything back */
+    }
+    tamga_machine_file_free(resource);
+    return status;
+}
+
+TT_TEST(machine_a_key_set_gives_one_refusal_for_every_bad_signature) {
+    static const char REFUSED[] =
+        "machine-file signature did not verify under any of the 1 held key(s)";
+
+    TT_ASSERT_EQ_INT(machine_status_with_sig(TT_SIG_KEEP, NULL, true), TAMGA_OK);
+    /* Not base64, unpadded, empty, and the wrong length all read as one
+     * refusal naming the held kids -- the same one a wrong signature gets. */
+    TT_ASSERT_REFUSED_AT(machine_status_with_sig(TT_SIG_REPLACE, "!!!!", true),
+                         TAMGA_ERR_SIGNATURE_INVALID, REFUSED);
+    TT_ASSERT_REFUSED_AT(machine_status_with_sig(TT_SIG_STRIP_PADDING, NULL, true),
+                         TAMGA_ERR_SIGNATURE_INVALID, REFUSED);
+    TT_ASSERT_REFUSED_AT(machine_status_with_sig(TT_SIG_REPLACE, "", true),
+                         TAMGA_ERR_SIGNATURE_INVALID, REFUSED);
+    TT_ASSERT_REFUSED_AT(machine_status_with_sig(TT_SIG_REPLACE, "AAAA", true),
+                         TAMGA_ERR_SIGNATURE_INVALID, REFUSED);
+}
+
+TT_TEST(machine_one_pinned_key_needs_a_padded_signature_of_the_right_length) {
+    TT_ASSERT_EQ_INT(machine_status_with_sig(TT_SIG_KEEP, NULL, false), TAMGA_OK);
+    /* The server always pads `sig`; the same bytes without the padding are
+     * refused, so a signature has exactly one accepted spelling. */
+    TT_ASSERT_REFUSED_AT(machine_status_with_sig(TT_SIG_STRIP_PADDING, NULL, false),
+                         TAMGA_ERR_INVALID_BASE64, "not valid base64");
+    TT_ASSERT_REFUSED_AT(machine_status_with_sig(TT_SIG_REPLACE, "!!!!", false),
+                         TAMGA_ERR_INVALID_BASE64, "not valid base64");
+    TT_ASSERT_REFUSED_AT(machine_status_with_sig(TT_SIG_REPLACE, "AAAA", false),
+                         TAMGA_ERR_SIGNATURE_INVALID, "signature is not the expected length");
+}
+
 int main(void) {
     if (!load_key("public_key_b64", g_spki) || !load_key("other_public_key_b64", g_other_spki)) {
         (void)fprintf(stderr, "could not read the hardening keys\n");
@@ -281,5 +353,7 @@ int main(void) {
     TT_RUN(the_alg_parser_is_length_aware_and_rejects_every_malformed_shape);
     TT_RUN(the_ttl_range_matches_the_server);
     TT_RUN(a_repeated_key_in_a_signed_payload_is_refused_by_the_parser);
+    TT_RUN(machine_a_key_set_gives_one_refusal_for_every_bad_signature);
+    TT_RUN(machine_one_pinned_key_needs_a_padded_signature_of_the_right_length);
     return TT_SUMMARY();
 }

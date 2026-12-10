@@ -10,6 +10,7 @@
 #include "tamga_test.h"
 
 #include "checkout/key_set.h"
+#include "checkout/license_file.h"
 #include "tamga.h"
 #include "tamga_error.h"
 #include "tamga_mem.h"
@@ -221,6 +222,120 @@ TT_TEST(a_retired_row_is_held_but_never_live) {
     tamga_signing_key_set_free(set);
 }
 
+/* A one-row `signing-keys` collection for key A, with `tail` spliced into its
+ * attributes after `publicKey`. */
+static size_t one_row_document(const char *id, const char *algorithm, const char *tail) {
+    int written = snprintf(g_document, sizeof(g_document),
+                           "{\"data\":[{\"type\":\"signing-keys\",\"id\":\"%s\",\"attributes\":{"
+                           "\"algorithm\":\"%s\",\"publicKey\":\"%s\"%s}}]}",
+                           id, algorithm, g_key_a, tail);
+
+    return (written > 0 && (size_t)written < sizeof(g_document)) ? (size_t)written : 0u;
+}
+
+/* The plain hardening licence file, signed by key A, verified under `set`. */
+static TamgaErrorCode licence_file_status(const TamgaSigningKeySet *set) {
+    static char pem[32768];
+    TamgaJson *resource = NULL;
+    TamgaErrorCode status;
+    size_t len = tt_read_fixture("hardening/lic_plain.lic", (unsigned char *)pem, sizeof(pem) - 1u);
+
+    if (len == (size_t)-1) {
+        return TAMGA_ERR_UNKNOWN;
+    }
+    status = tamga_license_file_verify_at_with_key_set(pem, len, set, NULL, 1764460800 + 3600,
+                                                       &resource, NULL);
+    tamga_json_free(resource);
+    return status;
+}
+
+/*
+ * Live is an allowlist: exactly "active" and no `retired` member. Every other
+ * row is held -- it still verifies files and proofs -- but never checks a live
+ * validation response.
+ */
+TT_TEST(only_an_active_row_without_a_retired_member_is_live) {
+    static const char *const NOT_LIVE[] = {
+        ",\"status\":\"revoked\"",
+        ",\"status\":\"Retired\"",
+        ",\"status\":\"retired\"",
+        ",\"status\":\"ACTIVE\"",
+        ",\"status\":\"active \"",
+        ",\"status\":\"\"",
+        ",\"status\":true",
+        "",
+        ",\"status\":\"active\",\"retired\":true",
+        ",\"status\":\"active\",\"retired\":null",
+        ",\"status\":\"active\",\"retired\":\"2026-06-01T00:00:00Z\"",
+        /* An embedded NUL does not make "active\0x" read as "active". */
+        ",\"status\":\"active\\u0000x\"",
+    };
+    size_t i;
+
+    for (i = 0u; i < sizeof(NOT_LIVE) / sizeof(NOT_LIVE[0]); i++) {
+        TamgaSigningKeySet *set = NULL;
+        uintptr_t added = 0u;
+        size_t len = one_row_document(g_kid_a, "ml_dsa_87", NOT_LIVE[i]);
+
+        TT_ASSERT_EQ_INT(tamga_signing_key_set_new(&set), TAMGA_OK);
+        TT_ASSERT_EQ_INT(tamga_signing_key_set_add_json(set, g_document, len, &added, NULL, NULL),
+                         TAMGA_OK);
+        if (added != 1u || tamga_key_set_lookup(set, g_kid_a) == NULL) {
+            TT_FAIL_("row with attributes '%s' was not held", NOT_LIVE[i]);
+        }
+        if (tamga_key_set_lookup_live(set, g_kid_a) != NULL) {
+            TT_FAIL_("row with attributes '%s' is live", NOT_LIVE[i]);
+        }
+        if (licence_file_status(set) != TAMGA_OK) {
+            TT_FAIL_("row with attributes '%s' no longer verifies a licence file", NOT_LIVE[i]);
+        }
+        tamga_signing_key_set_free(set);
+    }
+
+    {
+        TamgaSigningKeySet *set = NULL;
+        size_t len = one_row_document(g_kid_a, "ml_dsa_87", ",\"status\":\"active\"");
+
+        TT_ASSERT_EQ_INT(tamga_signing_key_set_new(&set), TAMGA_OK);
+        TT_ASSERT_EQ_INT(tamga_signing_key_set_add_json(set, g_document, len, NULL, NULL, NULL),
+                         TAMGA_OK);
+        TT_ASSERT_NOT_NULL(tamga_key_set_lookup_live(set, g_kid_a));
+        TT_ASSERT_EQ_INT(licence_file_status(set), TAMGA_OK);
+        tamga_signing_key_set_free(set);
+    }
+}
+
+/* The algorithm and the served id are compared by their stored length, so an
+ * embedded NUL cannot cut either down to the string it starts with. */
+TT_TEST(an_embedded_nul_never_truncates_the_algorithm_or_the_served_id) {
+    char id_with_nul[TAMGA_KEY_ID_SIZE + 16];
+    TamgaSigningKeySet *set = NULL;
+    uintptr_t added = 0u;
+    uintptr_t skipped = 0u;
+    uintptr_t mismatched = 0u;
+    size_t len;
+
+    TT_ASSERT_EQ_INT(tamga_signing_key_set_new(&set), TAMGA_OK);
+    len = one_row_document(g_kid_a, "ml_dsa_87\\u0000x", ",\"status\":\"active\"");
+    TT_ASSERT_EQ_INT(
+        tamga_signing_key_set_add_json(set, g_document, len, &added, &skipped, &mismatched),
+        TAMGA_OK);
+    TT_ASSERT_EQ_SIZE(added, 0u);
+    TT_ASSERT_EQ_SIZE(skipped, 1u);
+    TT_ASSERT_EQ_SIZE(mismatched, 0u);
+
+    (void)snprintf(id_with_nul, sizeof(id_with_nul), "%s\\u0000x", g_kid_a);
+    len = one_row_document(id_with_nul, "ml_dsa_87", ",\"status\":\"active\"");
+    TT_ASSERT_EQ_INT(
+        tamga_signing_key_set_add_json(set, g_document, len, &added, &skipped, &mismatched),
+        TAMGA_OK);
+    TT_ASSERT_EQ_SIZE(added, 0u);
+    TT_ASSERT_EQ_SIZE(skipped, 0u);
+    TT_ASSERT_EQ_SIZE(mismatched, 1u);
+    TT_ASSERT_EQ_SIZE(tamga_key_set_count(set), 0u);
+    tamga_signing_key_set_free(set);
+}
+
 TT_TEST(only_the_ml_dsa_87_algorithm_is_admitted) {
     static const char *const OTHERS[] = {"ed25519",   "ecdsa_p384", "ecdsa_p256", "rsa",
                                          "ML_DSA_87", "ml-dsa-87",  "ml_dsa_65",  ""};
@@ -369,6 +484,8 @@ int main(void) {
     TT_RUN(a_fetched_key_set_indexes_by_the_served_id_and_keeps_retired_keys);
     TT_RUN(a_served_id_that_disagrees_with_the_key_leaves_the_row_out);
     TT_RUN(a_retired_row_is_held_but_never_live);
+    TT_RUN(only_an_active_row_without_a_retired_member_is_live);
+    TT_RUN(an_embedded_nul_never_truncates_the_algorithm_or_the_served_id);
     TT_RUN(only_the_ml_dsa_87_algorithm_is_admitted);
     TT_RUN(an_undecodable_row_is_skipped_without_stranding_the_usable_ones);
     TT_RUN(a_malformed_document_leaves_the_set_exactly_as_it_was);

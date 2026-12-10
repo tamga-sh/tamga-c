@@ -116,8 +116,9 @@ static bool certificate_signature_holds(const char *pem, const unsigned char *sp
               ? tamga_base64_decode_alloc(str(cert, "sig"), strlen(str(cert, "sig")), &sig_len)
               : NULL;
     if (enc != NULL && sig != NULL) {
-        verified = tamga_ml_dsa_87_verify(spki, TAMGA_ML_DSA_87_SPKI_LEN, context,
-                                          (const unsigned char *)enc, enc_len, sig, sig_len);
+        verified =
+            tamga_ml_dsa_87_verify(spki, TAMGA_ML_DSA_87_SPKI_LEN, context,
+                                   (const unsigned char *)enc, enc_len, sig, sig_len) == TAMGA_OK;
     }
     tamga_free(sig);
     tamga_json_free(cert);
@@ -529,15 +530,16 @@ TT_TEST(response_signature_vectors) {
     /* Signed by a key the set does not hold: refused, and no other key tried. */
     TT_ASSERT_REFUSED_AT(
         verify_response_case(str(vectors, "other_public_key_b64"), tamga_json_array_at(cases, 0u)),
-        TAMGA_ERR_RESPONSE_SIGNATURE_INVALID, "no held key that is not retired has the keyid");
+        TAMGA_ERR_RESPONSE_SIGNATURE_INVALID,
+        "no live (active, not retired) held key has the keyid");
     tamga_json_free(vectors);
 }
 
-/* Runs case 0 with its envelope rewritten by `edit`, which returns false if
- * the envelope did not have the shape it expected. */
-static TamgaErrorCode verify_edited_envelope(const TamgaJson *vectors,
+/* Runs case `index` with its envelope rewritten by `edit`, which returns false
+ * if the envelope did not have the shape it expected. */
+static TamgaErrorCode verify_edited_envelope(const TamgaJson *vectors, size_t index,
                                              bool (*edit)(const char *, char *, size_t)) {
-    const TamgaJson *first = tamga_json_array_at(tamga_json_object_get(vectors, "cases"), 0u);
+    const TamgaJson *first = tamga_json_array_at(tamga_json_object_get(vectors, "cases"), index);
     const char *envelope = nested_str(first, "response", "envelope");
     TamgaSigningKeySet *keys = key_set_of(str(vectors, "public_key_b64"));
     size_t cap = (envelope != NULL) ? strlen(envelope) + 256u : 0u;
@@ -576,17 +578,47 @@ static bool add_huge_number(const char *envelope, char *out, size_t cap) {
     return written > 0 && (size_t)written < cap;
 }
 
+/* Drops the '=' padding from the signed body, leaving the same bytes in the
+ * unpadded spelling. */
+static bool strip_body_padding(const char *envelope, char *out, size_t cap) {
+    const char *at = strstr(envelope, "\"body\":\"");
+    const char *end;
+    size_t keep;
+    int written;
+
+    if (at == NULL) {
+        return false;
+    }
+    at += strlen("\"body\":\"");
+    end = strchr(at, '"');
+    if (end == NULL || end == at || end[-1] != '=') {
+        return false;
+    }
+    keep = (size_t)(end - envelope);
+    while (keep > 0u && envelope[keep - 1u] == '=') {
+        keep--;
+    }
+    written = snprintf(out, cap, "%.*s%s", (int)keep, envelope, end);
+    return written > 0 && (size_t)written < cap;
+}
+
 TT_TEST(the_signed_envelope_is_parsed_strictly) {
     TamgaJson *vectors = load_vectors("response-signature.json");
 
     TT_ASSERT_NOT_NULL(vectors);
-    TT_ASSERT_EQ_INT(verify_edited_envelope(vectors, repeat_signature),
+    TT_ASSERT_EQ_INT(verify_edited_envelope(vectors, 0u, repeat_signature),
                      TAMGA_ERR_RESPONSE_SIGNATURE_INVALID);
     TT_ASSERT_NOT_NULL(strstr(tamga_last_error_message(), "without repeated keys"));
     /* No parser accepts 1e400, so the body is not JSON at all and cannot even
      * claim a signature: refused as unsigned, never verified or returned. */
-    TT_ASSERT_EQ_INT(verify_edited_envelope(vectors, add_huge_number),
+    TT_ASSERT_EQ_INT(verify_edited_envelope(vectors, 0u, add_huge_number),
                      TAMGA_ERR_RESPONSE_SIGNATURE_MISSING);
+    /* The server pads the body; the unpadded spelling is refused before the
+     * signature is looked at. Case 3 is the vector whose body ends in "==". */
+    TT_ASSERT_EQ_STR(str(tamga_json_array_at(tamga_json_object_get(vectors, "cases"), 3u), "name"),
+                     "tampered_body_valid_flipped");
+    TT_ASSERT_REFUSED_AT(verify_edited_envelope(vectors, 3u, strip_body_padding),
+                         TAMGA_ERR_RESPONSE_SIGNATURE_INVALID, "not padded standard base64");
     tamga_json_free(vectors);
 }
 
@@ -637,7 +669,7 @@ TT_TEST(a_retired_key_verifies_files_and_proofs_but_never_a_response) {
     TT_ASSERT_EQ_STR(nested_str(first, "outcome", "verification"), "OK");
     TT_ASSERT_EQ_INT(verify_response_with(active, first), TAMGA_OK);
     TT_ASSERT_REFUSED_AT(verify_response_with(retired, first), TAMGA_ERR_RESPONSE_SIGNATURE_INVALID,
-                         "no held key that is not retired has the keyid");
+                         "no live (active, not retired) held key has the keyid");
 
     /* The same key signed the licence vector; retired, it still opens. */
     TT_ASSERT_EQ_STR(key, nested_str(vectors, "key", "public_key_spki_b64"));

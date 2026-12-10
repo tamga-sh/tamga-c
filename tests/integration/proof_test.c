@@ -158,14 +158,16 @@ TT_TEST(offline_proof_v3_binds_the_dataset_and_the_machine) {
     TT_ASSERT_EQ_INT(tamga_offline_proof_v3_verify(str(entry, "proof"), keys, &options, NULL),
                      TAMGA_ERR_LICENSE_MISMATCH);
 
-    /* Shape errors are errors, never "valid = false". */
+    /* Shape errors are errors, never "valid = false": another version prefix
+     * is a retired scheme, a wrong segment count a malformed proof. Neither
+     * is a base64 problem. */
     options.expected_license_id = NULL;
-    TT_ASSERT_EQ_INT(tamga_offline_proof_v3_verify("v1x0.AAAA", keys, &options, NULL),
-                     TAMGA_ERR_INVALID_BASE64);
-    TT_ASSERT_EQ_INT(tamga_offline_proof_v3_verify("v3.only-one-segment", keys, &options, NULL),
-                     TAMGA_ERR_INVALID_BASE64);
-    TT_ASSERT_EQ_INT(tamga_offline_proof_v3_verify("v3.a.b.c", keys, &options, NULL),
-                     TAMGA_ERR_INVALID_BASE64);
+    TT_ASSERT_REFUSED_AT(tamga_offline_proof_v3_verify("v1x0.AAAA", keys, &options, NULL),
+                         TAMGA_ERR_UNSUPPORTED_SCHEME, "starts with \"v3.\"");
+    TT_ASSERT_REFUSED_AT(tamga_offline_proof_v3_verify("v3.only-one-segment", keys, &options, NULL),
+                         TAMGA_ERR_INVALID_JSON, "is \"v3.<payload>.<signature>\"");
+    TT_ASSERT_REFUSED_AT(tamga_offline_proof_v3_verify("v3.a.b.c", keys, &options, NULL),
+                         TAMGA_ERR_INVALID_JSON, "is \"v3.<payload>.<signature>\"");
     tamga_signing_key_set_free(keys);
     tamga_json_free(vectors);
 }
@@ -222,7 +224,7 @@ TT_TEST(offline_proof_v3_is_bound_to_its_prefix_version_key_and_context) {
     /* The retired "v2." form, even signed under the v3 context, is refused
      * by its prefix; a "v3." proof whose payload says v2 by its version. */
     TT_ASSERT_REFUSED_AT(verify_fixture_proof("proof_v2_prefix.txt", CREATED),
-                         TAMGA_ERR_INVALID_BASE64, "starts with \"v3.\"");
+                         TAMGA_ERR_UNSUPPORTED_SCHEME, "starts with \"v3.\"");
     TT_ASSERT_REFUSED_AT(verify_fixture_proof("proof_version_2_payload.txt", CREATED),
                          TAMGA_ERR_INVALID_JSON, "not version 3");
     /* Signed under the licence-file context: a genuine signature, the wrong
@@ -251,6 +253,52 @@ TT_TEST(offline_proof_v3_is_bound_to_its_prefix_version_key_and_context) {
         TT_ASSERT_EQ_INT(tamga_offline_proof_v3_verify(proof, both, &options, NULL), TAMGA_OK);
     }
     tamga_signing_key_set_free(both);
+}
+
+/* The valid fixture proof with its signature segment replaced. */
+static TamgaErrorCode verify_with_signature_segment(const char *segment) {
+    TamgaJson *vectors = load_vectors("offline-proof-v3.json");
+    const TamgaJson *expected = tamga_json_object_get(vectors, "expected");
+    static const char *const KEY_A[] = {"public_key_b64", NULL};
+    TamgaSigningKeySet *keys = hardening_keys(KEY_A);
+    TamgaProofOptions options;
+    static char proof[16384];
+    size_t len =
+        tt_read_fixture("hardening/proof_valid.txt", (unsigned char *)proof, sizeof(proof) - 1u);
+    char *last_dot;
+    TamgaErrorCode status = TAMGA_ERR_UNKNOWN;
+
+    if (vectors != NULL && keys != NULL && len != (size_t)-1) {
+        proof[len] = '\0';
+        last_dot = strrchr(proof, '.');
+        if (last_dot != NULL && (size_t)(last_dot + 1 - proof) + strlen(segment) < sizeof(proof)) {
+            (void)snprintf(last_dot + 1, sizeof(proof) - (size_t)(last_dot + 1 - proof), "%s",
+                           segment);
+            tamga_proof_options_init(&options);
+            options.expected_account_id = str(expected, "account_id");
+            options.expected_machine_id = str(expected, "machine_id");
+            options.expected_fingerprint = str(expected, "fingerprint");
+            options.max_age_seconds = TAMGA_PROOF_MAX_AGE_UNLIMITED;
+            options.now_unix = CREATED;
+            status = tamga_offline_proof_v3_verify(proof, keys, &options, NULL);
+        }
+    }
+    tamga_signing_key_set_free(keys);
+    tamga_json_free(vectors);
+    return status;
+}
+
+TT_TEST(offline_proof_v3_gives_one_refusal_for_every_bad_signature_segment) {
+    /* Not base64url, the standard alphabet, padding, and the wrong length:
+     * all the same refusal as a signature that simply does not verify. */
+    TT_ASSERT_REFUSED_AT(verify_with_signature_segment("!!!!"), TAMGA_ERR_SIGNATURE_INVALID,
+                         "proof's signature did not verify under any of the 1 held key(s)");
+    TT_ASSERT_REFUSED_AT(verify_with_signature_segment("ab+/"), TAMGA_ERR_SIGNATURE_INVALID,
+                         "proof's signature did not verify under any of the 1 held key(s)");
+    TT_ASSERT_REFUSED_AT(verify_with_signature_segment("AA=="), TAMGA_ERR_SIGNATURE_INVALID,
+                         "proof's signature did not verify under any of the 1 held key(s)");
+    TT_ASSERT_REFUSED_AT(verify_with_signature_segment("AAAA"), TAMGA_ERR_SIGNATURE_INVALID,
+                         "proof's signature did not verify under any of the 1 held key(s)");
 }
 
 TT_TEST(offline_proof_v3_refuses_a_negative_clock_and_a_cut_struct_and_clears_its_output) {
@@ -298,6 +346,7 @@ int main(void) {
     TT_RUN(offline_proof_v3_binds_the_dataset_and_the_machine);
     TT_RUN(offline_proof_v3_treats_signed_fields_as_untrusted_shape);
     TT_RUN(offline_proof_v3_is_bound_to_its_prefix_version_key_and_context);
+    TT_RUN(offline_proof_v3_gives_one_refusal_for_every_bad_signature_segment);
     TT_RUN(offline_proof_v3_refuses_a_negative_clock_and_a_cut_struct_and_clears_its_output);
     TT_RUN(offline_proof_v3_payload_json_is_strict);
     return TT_SUMMARY();

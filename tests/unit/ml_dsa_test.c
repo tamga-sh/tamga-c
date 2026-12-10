@@ -102,6 +102,25 @@ TT_TEST(decoding_a_key_reports_base64_and_length_separately) {
     tamga_string_free(raw_key_b64);
 }
 
+TT_TEST(a_public_key_must_carry_its_padding) {
+    unsigned char out[TAMGA_ML_DSA_87_SPKI_LEN];
+    char *padded;
+    size_t len;
+
+    TT_ASSERT(load_hardening_key("public_key_b64"));
+    padded = tamga_base64_encode_alloc(g_spki, sizeof(g_spki));
+    TT_ASSERT_NOT_NULL(padded);
+    len = strlen(padded);
+    /* 2614 bytes is 3n+1, so the server's encoding ends in "==". */
+    TT_ASSERT(len >= 2u && padded[len - 1u] == '=' && padded[len - 2u] == '=');
+    TT_ASSERT_EQ_INT(tamga_ml_dsa_decode_public_key(padded, len, out), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_ml_dsa_decode_public_key(padded, len - 2u, out),
+                     TAMGA_ERR_INVALID_BASE64);
+    TT_ASSERT_EQ_INT(tamga_ml_dsa_decode_public_key(padded, len - 1u, out),
+                     TAMGA_ERR_INVALID_BASE64);
+    tamga_string_free(padded);
+}
+
 /* Each fixture set states the kid of its key; the rule is reproduced for all. */
 TT_TEST(the_key_id_is_sha384_over_the_spki_der_truncated_to_eight_bytes) {
     static const struct {
@@ -194,20 +213,25 @@ TT_TEST(a_genuine_signature_verifies_only_under_its_own_context) {
     TT_ASSERT(load_proof("proof_valid.txt", &proof));
     TT_ASSERT_EQ_SIZE(proof.signature_len, TAMGA_ML_DSA_87_SIG_LEN);
 
-    TT_ASSERT(tamga_ml_dsa_87_verify(g_spki, sizeof(g_spki), TAMGA_SIGNING_CONTEXT_OFFLINE_PROOF,
-                                     (const unsigned char *)proof.message, proof.message_len,
-                                     proof.signature, proof.signature_len));
-    TT_ASSERT_FALSE(tamga_ml_dsa_87_verify(g_spki, sizeof(g_spki),
-                                           TAMGA_SIGNING_CONTEXT_LICENSE_FILE,
-                                           (const unsigned char *)proof.message, proof.message_len,
-                                           proof.signature, proof.signature_len));
-    TT_ASSERT_FALSE(tamga_ml_dsa_87_verify(g_spki, sizeof(g_spki),
-                                           TAMGA_SIGNING_CONTEXT_VALIDATION_RESPONSE,
-                                           (const unsigned char *)proof.message, proof.message_len,
-                                           proof.signature, proof.signature_len));
-    TT_ASSERT_FALSE(tamga_ml_dsa_87_verify(g_spki, sizeof(g_spki), (TamgaSigningContext)99,
-                                           (const unsigned char *)proof.message, proof.message_len,
-                                           proof.signature, proof.signature_len));
+    TT_ASSERT_EQ_INT(tamga_ml_dsa_87_verify(g_spki, sizeof(g_spki),
+                                            TAMGA_SIGNING_CONTEXT_OFFLINE_PROOF,
+                                            (const unsigned char *)proof.message, proof.message_len,
+                                            proof.signature, proof.signature_len),
+                     TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_ml_dsa_87_verify(g_spki, sizeof(g_spki),
+                                            TAMGA_SIGNING_CONTEXT_LICENSE_FILE,
+                                            (const unsigned char *)proof.message, proof.message_len,
+                                            proof.signature, proof.signature_len),
+                     TAMGA_ERR_SIGNATURE_INVALID);
+    TT_ASSERT_EQ_INT(tamga_ml_dsa_87_verify(g_spki, sizeof(g_spki),
+                                            TAMGA_SIGNING_CONTEXT_VALIDATION_RESPONSE,
+                                            (const unsigned char *)proof.message, proof.message_len,
+                                            proof.signature, proof.signature_len),
+                     TAMGA_ERR_SIGNATURE_INVALID);
+    TT_ASSERT_EQ_INT(tamga_ml_dsa_87_verify(g_spki, sizeof(g_spki), (TamgaSigningContext)99,
+                                            (const unsigned char *)proof.message, proof.message_len,
+                                            proof.signature, proof.signature_len),
+                     TAMGA_ERR_SIGNATURE_INVALID);
     tamga_free(proof.signature);
 }
 
@@ -220,51 +244,62 @@ TT_TEST(a_signature_of_any_other_length_or_over_other_bytes_is_refused) {
 
     /* The vendored verifier takes no length; the wrapper is what refuses a
      * short or long one before it can be read past. */
-    TT_ASSERT_FALSE(tamga_ml_dsa_87_verify(g_spki, sizeof(g_spki),
-                                           TAMGA_SIGNING_CONTEXT_OFFLINE_PROOF,
-                                           (const unsigned char *)proof.message, proof.message_len,
-                                           proof.signature, proof.signature_len - 1u));
+    TT_ASSERT_EQ_INT(tamga_ml_dsa_87_verify(g_spki, sizeof(g_spki),
+                                            TAMGA_SIGNING_CONTEXT_OFFLINE_PROOF,
+                                            (const unsigned char *)proof.message, proof.message_len,
+                                            proof.signature, proof.signature_len - 1u),
+                     TAMGA_ERR_SIGNATURE_INVALID);
     longer = (unsigned char *)tamga_malloc(proof.signature_len + 1u);
     TT_ASSERT_NOT_NULL(longer);
     memcpy(longer, proof.signature, proof.signature_len);
     longer[proof.signature_len] = 0u;
-    TT_ASSERT_FALSE(tamga_ml_dsa_87_verify(
-        g_spki, sizeof(g_spki), TAMGA_SIGNING_CONTEXT_OFFLINE_PROOF,
-        (const unsigned char *)proof.message, proof.message_len, longer, proof.signature_len + 1u));
+    TT_ASSERT_EQ_INT(tamga_ml_dsa_87_verify(g_spki, sizeof(g_spki),
+                                            TAMGA_SIGNING_CONTEXT_OFFLINE_PROOF,
+                                            (const unsigned char *)proof.message, proof.message_len,
+                                            longer, proof.signature_len + 1u),
+                     TAMGA_ERR_SIGNATURE_INVALID);
     tamga_free(longer);
 
     /* One message byte short, and one signature bit flipped. */
-    TT_ASSERT_FALSE(
+    TT_ASSERT_EQ_INT(
         tamga_ml_dsa_87_verify(g_spki, sizeof(g_spki), TAMGA_SIGNING_CONTEXT_OFFLINE_PROOF,
                                (const unsigned char *)proof.message, proof.message_len - 1u,
-                               proof.signature, proof.signature_len));
+                               proof.signature, proof.signature_len),
+        TAMGA_ERR_SIGNATURE_INVALID);
     proof.signature[100] ^= 0x01u;
-    TT_ASSERT_FALSE(tamga_ml_dsa_87_verify(g_spki, sizeof(g_spki),
-                                           TAMGA_SIGNING_CONTEXT_OFFLINE_PROOF,
-                                           (const unsigned char *)proof.message, proof.message_len,
-                                           proof.signature, proof.signature_len));
+    TT_ASSERT_EQ_INT(tamga_ml_dsa_87_verify(g_spki, sizeof(g_spki),
+                                            TAMGA_SIGNING_CONTEXT_OFFLINE_PROOF,
+                                            (const unsigned char *)proof.message, proof.message_len,
+                                            proof.signature, proof.signature_len),
+                     TAMGA_ERR_SIGNATURE_INVALID);
     proof.signature[100] ^= 0x01u;
 
     /* Another key, an invalid SPKI, and missing inputs. */
     TT_ASSERT(load_hardening_key("other_public_key_b64"));
-    TT_ASSERT_FALSE(tamga_ml_dsa_87_verify(g_spki, sizeof(g_spki),
-                                           TAMGA_SIGNING_CONTEXT_OFFLINE_PROOF,
-                                           (const unsigned char *)proof.message, proof.message_len,
-                                           proof.signature, proof.signature_len));
-    TT_ASSERT_FALSE(tamga_ml_dsa_87_verify(g_spki, sizeof(g_spki) - 1u,
-                                           TAMGA_SIGNING_CONTEXT_OFFLINE_PROOF,
-                                           (const unsigned char *)proof.message, proof.message_len,
-                                           proof.signature, proof.signature_len));
-    TT_ASSERT_FALSE(tamga_ml_dsa_87_verify(NULL, sizeof(g_spki),
-                                           TAMGA_SIGNING_CONTEXT_OFFLINE_PROOF,
-                                           (const unsigned char *)proof.message, proof.message_len,
-                                           proof.signature, proof.signature_len));
-    TT_ASSERT_FALSE(
+    TT_ASSERT_EQ_INT(tamga_ml_dsa_87_verify(g_spki, sizeof(g_spki),
+                                            TAMGA_SIGNING_CONTEXT_OFFLINE_PROOF,
+                                            (const unsigned char *)proof.message, proof.message_len,
+                                            proof.signature, proof.signature_len),
+                     TAMGA_ERR_SIGNATURE_INVALID);
+    TT_ASSERT_EQ_INT(tamga_ml_dsa_87_verify(g_spki, sizeof(g_spki) - 1u,
+                                            TAMGA_SIGNING_CONTEXT_OFFLINE_PROOF,
+                                            (const unsigned char *)proof.message, proof.message_len,
+                                            proof.signature, proof.signature_len),
+                     TAMGA_ERR_SIGNATURE_INVALID);
+    TT_ASSERT_EQ_INT(tamga_ml_dsa_87_verify(NULL, sizeof(g_spki),
+                                            TAMGA_SIGNING_CONTEXT_OFFLINE_PROOF,
+                                            (const unsigned char *)proof.message, proof.message_len,
+                                            proof.signature, proof.signature_len),
+                     TAMGA_ERR_SIGNATURE_INVALID);
+    TT_ASSERT_EQ_INT(
         tamga_ml_dsa_87_verify(g_spki, sizeof(g_spki), TAMGA_SIGNING_CONTEXT_OFFLINE_PROOF, NULL,
-                               proof.message_len, proof.signature, proof.signature_len));
-    TT_ASSERT_FALSE(tamga_ml_dsa_87_verify(
-        g_spki, sizeof(g_spki), TAMGA_SIGNING_CONTEXT_OFFLINE_PROOF,
-        (const unsigned char *)proof.message, proof.message_len, NULL, proof.signature_len));
+                               proof.message_len, proof.signature, proof.signature_len),
+        TAMGA_ERR_SIGNATURE_INVALID);
+    TT_ASSERT_EQ_INT(tamga_ml_dsa_87_verify(g_spki, sizeof(g_spki),
+                                            TAMGA_SIGNING_CONTEXT_OFFLINE_PROOF,
+                                            (const unsigned char *)proof.message, proof.message_len,
+                                            NULL, proof.signature_len),
+                     TAMGA_ERR_SIGNATURE_INVALID);
     tamga_free(proof.signature);
 }
 
@@ -273,6 +308,7 @@ int main(void) {
     TT_RUN(the_context_strings_are_exact_and_unterminated);
     TT_RUN(an_spki_is_its_prefix_and_its_length_and_nothing_else);
     TT_RUN(decoding_a_key_reports_base64_and_length_separately);
+    TT_RUN(a_public_key_must_carry_its_padding);
     TT_RUN(the_key_id_is_sha384_over_the_spki_der_truncated_to_eight_bytes);
     TT_RUN(the_key_id_is_never_over_the_base64_text_or_the_raw_key);
     TT_RUN(a_genuine_signature_verifies_only_under_its_own_context);
