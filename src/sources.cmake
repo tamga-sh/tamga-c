@@ -41,18 +41,11 @@ set(TAMGA_SOURCES
     src/crypto/aes.c
     src/crypto/gcm.c
 
-    # --- crypto: Ed25519 ----------------------------------------------
-    src/crypto/fe25519.c
-    src/crypto/ed25519.c
-
-    # --- crypto: RSA ---------------------------------------------------
-    src/crypto/bn.c
-    src/crypto/der.c
-    src/crypto/rsa.c
-
-    # --- crypto: ECDSA P-256 -------------------------------------------
-    src/crypto/p256.c
-    src/crypto/ecdsa.c
+    # --- crypto: ML-DSA-87 signature verification ---------------------
+    # The vendored mldsa-native, compiled verify-only. See
+    # third_party/mldsa-native/README.md for its provenance.
+    src/crypto/ml_dsa.c
+    third_party/mldsa-native/tamga_mldsa.c
 
     # --- offline verification ------------------------------------------
     src/checkout/pem.c
@@ -87,3 +80,8 @@ if(TAMGA_HARDWARE_FINGERPRINT)
 endif()
 
 list(TRANSFORM TAMGA_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+
+# mldsa-native finds its configuration header through the include path from
+# two different directories, so every target that compiles TAMGA_SOURCES adds
+# this one privately.
+set(TAMGA_MLDSA_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mldsa-native/mldsa")

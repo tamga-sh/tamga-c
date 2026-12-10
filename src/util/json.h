@@ -59,6 +59,16 @@ void tamga_json_free(TamgaJson *value);
  */
 TAMGA_NODISCARD TamgaJson *tamga_json_parse(const char *text, size_t len, const char **error_out);
 
+/**
+ * As tamga_json_parse(), but a key repeated within any one object is a parse
+ * failure instead of being collapsed. For documents whose exact member set is
+ * part of what is verified -- the signed validation envelope -- where a second
+ * spelling of a key would let a relay smuggle an unsigned value in beside a
+ * genuine one.
+ */
+TAMGA_NODISCARD TamgaJson *tamga_json_parse_unique(const char *text, size_t len,
+                                                   const char **error_out);
+
 /* --- inspection ------------------------------------------------------- */
 
 TamgaJsonType tamga_json_type(const TamgaJson *value);

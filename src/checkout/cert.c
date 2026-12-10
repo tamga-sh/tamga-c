@@ -55,7 +55,7 @@ TamgaErrorCode tamga_cert_parse(const char *body, size_t body_len, TamgaCert *ou
                                "the certificate body is not valid base64");
     }
 
-    root = tamga_json_parse((const char *)decoded, decoded_len, &parse_error);
+    root = tamga_json_parse_unique((const char *)decoded, decoded_len, &parse_error);
     tamga_secure_free(decoded, decoded_len);
     if (root == NULL) {
         if (tamga_json_error_is_out_of_memory(parse_error)) {

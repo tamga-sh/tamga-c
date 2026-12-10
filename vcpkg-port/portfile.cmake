@@ -1,7 +1,9 @@
 # tamga-c vcpkg portfile.
 #
 # Nothing here fetches a toolchain or a runtime dependency: as of v1.3 the
-# library is plain C with no package dependencies. The optional `http` feature
+# library is plain C with no package dependencies. Its ML-DSA-87 verifier is
+# vendored source (third_party/mldsa-native), so its licence ships alongside
+# the SDK's own. The optional `http` feature
 # pulls in libcurl on non-Windows platforms, and nothing at all on Windows,
 # where the transport is WinHTTP -- an operating-system component.
 #
@@ -40,4 +42,5 @@ vcpkg_copy_pdbs()
 
 file(REMOVE_RECURSE "${CURRENT_PACKAGES_DIR}/debug/include")
 
-vcpkg_install_copyright(FILE_LIST "${SOURCE_PATH}/LICENSE")
+vcpkg_install_copyright(FILE_LIST "${SOURCE_PATH}/LICENSE"
+                        "${SOURCE_PATH}/third_party/mldsa-native/LICENSE")

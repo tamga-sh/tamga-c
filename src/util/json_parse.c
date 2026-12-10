@@ -11,6 +11,7 @@
 #include "util/json.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -29,6 +30,7 @@ typedef struct TamgaJsonParser {
     size_t pos;
     unsigned int depth;
     const char *error;
+    bool reject_duplicates;
 } TamgaJsonParser;
 
 static TamgaJson *tamga_json_parse_value(TamgaJsonParser *p);
@@ -379,6 +381,12 @@ static TamgaJson *tamga_json_parse_number(TamgaJsonParser *p) {
             tamga_json_fail(p, "malformed number");
             return NULL;
         }
+        /* strtod turns a literal past the double range (1e400) into infinity,
+         * a value JSON cannot express and no comparison treats sanely. */
+        if (!isfinite(parsed)) {
+            tamga_json_fail(p, "number is out of range");
+            return NULL;
+        }
         return tamga_json_new_double(parsed);
     }
 }
@@ -497,9 +505,18 @@ static TamgaJson *tamga_json_parse_object(TamgaJsonParser *p) {
             continue;
         }
         if (tamga_json_peek(p) == '}') {
+            size_t members = tamga_json_object_len(object);
+
             p->pos++;
             if (!tamga_json_object_dedupe(object)) {
                 tamga_json_fail(p, TAMGA_JSON_ERROR_OUT_OF_MEMORY);
+                tamga_json_free(object);
+                return NULL;
+            }
+            /* Dedupe only ever shrinks an object, so a smaller count after it
+             * means a key was repeated. */
+            if (p->reject_duplicates && tamga_json_object_len(object) != members) {
+                tamga_json_fail(p, "duplicate key in object");
                 tamga_json_free(object);
                 return NULL;
             }
@@ -587,7 +604,8 @@ static TamgaJson *tamga_json_parse_value(TamgaJsonParser *p) {
     return value;
 }
 
-TamgaJson *tamga_json_parse(const char *text, size_t len, const char **error_out) {
+static TamgaJson *tamga_json_parse_with(const char *text, size_t len, const char **error_out,
+                                        bool reject_duplicates) {
     TamgaJsonParser parser;
     TamgaJson *value;
 
@@ -612,6 +630,7 @@ TamgaJson *tamga_json_parse(const char *text, size_t len, const char **error_out
     parser.pos = 0u;
     parser.depth = 0u;
     parser.error = NULL;
+    parser.reject_duplicates = reject_duplicates;
 
     value = tamga_json_parse_value(&parser);
     if (value == NULL) {
@@ -630,4 +649,12 @@ TamgaJson *tamga_json_parse(const char *text, size_t len, const char **error_out
         return NULL;
     }
     return value;
+}
+
+TamgaJson *tamga_json_parse(const char *text, size_t len, const char **error_out) {
+    return tamga_json_parse_with(text, len, error_out, false);
+}
+
+TamgaJson *tamga_json_parse_unique(const char *text, size_t len, const char **error_out) {
+    return tamga_json_parse_with(text, len, error_out, true);
 }

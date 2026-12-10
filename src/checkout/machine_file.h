@@ -4,11 +4,11 @@
  * Same envelope and inner structure as the licence file, with three
  * differences that matter:
  *
- *   - the signature scheme comes from the LICENCE's scheme field, supplied by
- *     the caller, not from the file's own alg string. The file cannot
- *     disambiguate RSA_2048_PKCS1_SIGN from RSA_2048_JWT_RS256 (both map to
- *     the same alg suffix server-side), and letting untrusted input pick a
- *     cryptographic primitive is algorithm confusion regardless;
+ *   - the signature is ML-DSA-87 under its own context string,
+ *     "tamga/machine-file/v1". The caller called the machine-file verifier,
+ *     which is what picks that context; the PEM label must be exactly
+ *     "MACHINE FILE" and any other label is refused before the signature is
+ *     looked at, so a genuine licence file cannot be presented here;
  *   - the encryption key is derived with a different HKDF salt and binds the
  *     machine fingerprint, so decrypting needs both the licence key and the
  *     target machine's identity;
@@ -16,11 +16,10 @@
  *     each base64-encoded SEPARATELY -- rather than one base64 blob of
  *     nonce||ciphertext||tag. See tamga_machine_open_encrypted().
  *
- * ⚠️ Format v2 only. `alg` is "<encoding>+<signing suffix>+v2", and a file
- * without the "+v2" marker is refused with no fallback: a v1 payload carried
- * no signed `exp` (so a time-limited file was cryptographically valid
- * forever) and derived its AES key by zero-padding the licence key instead of
- * running HKDF.
+ * `alg` is exactly "base64+ml-dsa-87" or "aes-256-gcm+ml-dsa-87". It is not
+ * signed, so it is pinned rather than trusted, and it never selects anything.
+ * The caller's licence scheme must be ML_DSA_87_SIGN (or NONE, which is what a
+ * licence with no scheme set means); every other scheme is refused.
  *
  * ⚠️ The signature covers `enc`'s base64 STRING -- the ASCII bytes of the
  * encoded text itself -- and NOT the bytes that string decodes to.
@@ -48,8 +47,8 @@ TAMGA_NODISCARD bool tamga_machine_file_ttl_is_valid(int64_t ttl_seconds);
 
 /**
  * The full verification, with the caller's options (already resolved with
- * tamga_verify_options_resolve()). Exactly one of `pubkey` and `keys` is
- * non-NULL; `keys` is for Ed25519 only.
+ * tamga_verify_options_resolve()). Exactly one of `pubkey` (an SPKI DER of
+ * `pubkey_len` bytes) and `keys` is non-NULL.
  *
  * On success `*out_payload` owns the WHOLE signed document, `{data, meta}`
  * (tamga_json_free()). It is also filled alongside TAMGA_ERR_EXPIRED, a

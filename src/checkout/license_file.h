@@ -7,17 +7,16 @@
  *     <base64 of {"enc": "<base64>", "sig": "<base64>", "alg": "<algorithm>"}>
  *     -----END LICENSE FILE-----
  *
- * `alg` is exactly "base64+ed25519+v2" (plain) or "aes-256-gcm+ed25519+v2"
- * (encrypted). Licence-file checkout is Ed25519-only, independent of the
- * licence's own scheme field.
+ * `alg` is exactly "base64+ml-dsa-87" (plain) or "aes-256-gcm+ml-dsa-87"
+ * (encrypted), matched in full; any other string is refused, with no
+ * fallback to an older format. `alg` is not signed, so it is pinned here
+ * rather than trusted.
  *
- * ⚠️ Format v2 only, and there is no v1 fallback. In v1 the ttl and expiry a
- * caller asked for lived in the JSON envelope *around* the certificate,
- * outside the signature -- so a 24-hour trial file was cryptographically
- * valid forever, since the client holds the file and can edit anything the
- * signature does not cover. v2 moves the claims inside the signed bytes.
- * Accepting both formats would hand that back, so a file whose alg does not
- * end in "+v2" is refused.
+ * The signature is ML-DSA-87 under the context string "tamga/license-file/v1".
+ * That context is chosen because the caller called the licence-file verifier,
+ * and only for that reason: the PEM label is required to be exactly
+ * "LICENSE FILE" and a file with any other label is refused before its
+ * signature is looked at, so a genuine machine file cannot be presented here.
  *
  * ⚠️ The signature covers `enc`'s base64 STRING -- the ASCII bytes of the
  * encoded text itself -- and NOT the bytes that string decodes to. This is
@@ -37,7 +36,8 @@
 #include "util/json.h"
 
 /**
- * Verifies a `.lic` file and yields the embedded licence resource.
+ * Verifies a `.lic` file under one ML-DSA-87 public key (its SPKI DER) and
+ * yields the embedded licence resource.
  *
  * `license_key` is required only for the encrypted variant. `now_unix` is the
  * current time to check the signed `exp` claim against; a caller holding a
@@ -47,23 +47,15 @@
  * On success `*out_resource` owns the decoded licence resource and is
  * released with tamga_json_free().
  */
-TAMGA_NODISCARD TamgaErrorCode tamga_license_file_verify_at(const char *pem, size_t pem_len,
-                                                            const unsigned char ed25519_pubkey[32],
-                                                            const char *license_key,
-                                                            int64_t now_unix,
-                                                            TamgaJson **out_resource,
-                                                            TamgaFileClaims *out_claims);
+TAMGA_NODISCARD TamgaErrorCode
+tamga_license_file_verify_at(const char *pem, size_t pem_len, const unsigned char *public_key,
+                             size_t public_key_len, const char *license_key, int64_t now_unix,
+                             TamgaJson **out_resource, TamgaFileClaims *out_claims);
 
 /**
- * As tamga_license_file_verify_at(), choosing the public key by the file's own
- * signed `kid` claim from a set the caller already trusts.
- *
- * ⚠️ The ORDER of the two steps differs, and that is the whole of the
- * difference. Selecting a key needs the `kid`, and the `kid` lives inside
- * `enc`, so `enc` is decoded -- and, when encrypted, decrypted -- before the
- * signature is checked. Nothing from those bytes is trusted: the only value
- * taken from them is the `kid`, and it can select from `keys` but never add to
- * it. See checkout/key_set.h for why that is the rule that makes this sound.
+ * As tamga_license_file_verify_at(), against every key in a set the caller
+ * already trusts. The `kid` the file names only labels a failure; see
+ * checkout/key_set.h.
  */
 TAMGA_NODISCARD TamgaErrorCode tamga_license_file_verify_at_with_key_set(
     const char *pem, size_t pem_len, const TamgaSigningKeySet *keys, const char *license_key,
@@ -71,8 +63,8 @@ TAMGA_NODISCARD TamgaErrorCode tamga_license_file_verify_at_with_key_set(
 
 /**
  * The full verification, with the caller's options (already resolved with
- * tamga_verify_options_resolve()). Exactly one of `ed25519_pubkey` and `keys`
- * is non-NULL.
+ * tamga_verify_options_resolve()). Exactly one of `public_key` (an SPKI DER of
+ * `public_key_len` bytes) and `keys` is non-NULL.
  *
  * On success `*out_payload` owns the WHOLE signed document, `{data, meta}`, and
  * is released with tamga_json_free(). It is ALSO filled -- alongside the error
@@ -82,7 +74,7 @@ TAMGA_NODISCARD TamgaErrorCode tamga_license_file_verify_at_with_key_set(
  * signed `policy_id` and `product_id`.
  */
 TAMGA_NODISCARD TamgaErrorCode tamga_license_file_verify_full(
-    const char *pem, size_t pem_len, const unsigned char *ed25519_pubkey,
+    const char *pem, size_t pem_len, const unsigned char *public_key, size_t public_key_len,
     const TamgaSigningKeySet *keys, const char *license_key, bool strict,
     const TamgaVerifyOptions *options, TamgaJson **out_payload, TamgaFileClaims *out_claims);
 

@@ -8,9 +8,9 @@
 #include "checkout/pem.h"
 #include "checkout/verify_options.h"
 #include "crypto/ct.h"
-#include "crypto/ed25519.h"
 #include "crypto/gcm.h"
 #include "crypto/hkdf.h"
+#include "crypto/ml_dsa.h"
 #include "tamga_error.h"
 #include "tamga_mem.h"
 #include "util/base64.h"
@@ -19,11 +19,13 @@
 static const char TAMGA_LICENSE_PEM_BEGIN[] = "-----BEGIN LICENSE FILE-----";
 static const char TAMGA_LICENSE_PEM_END[] = "-----END LICENSE FILE-----";
 
-static const char TAMGA_ALG_PLAIN[] = "base64+ed25519+v2";
-static const char TAMGA_ALG_ENCRYPTED[] = "aes-256-gcm+ed25519+v2";
+static const char TAMGA_ALG_PLAIN[] = "base64+ml-dsa-87";
+static const char TAMGA_ALG_ENCRYPTED[] = "aes-256-gcm+ml-dsa-87";
 
 /* Unwraps the PEM envelope, parses the inner certificate and settles which of
- * the two legal algorithms it declares. */
+ * the two legal algorithms it declares. The label must be LICENSE FILE: a file
+ * of any other kind never reaches the signature check, so the licence-file
+ * context string is only ever applied to something that claims to be one. */
 static TamgaErrorCode tamga_license_open(const char *pem, size_t pem_len, TamgaCert *out_cert,
                                          bool *out_encrypted) {
     TamgaErrorCode status;
@@ -43,7 +45,7 @@ static TamgaErrorCode tamga_license_open(const char *pem, size_t pem_len, TamgaC
     }
 
     /* Exactly two algorithm strings are legal, matched in full and by length.
-     * A prefix or substring match would let "base64+ed25519+v2+anything"
+     * A prefix or substring match would let "base64+ml-dsa-87+anything"
      * through, and a strcmp would let an interior NUL do the same. */
     if (tamga_cert_alg_equals(out_cert, TAMGA_ALG_PLAIN, sizeof(TAMGA_ALG_PLAIN) - 1u)) {
         *out_encrypted = false;
@@ -55,11 +57,11 @@ static TamgaErrorCode tamga_license_open(const char *pem, size_t pem_len, TamgaC
     }
     tamga_cert_free(out_cert);
     return tamga_error_set(TAMGA_ERR_UNSUPPORTED_SCHEME,
-                           "unsupported licence-file algorithm; only offline format v2 "
-                           "is accepted, and there is no v1 fallback");
+                           "unsupported licence-file algorithm; only base64+ml-dsa-87 and "
+                           "aes-256-gcm+ml-dsa-87 are accepted");
 }
 
-/* Decodes the signature field and checks it is the length Ed25519 requires. */
+/* Decodes the signature field and checks it is the length ML-DSA-87 requires. */
 static TamgaErrorCode tamga_license_decode_signature(const TamgaCert *cert,
                                                      unsigned char **out_signature) {
     size_t signature_len = 0u;
@@ -74,7 +76,7 @@ static TamgaErrorCode tamga_license_decode_signature(const TamgaCert *cert,
         }
         return tamga_error_set(TAMGA_ERR_INVALID_BASE64, "the signature field is not valid base64");
     }
-    if (signature_len != TAMGA_ED25519_SIG_LEN) {
+    if (signature_len != TAMGA_ML_DSA_87_SIG_LEN) {
         tamga_free(signature);
         return tamga_error_set(TAMGA_ERR_SIGNATURE_INVALID, "signature is not the expected length");
     }
@@ -176,7 +178,7 @@ static TamgaErrorCode tamga_license_parse_payload(const unsigned char *plaintext
                                                   TamgaJson **out_payload) {
     const char *parse_error = NULL;
 
-    *out_payload = tamga_json_parse((const char *)plaintext, len, &parse_error);
+    *out_payload = tamga_json_parse_unique((const char *)plaintext, len, &parse_error);
     if (*out_payload != NULL) {
         return TAMGA_OK;
     }
@@ -356,8 +358,8 @@ static TamgaErrorCode tamga_license_finish(TamgaJson *payload, bool encrypted,
 
     /*
      * The signature proves the file is authentic. It does not prove it is
-     * still valid -- that is what these checks are, and skipping them is
-     * exactly what made v1 files permanent. The machine-file path runs the
+     * still valid -- that is what these checks are, and skipping them would
+     * make a time-limited file permanent. The machine-file path runs the
      * same helper, so the two grace periods cannot drift apart. Only from here
      * on may an error hand the verified licence back.
      */
@@ -395,27 +397,23 @@ static TamgaErrorCode tamga_license_finish(TamgaJson *payload, bool encrypted,
 }
 
 /*
- * The shared body of every entry point. Exactly one of `ed25519_pubkey` and
- * `keys` is non-NULL, and on BOTH the signature is checked before a byte of
+ * The shared body of every entry point. Exactly one of `public_key` and `keys`
+ * is non-NULL, and on BOTH the signature is checked before a byte of
  * `enc` is decoded.
  *
  * With a single key that is the order the format is designed for. With a key
  * set, every held key is tried against the signature over enc's base64
- * STRING (tamga_key_set_find_verifier()); the `kid` the payload names is read
- * only when none verifies, and only to label the failure
- * (tamga_key_set_label_failure()). So the JSON parser and the cipher see
- * attacker-chosen bytes on exactly one path -- a signature that has already
- * failed -- and nothing they produce is trusted: the one value read is the
- * `kid`, and it can only choose a LABEL, never a key. That parser is fuzzed,
- * depth-capped and length-capped for the same reason as before.
+ * STRING (tamga_key_set_find_verifier()). When none verifies, nothing is
+ * decoded -- not even the `kid` -- and the refusal names the held kids
+ * (tamga_key_set_refuse()). So the JSON parser and the cipher only ever see
+ * bytes a trusted key has signed.
  *
  * `options` is already resolved (see tamga_verify_options_resolve()).
  */
-static TamgaErrorCode
-tamga_license_file_verify_core(const char *pem, size_t pem_len, const unsigned char *ed25519_pubkey,
-                               const TamgaSigningKeySet *keys, const char *license_key, bool strict,
-                               const TamgaVerifyOptions *options, TamgaJson **out_payload,
-                               TamgaFileClaims *out_claims) {
+static TamgaErrorCode tamga_license_file_verify_core(
+    const char *pem, size_t pem_len, const unsigned char *public_key, size_t public_key_len,
+    const TamgaSigningKeySet *keys, const char *license_key, bool strict,
+    const TamgaVerifyOptions *options, TamgaJson **out_payload, TamgaFileClaims *out_claims) {
     TamgaErrorCode status;
     TamgaCert cert;
     bool encrypted = false;
@@ -426,10 +424,15 @@ tamga_license_file_verify_core(const char *pem, size_t pem_len, const unsigned c
     TamgaJson *payload = NULL;
     bool verified;
 
-    if (pem == NULL || out_payload == NULL || (ed25519_pubkey == NULL && keys == NULL)) {
+    if (pem == NULL || out_payload == NULL || (public_key == NULL && keys == NULL)) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "a required argument was null");
     }
     *out_payload = NULL;
+    if (keys == NULL && !tamga_ml_dsa_spki_is_valid(public_key, public_key_len)) {
+        return tamga_error_set(TAMGA_ERR_LENGTH_INVALID,
+                               "the public key is not an ML-DSA-87 SubjectPublicKeyInfo (2614 "
+                               "bytes of DER)");
+    }
 
     status = tamga_license_open(pem, pem_len, &cert, &encrypted);
     if (status != TAMGA_OK) {
@@ -448,31 +451,33 @@ tamga_license_file_verify_core(const char *pem, size_t pem_len, const unsigned c
      * with this format and fails against every real server-issued file.
      */
     if (keys != NULL) {
-        verified = tamga_key_set_find_verifier(keys, (const unsigned char *)cert.enc, cert.enc_len,
-                                               signature, TAMGA_ED25519_SIG_LEN, NULL);
+        verified = tamga_key_set_find_verifier(keys, TAMGA_SIGNING_CONTEXT_LICENSE_FILE,
+                                               (const unsigned char *)cert.enc, cert.enc_len,
+                                               signature, TAMGA_ML_DSA_87_SIG_LEN);
     } else {
-        verified = tamga_ed25519_verify(ed25519_pubkey, (const unsigned char *)cert.enc,
-                                        cert.enc_len, signature);
+        verified = tamga_ml_dsa_87_verify(
+            public_key, public_key_len, TAMGA_SIGNING_CONTEXT_LICENSE_FILE,
+            (const unsigned char *)cert.enc, cert.enc_len, signature, TAMGA_ML_DSA_87_SIG_LEN);
     }
     tamga_free(signature);
 
-    if (!verified && keys == NULL) {
-        /* Single key: nothing parses bytes an attacker chose. */
+    if (!verified) {
+        /* Nothing parses bytes an attacker chose: not even the kid. */
         tamga_cert_free(&cert);
-        return tamga_error_set(TAMGA_ERR_SIGNATURE_INVALID,
-                               "licence-file signature did not verify");
+        return (keys != NULL) ? tamga_key_set_refuse(keys, "licence-file")
+                              : tamga_error_set(TAMGA_ERR_SIGNATURE_INVALID,
+                                                "licence-file signature did not verify");
     }
     /* After the signature, before a byte of enc is decoded: a plain file the
      * caller refuses is never opened. */
-    if (verified && options->require_encrypted && !encrypted) {
+    if (options->require_encrypted && !encrypted) {
         tamga_cert_free(&cert);
         return tamga_error_set(TAMGA_ERR_ENCRYPTION_REQUIRED,
                                "this licence file is not encrypted, and the caller requires "
                                "an encrypted one");
     }
 
-    /* Decoded only now: with the signature behind it, or -- on a key-set
-     * failure -- solely so the kid can label the failure. */
+    /* Decoded only now, with the signature behind it. */
     status = tamga_license_decode_payload(&cert, encrypted, license_key, &plaintext, &plaintext_len,
                                           &plaintext_capacity);
     if (status == TAMGA_OK) {
@@ -484,11 +489,6 @@ tamga_license_file_verify_core(const char *pem, size_t pem_len, const unsigned c
     }
     tamga_cert_free(&cert);
 
-    if (!verified) {
-        /* A key set, and no held key signed this: the payload above was
-         * opened only so its kid can label the failure. */
-        status = tamga_key_set_label_failure(keys, status, payload);
-    }
     if (status != TAMGA_OK) {
         tamga_json_free(payload);
         return status;
@@ -497,26 +497,24 @@ tamga_license_file_verify_core(const char *pem, size_t pem_len, const unsigned c
                                 out_claims);
 }
 
-TamgaErrorCode
-tamga_license_file_verify_full(const char *pem, size_t pem_len, const unsigned char *ed25519_pubkey,
-                               const TamgaSigningKeySet *keys, const char *license_key, bool strict,
-                               const TamgaVerifyOptions *options, TamgaJson **out_payload,
-                               TamgaFileClaims *out_claims) {
-    if ((ed25519_pubkey == NULL) == (keys == NULL) || options == NULL) {
+TamgaErrorCode tamga_license_file_verify_full(
+    const char *pem, size_t pem_len, const unsigned char *public_key, size_t public_key_len,
+    const TamgaSigningKeySet *keys, const char *license_key, bool strict,
+    const TamgaVerifyOptions *options, TamgaJson **out_payload, TamgaFileClaims *out_claims) {
+    if ((public_key == NULL) == (keys == NULL) || options == NULL) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT,
                                "exactly one of a public key and a key set is required");
     }
-    return tamga_license_file_verify_core(pem, pem_len, ed25519_pubkey, keys, license_key, strict,
-                                          options, out_payload, out_claims);
+    return tamga_license_file_verify_core(pem, pem_len, public_key, public_key_len, keys,
+                                          license_key, strict, options, out_payload, out_claims);
 }
 
 /* The older entry points hand back the `data` resource alone. */
-static TamgaErrorCode tamga_license_file_resource_only(const char *pem, size_t pem_len,
-                                                       const unsigned char *pubkey,
-                                                       const TamgaSigningKeySet *keys,
-                                                       const char *license_key, int64_t now_unix,
-                                                       TamgaJson **out_resource,
-                                                       TamgaFileClaims *out_claims) {
+static TamgaErrorCode
+tamga_license_file_resource_only(const char *pem, size_t pem_len, const unsigned char *pubkey,
+                                 size_t pubkey_len, const TamgaSigningKeySet *keys,
+                                 const char *license_key, int64_t now_unix,
+                                 TamgaJson **out_resource, TamgaFileClaims *out_claims) {
     TamgaVerifyOptions options;
     TamgaJson *payload = NULL;
     TamgaErrorCode status;
@@ -526,8 +524,8 @@ static TamgaErrorCode tamga_license_file_resource_only(const char *pem, size_t p
     }
     *out_resource = NULL;
     tamga_verify_options_defaults(&options, now_unix);
-    status = tamga_license_file_verify_core(pem, pem_len, pubkey, keys, license_key, false,
-                                            &options, &payload, out_claims);
+    status = tamga_license_file_verify_core(pem, pem_len, pubkey, pubkey_len, keys, license_key,
+                                            false, &options, &payload, out_claims);
     if (status != TAMGA_OK) {
         /* Three verdicts keep the verified payload alive; this entry point has
          * nowhere to hand it, so it is released. */
@@ -543,14 +541,14 @@ static TamgaErrorCode tamga_license_file_resource_only(const char *pem, size_t p
 }
 
 TamgaErrorCode tamga_license_file_verify_at(const char *pem, size_t pem_len,
-                                            const unsigned char ed25519_pubkey[32],
+                                            const unsigned char *public_key, size_t public_key_len,
                                             const char *license_key, int64_t now_unix,
                                             TamgaJson **out_resource, TamgaFileClaims *out_claims) {
-    if (ed25519_pubkey == NULL) {
+    if (public_key == NULL) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "a required argument was null");
     }
-    return tamga_license_file_resource_only(pem, pem_len, ed25519_pubkey, NULL, license_key,
-                                            now_unix, out_resource, out_claims);
+    return tamga_license_file_resource_only(pem, pem_len, public_key, public_key_len, NULL,
+                                            license_key, now_unix, out_resource, out_claims);
 }
 
 TamgaErrorCode tamga_license_file_verify_at_with_key_set(const char *pem, size_t pem_len,
@@ -561,6 +559,6 @@ TamgaErrorCode tamga_license_file_verify_at_with_key_set(const char *pem, size_t
     if (keys == NULL) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "a key set is required");
     }
-    return tamga_license_file_resource_only(pem, pem_len, NULL, keys, license_key, now_unix,
+    return tamga_license_file_resource_only(pem, pem_len, NULL, 0u, keys, license_key, now_unix,
                                             out_resource, out_claims);
 }

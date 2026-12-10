@@ -104,6 +104,24 @@ void tamga_sha512_init(TamgaSha512 *ctx) {
     memset(ctx->block, 0, sizeof(ctx->block));
 }
 
+/* FIPS 180-4 section 5.3.4: the SHA-384 initial hash value. */
+void tamga_sha384_init(TamgaSha512 *ctx) {
+    if (ctx == NULL) {
+        return;
+    }
+    ctx->state[0] = 0xcbbb9d5dc1059ed8ULL;
+    ctx->state[1] = 0x629a292a367cd507ULL;
+    ctx->state[2] = 0x9159015a3070dd17ULL;
+    ctx->state[3] = 0x152fecd8f70e5939ULL;
+    ctx->state[4] = 0x67332667ffc00b31ULL;
+    ctx->state[5] = 0x8eb44a8768581511ULL;
+    ctx->state[6] = 0xdb0c2e0d64f98fa7ULL;
+    ctx->state[7] = 0x47b5481dbefa4fa4ULL;
+    ctx->total_len = 0u;
+    ctx->block_len = 0u;
+    memset(ctx->block, 0, sizeof(ctx->block));
+}
+
 void tamga_sha512_update(TamgaSha512 *ctx, const void *data, size_t len) {
     const unsigned char *bytes = (const unsigned char *)data;
     size_t offset = 0u;
@@ -142,7 +160,10 @@ void tamga_sha512_update(TamgaSha512 *ctx, const void *data, size_t len) {
     }
 }
 
-void tamga_sha512_final(TamgaSha512 *ctx, unsigned char out[TAMGA_SHA512_DIGEST_LEN]) {
+/* Pads, compresses the last block and writes the first `out_len` bytes of the
+ * state. SHA-384 is SHA-512 truncated, so the two differ only in the initial
+ * value and in how much of the final state is written. */
+static void tamga_sha512_finish(TamgaSha512 *ctx, unsigned char *out, size_t out_len) {
     uint64_t bit_len;
     unsigned int i;
 
@@ -167,7 +188,7 @@ void tamga_sha512_final(TamgaSha512 *ctx, unsigned char out[TAMGA_SHA512_DIGEST_
     }
     tamga_sha512_compress(ctx, ctx->block);
 
-    for (i = 0u; i < 8u; i++) {
+    for (i = 0u; i < (unsigned int)(out_len / 8u); i++) {
         unsigned int base = i * 8u;
         unsigned int shift;
         for (shift = 0u; shift < 8u; shift++) {
@@ -178,9 +199,24 @@ void tamga_sha512_final(TamgaSha512 *ctx, unsigned char out[TAMGA_SHA512_DIGEST_
     tamga_secure_zero(ctx, sizeof(*ctx));
 }
 
+void tamga_sha512_final(TamgaSha512 *ctx, unsigned char out[TAMGA_SHA512_DIGEST_LEN]) {
+    tamga_sha512_finish(ctx, out, TAMGA_SHA512_DIGEST_LEN);
+}
+
+void tamga_sha384_final(TamgaSha512 *ctx, unsigned char out[TAMGA_SHA384_DIGEST_LEN]) {
+    tamga_sha512_finish(ctx, out, TAMGA_SHA384_DIGEST_LEN);
+}
+
 void tamga_sha512(const void *data, size_t len, unsigned char out[TAMGA_SHA512_DIGEST_LEN]) {
     TamgaSha512 ctx;
     tamga_sha512_init(&ctx);
     tamga_sha512_update(&ctx, data, len);
     tamga_sha512_final(&ctx, out);
+}
+
+void tamga_sha384(const void *data, size_t len, unsigned char out[TAMGA_SHA384_DIGEST_LEN]) {
+    TamgaSha512 ctx;
+    tamga_sha384_init(&ctx);
+    tamga_sha512_update(&ctx, data, len);
+    tamga_sha384_final(&ctx, out);
 }

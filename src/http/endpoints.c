@@ -2221,7 +2221,7 @@ TamgaErrorCode tamga_client_reset_entitlement_usage(TamgaClient *client, const c
 /* --- signing keys -------------------------------------------------------- */
 
 /*
- * `GET /signing-keys` -- the account's whole Ed25519 key history, retired keys
+ * `GET /signing-keys` -- the account's whole ML-DSA-87 key history, retired keys
  * included, which is the point: a file checked out before a rotation names the
  * key that signed it, and without that key it fails verification with the same
  * error a forged file produces.

@@ -116,9 +116,11 @@ typedef enum TamgaErrorCode {
     /** AES-256-GCM open failed (wrong key/nonce, or tampered ciphertext/tag). */
     TAMGA_ERR_DECRYPTION_FAILED = 5,
     /**
-     * `alg`/`scheme` value not supported by this operation (e.g.
-     * `RSA_2048_JWT_RS256` for machine files, an offline licence file that is
-     * not format v2, or an unrecognized offline-proof version prefix).
+     * `alg`/`scheme` value not supported by this operation: anything but
+     * ML-DSA-87 (`TAMGA_SCHEME_ML_DSA_87_SIGN`, or no scheme), a file whose
+     * `alg` is not one of the two ML-DSA-87 strings, or a call this library no longer
+     * implements because the algorithm it took was retired (see "Upgrading
+     * to ML-DSA-87" in README.md).
      */
     TAMGA_ERR_UNSUPPORTED_SCHEME = 6,
     /** A required pointer argument was null. */
@@ -272,64 +274,29 @@ typedef enum TamgaErrorCode {
     /* --- offline signing-key rotation, added in 1.3.3 --------------------
      *
      * Appended after the limit block, never interleaved with it. All three are
-     * reachable only from tamga_license_file_verify_with_key_set() and
-     * tamga_machine_file_verify_with_key_set(), which did not exist before
-     * 1.3.3 -- so no call a caller already writes can start returning one.
+     * retired with the move to ML-DSA-87 and no longer returned; the values
+     * stay reserved so no other code ever takes them.
      */
 
     /**
-     * The file's signed `kid` claim names a signing key the supplied key set
-     * does not hold.
-     *
-     * ⚠️ This is NOT a forgery, and reporting it as one is the whole defect
-     * these codes exist to end. It is what an authentic file checked out
-     * before the account rotated its signing key produces against a key set
-     * that has not caught up -- an application shipped before the rotation,
-     * holding a single pinned key. A tampered file whose `kid` IS known fails
-     * as `TAMGA_ERR_SIGNATURE_INVALID` instead, and separating the two is the
-     * point of verifying through a key set at all: the first calls for
-     * shipping an update that carries the new public key (a client application
-     * must not merge a fetched key set into its trusted keys -- see "Signing
-     * keys and key rotation"), the second for refusing the file. Told apart wrongly, a paying
-     * customer holding a perfectly good licence is locked out and support is sent to look for
-     * tampering.
-     *
-     * The claimed `kid` and the number of keys held are in
-     * tamga_last_error_message().
+     * Retired; no longer returned. It labelled a file whose unsigned `kid`
+     * named a key the set did not hold, which meant decoding (and decrypting)
+     * a payload no trusted key had vouched for. A signature that no held key
+     * verifies is now always `TAMGA_ERR_SIGNATURE_INVALID`, with the kids the
+     * set holds in tamga_last_error_message(). The value stays reserved.
      */
     TAMGA_ERR_UNKNOWN_SIGNING_KEY = 37,
     /**
-     * The file's `kid` is `TAMGA_UNPUBLISHED_KEY_ID`, so no key set can ever
-     * match it: the account signed the file while its Ed25519 public key was
-     * unset.
-     *
-     * Both server-side checkout handlers compute the claim as
-     * `key_id(account.ed25519_public_key.unwrap_or_default())`, so an account
-     * that predates the public-key backfill hashes the empty string and stamps
-     * that one constant into every file it signs.
-     *
-     * Distinct from `TAMGA_ERR_UNKNOWN_SIGNING_KEY` because the obvious remedy
-     * for that one does not work here: refetching the key set will never
-     * produce a match, however many times it is tried, and `GET
-     * /signing-keys` on such an account answers `{"data": []}` forever. Verify
-     * with the account's own public key through tamga_license_file_verify(),
-     * and have the key published.
+     * Retired; no longer returned. It reported a file whose `kid` named an
+     * unset public key, which an ML-DSA-87 key set cannot produce: every
+     * account key is published with the kid derived from it. The value stays
+     * reserved so no other code ever takes it.
      */
     TAMGA_ERR_SIGNING_KEY_NOT_PUBLISHED = 38,
     /**
-     * A `kid` cannot select this machine file's key, because under this
-     * signing scheme the claim does not name the key that signed it.
-     *
-     * A machine file's signing key is chosen by the licence's `scheme`, but
-     * its `kid` is computed from the account's ED25519 key whatever the scheme
-     * is -- so for an RSA- or ECDSA-signed file the claim names a key that had
-     * no part in the signature, and `GET /signing-keys` publishes Ed25519 keys
-     * only in any case. Verify those with tamga_machine_file_verify() and the
-     * account's own key for that algorithm.
-     *
-     * Nothing is lost by the restriction: `/actions/rotate-signing-key`
-     * rotates the Ed25519 key alone, so no other scheme has a rotation to
-     * survive.
+     * Retired; no longer returned. It reported a machine file whose signing
+     * scheme made its `kid` meaningless; with ML-DSA-87 the only scheme, every
+     * file's `kid` names the key that signed it. The value stays reserved.
      */
     TAMGA_ERR_KEY_ID_NOT_APPLICABLE = 39,
 
@@ -370,7 +337,7 @@ typedef enum TamgaErrorCode {
      */
 
     /**
-     * `422 SIGNING_KEY_MISSING`: the account has no Ed25519 signing key, so
+     * `422 SIGNING_KEY_MISSING`: the account has no ML-DSA-87 signing key, so
      * the server cannot sign what was asked of it. Reachable from
      * tamga_client_check_out_license(), tamga_client_check_out_machine()
      * (and their `_json` forms) and tamga_client_generate_offline_proof().
@@ -499,22 +466,36 @@ typedef enum TamgaErrorCode {
  * ====================================================================== */
 
 /**
- * Signing/key scheme, mirroring the wire `LicenseScheme` strings the server
- * uses. Present for completeness -- `TAMGA_SCHEME_RSA_2048_JWT_RS256` is
- * never a legal input for machine files; it is rejected outright (`422
- * SCHEME_NOT_SUPPORTED` is what the server itself does for this scheme at
- * machine-file-checkout time).
+ * Signing scheme, mirroring the wire `LicenseScheme` strings the server uses.
+ *
+ * The server signs everything with ML-DSA-87 (FIPS 204), and a licence's
+ * `scheme` is `ML_DSA_87_SIGN` or null, which means the same. So the only
+ * values a verifier accepts are `TAMGA_SCHEME_ML_DSA_87_SIGN` and
+ * `TAMGA_SCHEME_NONE` (no scheme stated). Values 1 to 5 named algorithms the
+ * server no longer produces; they are kept so the numbering never changes, and
+ * every one of them is refused with `TAMGA_ERR_UNSUPPORTED_SCHEME`.
  */
 typedef enum TamgaScheme {
-    /** Legacy unsigned key string. Not a valid verification scheme. */
+    /** No scheme stated: the server's null, which means ML-DSA-87. */
     TAMGA_SCHEME_NONE = 0,
+    /** Retired (1 to 5): refused. */
     TAMGA_SCHEME_ED25519_SIGN = 1,
     TAMGA_SCHEME_RSA_2048_PKCS1_SIGN = 2,
     TAMGA_SCHEME_RSA_2048_PKCS1_PSS_SIGN = 3,
     TAMGA_SCHEME_ECDSA_P256_SIGN = 4,
-    /** Explicitly rejected for machine-file verification. */
-    TAMGA_SCHEME_RSA_2048_JWT_RS256 = 5
+    TAMGA_SCHEME_RSA_2048_JWT_RS256 = 5,
+    /** ML-DSA-87 (FIPS 204, pure): `ML_DSA_87_SIGN` on the wire. */
+    TAMGA_SCHEME_ML_DSA_87_SIGN = 6
 } TamgaScheme;
+
+/**
+ * Sizes of ML-DSA-87 material. A public key is a SubjectPublicKeyInfo: a
+ * fixed 22-byte DER prefix followed by the 2592-byte raw key; the account's
+ * `mlDsa87PublicKey` and a key set's `publicKey` are its standard base64. A
+ * signature is exactly 4627 bytes.
+ */
+#define TAMGA_ML_DSA_87_PUBLIC_KEY_LEN 2614u
+#define TAMGA_ML_DSA_87_SIGNATURE_LEN 4627u
 
 /**
  * The heartbeat window the server falls back to when a policy sets none:
@@ -562,8 +543,9 @@ typedef struct TamgaLicenseFile TamgaLicenseFile;
 typedef struct TamgaMachineFile TamgaMachineFile;
 
 /**
- * Opaque handle wrapping the set of Ed25519 signing keys an offline file is
- * allowed to have been signed by, indexed by `kid`.
+ * Opaque handle wrapping the set of ML-DSA-87 signing keys an offline file,
+ * proof or signed response is allowed to have been signed by, indexed by
+ * `kid`.
  *
  * Obtained from tamga_signing_key_set_new(); must be freed with
  * tamga_signing_key_set_free() exactly once. See "Signing keys" below.
@@ -585,9 +567,7 @@ typedef struct TamgaSigningKeySet TamgaSigningKeySet;
  *
  * Returns NULL if no error has been recorded yet on this thread, or if the
  * most recent call succeeded. `TAMGA_OK` always implies NULL here, with no
- * exceptions -- including tamga_offline_proof_verify(), whose `*out_valid`
- * out-parameter (not this accessor) is the correct signal for "the proof did
- * not verify", which is not itself a call failure.
+ * exceptions.
  *
  * The message never contains secret material: no licence key, API token, or
  * password is ever formatted into it.
@@ -686,73 +666,58 @@ TAMGA_API enum TamgaErrorCode tamga_hkdf_derive_license_file_key(const char *lic
  * The length of a `kid` in characters, and the buffer size one needs including
  * the terminating NUL.
  *
- * Sixteen characters, not sixty-four: a `kid` is the first EIGHT bytes of a
- * SHA-256 digest rendered as lowercase hex. The truncation is the server's
- * choice, and rendering the whole digest produces an id that matches nothing.
+ * Sixteen characters: a `kid` is the first EIGHT bytes of a SHA-384 digest
+ * over the key's SubjectPublicKeyInfo DER, rendered as lowercase hex. The
+ * truncation is the server's choice, and rendering the whole digest produces
+ * an id that matches nothing.
  */
 #define TAMGA_KEY_ID_LENGTH 16
 #define TAMGA_KEY_ID_SIZE 17
 
 /**
- * The `kid` every file signed by an account with no published Ed25519 public
- * key carries: `SHA-256("")`, truncated like any other.
- *
- * Not a defensive constant -- a real past state of real accounts. Both
- * server-side checkout handlers hash
- * `account.ed25519_public_key.unwrap_or_default()`, so an account whose key
- * column was never populated signs every file with this one id. Recognising it
- * is the difference between telling a customer "your key set is stale" and
- * telling them "this server published no key at all", which have different
- * fixes -- and only one of them is the caller's to make. Reported as
- * `TAMGA_ERR_SIGNING_KEY_NOT_PUBLISHED` rather than left for a caller to
- * compare against by hand.
+ * Retired; kept only so existing code still compiles. It was the `kid` of the
+ * empty Ed25519 key (`SHA-256("")`, truncated), which an account with no key
+ * published stamped into its files. No ML-DSA-87 key has this id, and nothing
+ * in this library compares against it any more.
  */
 #define TAMGA_UNPUBLISHED_KEY_ID "e3b0c44298fc1c14"
 
 /**
- * Computes the `kid` a file signed under `ed25519_public_key` will claim: the
- * first eight bytes of `SHA-256(ed25519_public_key)`, as TAMGA_KEY_ID_LENGTH
- * lowercase hex characters plus a NUL.
+ * Computes the `kid` the server publishes for `public_key`, and stamps into
+ * every file, proof and signed response that key signs: the first eight bytes
+ * of `SHA-384(SPKI DER)`, as TAMGA_KEY_ID_LENGTH lowercase hex characters plus
+ * a NUL.
  *
- * ⚠️ It hashes the base64 STRING, byte for byte as the server stores it -- NOT
- * the 32 bytes that string decodes to. The natural assumption is the wrong
- * one, and it is wrong silently: decoding first yields an equally well-formed
- * sixteen-character id that matches nothing the server ever issued, so every
- * genuine file reports an unknown signing key and the bug looks like a
- * rotation problem rather than a hashing one. The server's `key_id()` takes a
- * `&str` and digests `.as_bytes()`.
+ * The digest is over the 2614 DECODED bytes of the SubjectPublicKeyInfo -- not
+ * over the base64 text, and not over the 2592-byte raw key inside it. Either
+ * of those yields an equally well-formed sixteen-character id that matches
+ * nothing the server ever issued.
  *
- * `ed25519_public_key` is consequently NOT validated -- not as base64, not as
- * a key, not for length. It is hashed as given, because the empty string is a
- * meaningful input (see TAMGA_UNPUBLISHED_KEY_ID) and rejecting it would put
- * the one value a caller most needs to recognise out of reach.
- *
- * Computing a `kid` is only necessary for a key the caller holds itself. A key
- * set read from the server is already indexed by `kid` -- the resource `id` IS
- * the `kid`, set from the same value the server writes into the file's claim
- * -- so tamga_signing_key_set_add_json() indexes by that and uses this only as
- * a cross-check.
+ * tamga_signing_key_set_add_public_key() and tamga_signing_key_set_add_json()
+ * both index keys by this value; the second also leaves out a row whose
+ * resource `id` disagrees with it.
  *
  * Parameters:
- * - `ed25519_public_key`: the key exactly as the server stores and publishes
- *   it, standard base64 of the raw 32 bytes. Required, may be empty.
+ * - `public_key`: the key exactly as the server publishes it (the account's
+ *   `mlDsa87PublicKey`, a key set's `publicKey`): standard base64 of the
+ *   2614-byte SPKI DER. Not standard base64 -> `TAMGA_ERR_INVALID_BASE64`;
+ *   not an ML-DSA-87 SPKI (length or the fixed 22-byte prefix) ->
+ *   `TAMGA_ERR_LENGTH_INVALID`.
  * - `out_key_id`: receives TAMGA_KEY_ID_LENGTH characters plus a NUL, and only
  *   on `TAMGA_OK`.
  *
  * Safety: `out_key_id` must point to at least TAMGA_KEY_ID_SIZE writable
  * bytes.
  */
-TAMGA_API enum TamgaErrorCode tamga_signing_key_id(const char *ed25519_public_key,
-                                                   char *out_key_id);
+TAMGA_API enum TamgaErrorCode tamga_signing_key_id(const char *public_key, char *out_key_id);
 
 /**
  * Creates an empty key set.
  *
  * `*out_set` receives an owned handle on `TAMGA_OK`; free it with
  * tamga_signing_key_set_free() exactly once. An empty set is a usable set --
- * every verification through it reports `TAMGA_ERR_UNKNOWN_SIGNING_KEY`, which
- * is the honest answer -- but it is almost always a sign that the fetch or the
- * pinned-key list is wrong.
+ * every verification through it reports `TAMGA_ERR_SIGNATURE_INVALID` -- but
+ * it is almost always a sign that the fetch or the pinned-key list is wrong.
  */
 TAMGA_API enum TamgaErrorCode tamga_signing_key_set_new(struct TamgaSigningKeySet **out_set);
 
@@ -770,18 +735,23 @@ TAMGA_API void tamga_signing_key_set_free(struct TamgaSigningKeySet *set);
  * This is the path that needs no network, and on a licence-key credential it
  * is the only one available (see the section note above).
  *
+ * `public_key` is the standard base64 of the key's 2614-byte SubjectPublicKeyInfo
+ * DER, exactly as the server publishes it (`mlDsa87PublicKey` on the account,
+ * `publicKey` on a key-set entry).
+ *
  * Strict on purpose, and the opposite of tamga_signing_key_set_add_json(): a
- * value that is not standard base64 of exactly 32 bytes is
- * `TAMGA_ERR_INVALID_BASE64` or `TAMGA_ERR_LENGTH_INVALID`, never a silently
+ * value that is not standard base64 is `TAMGA_ERR_INVALID_BASE64`, and one
+ * that does not decode to an ML-DSA-87 SPKI (2614 bytes beginning with the
+ * fixed 22-byte prefix) is `TAMGA_ERR_LENGTH_INVALID` -- never a silently
  * skipped entry. A typo in a key compiled into an application has to fail
- * loudly at startup rather than produce a set that reports every genuine file
- * in the field as signed by an unknown key.
+ * loudly at startup rather than produce a set that refuses every genuine file
+ * in the field.
  *
  * Adding the same key twice is permitted and wasteful, not an error; the first
  * match wins.
  */
 TAMGA_API enum TamgaErrorCode tamga_signing_key_set_add_public_key(struct TamgaSigningKeySet *set,
-                                                                   const char *ed25519_public_key);
+                                                                   const char *public_key);
 
 /**
  * Adds every usable key in a `GET /signing-keys` document -- the account's
@@ -797,10 +767,10 @@ TAMGA_API enum TamgaErrorCode tamga_signing_key_set_add_public_key(struct TamgaS
  * application verifies only against keys compiled into its build -- see
  * tamga_signing_key_set_add_public_key() -- and never merges fetched keys into
  * that set. A rotation is handled by shipping the new public key in a release
- * before rotating, and by keeping retired keys in the set: a
- * `TAMGA_ERR_UNKNOWN_SIGNING_KEY` in the field means "this build is older than
- * the rotation", and the answer is an update, not a refetch. The function
- * itself is unchanged -- vendor tooling uses it.
+ * before rotating, and by keeping retired keys in the set; a genuine file
+ * refused in the field means the build is older than the rotation, and the
+ * answer is an update, not a refetch. The function itself is unchanged --
+ * vendor tooling uses it.
  *
  * Takes the document's bytes rather than a client or a response because a
  * licence-key credential is refused by the route (it needs `account.read`); a
@@ -808,17 +778,22 @@ TAMGA_API enum TamgaErrorCode tamga_signing_key_set_add_public_key(struct TamgaS
  *
  * Lenient where tamga_signing_key_set_add_public_key() is strict, and for the
  * opposite reason: this input is the server's whole history, and one unusable
- * row -- a future non-Ed25519 algorithm, a legacy key that does not decode --
- * must not strand every file the account has ever signed. Such rows land in
- * `*out_skipped` instead of failing the call.
+ * row -- an `algorithm` other than `ml_dsa_87`, a key that is not an ML-DSA-87
+ * SPKI -- must not strand every file the account has ever signed. Such rows
+ * land in `*out_skipped` instead of failing the call.
  *
- * Each key is indexed by the resource `id`, which IS the `kid`. The local
- * computation still runs as a cross-check, and a row whose served id and
- * computed id disagree is counted in `*out_mismatched` -- and is still added,
- * under the SERVED id, because that is what an offline file actually names.
- * Dropping it would strand precisely the files it is needed for. A non-zero
- * `*out_mismatched` is worth a log line: it means this SDK and the server no
- * longer agree about how a `kid` is derived.
+ * Each key is indexed by the `kid` computed from its SPKI (see
+ * tamga_signing_key_id()). The resource `id` is the server's kid for the same
+ * key, and a row whose `id` differs from the computed one is LEFT OUT and
+ * counted in `*out_mismatched` (not in `*out_skipped`): an id and a key that
+ * do not belong together are not a pairing anything vouches for. A non-zero
+ * `*out_mismatched` is worth a log line.
+ *
+ * A row whose `status` is `"retired"`, or that carries a `retired` time, is
+ * added and marked retired: it still verifies files and offline proofs signed
+ * before the rotation, and never a signed validation response, which is live
+ * and therefore signed by the active key. Keys added with
+ * tamga_signing_key_set_add_public_key() are never marked retired.
  *
  * Atomic. On any non-`TAMGA_OK` return the set holds exactly what it held
  * before and NONE of the three counters is written -- a half-merged key set is
@@ -838,24 +813,20 @@ TAMGA_API enum TamgaErrorCode tamga_signing_key_set_add_json(struct TamgaSigning
                                                              uintptr_t *out_mismatched);
 
 /**
- * The raw 32-byte public key the set holds under `key_id`, if any.
+ * Whether the set holds a key under `key_id`.
  *
- * Returns false when the set holds no key under that id, and writes NOTHING in
- * that case -- so a caller that ignores the return value reads back whatever
- * it already had there, never a plausible-looking key it did not earn.
- * `out_ed25519_pubkey` is optional: pass NULL to test membership alone.
+ * Membership only: pass NULL for `out_public_key`. The parameter dates from
+ * 32-byte keys, and an ML-DSA-87 key (TAMGA_ML_DSA_87_PUBLIC_KEY_LEN bytes)
+ * does not fit the buffer a caller sized for one, so no key is ever copied
+ * out: a non-NULL `out_public_key` has its 32 bytes zeroed (so nothing stale
+ * there passes for a key) and the call returns false with
+ * `TAMGA_ERR_UNSUPPORTED_SCHEME` in tamga_last_error_message()'s slot.
  *
  * Matching is exact and case-sensitive; the server emits lowercase hex in the
- * resource `id` and in the file's claim alike. The id's shape is deliberately
- * not validated -- it is an opaque server-issued label selecting from keys the
- * caller already trusts, so imposing a format here would buy nothing and would
- * refuse a server that ever widened it.
- *
- * Safety: `out_ed25519_pubkey` must be NULL or point to at least 32 writable
- * bytes.
+ * resource `id` and in every claim alike.
  */
 TAMGA_API bool tamga_signing_key_set_find(const struct TamgaSigningKeySet *set, const char *key_id,
-                                          uint8_t *out_ed25519_pubkey);
+                                          uint8_t *out_public_key);
 
 /**
  * How many usable keys the set holds. Zero for NULL.
@@ -870,25 +841,41 @@ TAMGA_API uintptr_t tamga_signing_key_set_count(const struct TamgaSigningKeySet 
  * ====================================================================== */
 
 /**
- * Verifies and decodes a `.lic` licence file, fully offline.
+ * Retired: always `TAMGA_ERR_UNSUPPORTED_SCHEME`, with `*out_handle` NULL.
  *
- * The file must be offline format v2 (`alg` ending in `+v2`); v1 files are
- * rejected with `TAMGA_ERR_UNSUPPORTED_SCHEME` and there is no fallback path.
- * The signed `exp` claim is enforced with a 60-second clock-skew tolerance
- * and reported as `TAMGA_ERR_EXPIRED`.
+ * It took a 32-byte public key with no length. Licence files are signed with
+ * ML-DSA-87, whose key is TAMGA_ML_DSA_87_PUBLIC_KEY_LEN bytes, and reading
+ * that many through a pointer sized for 32 would overrun the caller's buffer.
+ * Add the key to a set (tamga_signing_key_set_new(),
+ * tamga_signing_key_set_add_public_key()) and verify with
+ * tamga_license_file_verify_ex() or tamga_license_file_verify_with_key_set().
+ */
+TAMGA_API enum TamgaErrorCode tamga_license_file_verify(const char *pem, uintptr_t pem_len,
+                                                        const uint8_t *public_key,
+                                                        const char *license_key,
+                                                        struct TamgaLicenseFile **out_handle);
+
+/**
+ * Verifies and decodes a `.lic` licence file, fully offline, against every key
+ * in a set the caller already trusts. The file's `kid` claim is never used:
+ * it is not signed, so it neither picks a key nor labels a failure.
  *
- * Licence-file checkout is Ed25519-only, independent of the licence's own
- * `scheme` field.
+ * The signature is ML-DSA-87 (FIPS 204, pure) under the context string
+ * `tamga/license-file/v1`. The context is chosen by this call -- the caller
+ * asked for a licence file -- and never by the file: the PEM must be
+ * `-----BEGIN LICENSE FILE-----` ... `-----END LICENSE FILE-----`, and any
+ * other label, a machine file's included, is `TAMGA_ERR_INVALID_PEM`. (The
+ * label is outside the signed bytes, so trusting it to pick the context would
+ * let anyone relabel a file.) `alg` is not signed either, so it must be
+ * exactly `base64+ml-dsa-87` or `aes-256-gcm+ml-dsa-87` and only selects
+ * between plain and encrypted: anything else is
+ * `TAMGA_ERR_UNSUPPORTED_SCHEME`. The signed `exp` claim is enforced with a
+ * 60-second clock-skew tolerance and reported as `TAMGA_ERR_EXPIRED`.
  *
- * Parameters:
- * - `pem` / `pem_len`: the raw `.lic` file bytes, PEM markers included. Need
- *   not be NUL-terminated; `pem_len` is authoritative.
- * - `ed25519_pubkey`: the account's 32-byte Ed25519 public key.
  * - `license_key`: NUL-terminated C string, or null. Required (non-null) to
- *   decrypt a file whose `alg` is `"aes-256-gcm+ed25519+v2"` (encrypted). For
- *   a plain (`"base64+ed25519+v2"`) file it is compared, in constant time,
- *   with the signed `key` when you pass one: `TAMGA_ERR_LICENSE_KEY_MISMATCH`.
- *   Pass null to skip that comparison.
+ *   decrypt an encrypted file. For a plain file it is compared, in constant
+ *   time, with the signed `key` when you pass one:
+ *   `TAMGA_ERR_LICENSE_KEY_MISMATCH`. Pass null to skip that comparison.
  *
  * ⚠️ This call checks the signature, the format, the file's own `exp` and
  * `iat`, the licence key above, and the licence's signed state
@@ -896,57 +883,26 @@ TAMGA_API uintptr_t tamga_signing_key_set_count(const struct TamgaSigningKeySet 
  * which PRODUCT, policy or machine the file is for, and an account has one
  * signing key for all of its products: use tamga_license_file_verify_ex() with
  * `expected_product_id` (and tamga_verify_license_and_machine()) for that.
- * - `out_handle`: on `TAMGA_OK`, receives an owned handle; free it with
- *   tamga_license_file_free() exactly once.
- */
-TAMGA_API enum TamgaErrorCode tamga_license_file_verify(const char *pem, uintptr_t pem_len,
-                                                        const uint8_t *ed25519_pubkey,
-                                                        const char *license_key,
-                                                        struct TamgaLicenseFile **out_handle);
-
-/**
- * As tamga_license_file_verify(), but tried against every key in a set the
- * caller already trusts rather than one embedded key; the file's own signed
- * `kid` claim is read only afterward, to label a failure none of them
- * explains.
  *
- * This is what makes a signing-key rotation survivable. Against one embedded
- * key, a file checked out before the rotation reports exactly the error a
- * forgery does; through a key set the two are separate outcomes -- but only
- * once every held key has failed to verify the signature, since the `kid`
- * never excludes a key from that attempt: a `kid` the set does not hold can
- * still verify successfully under a different held key, which reports
- * `TAMGA_OK` regardless of what the `kid` names. When no held key verifies:
- *
- *   - the `kid` is not in the set -> `TAMGA_ERR_UNKNOWN_SIGNING_KEY`. This
- *     build predates the rotation: ship an update with the new public key. A
- *     VENDOR backend may refresh its own key set; an application on a
- *     customer's machine must not (see "Signing keys and key rotation").
- *   - the `kid` is `TAMGA_UNPUBLISHED_KEY_ID` ->
- *     `TAMGA_ERR_SIGNING_KEY_NOT_PUBLISHED`. No key set can ever match; this
- *     server published no key at all.
- *   - the `kid` is in the set -> `TAMGA_ERR_SIGNATURE_INVALID`. A held key
- *     did not produce this signature either, so refuse the file.
- *
- * The order is the same as tamga_license_file_verify()'s: every key the set
+ * A key set is what makes a signing-key rotation survivable: every key it
  * holds is tried against the signature over `enc`'s base64 STRING before a
- * byte of `enc` is decoded, so nothing attacker-chosen reaches the decoder,
- * the cipher or the JSON parser on the success path. When no key verifies,
- * `enc` is decoded -- and, for an encrypted file, decrypted under the licence
- * key -- solely to read `meta.kid` and label the failure: held ->
- * `TAMGA_ERR_SIGNATURE_INVALID`, `TAMGA_UNPUBLISHED_KEY_ID` ->
- * `TAMGA_ERR_SIGNING_KEY_NOT_PUBLISHED`, otherwise
- * `TAMGA_ERR_UNKNOWN_SIGNING_KEY`; a payload that cannot be read at all leaves
- * `TAMGA_ERR_SIGNATURE_INVALID` standing, and a missing `license_key` (or
- * `fingerprint`) is still `TAMGA_ERR_NULL_ARGUMENT`. Once a signature has
- * verified, `TAMGA_ERR_DECRYPTION_FAILED` can only mean the wrong licence key
- * (or fingerprint).
+ * byte of `enc` is decoded, so a file signed by a retired key still verifies
+ * and nothing attacker-chosen ever reaches the decoder, the cipher or the
+ * JSON parser. When no held key verifies, nothing is decoded -- not even the
+ * `kid` the file claims, which is unsigned -- and the answer is
+ * `TAMGA_ERR_SIGNATURE_INVALID`, with the kids the set holds in
+ * tamga_last_error_message(). For a genuine file that means the build
+ * predates a rotation: ship an update with the new public key. A VENDOR
+ * backend may refresh its own key set; an application on a customer's machine
+ * must not (see "Signing keys and key rotation").
+ *
+ * Once a signature has verified, `TAMGA_ERR_DECRYPTION_FAILED` can only mean
+ * the wrong licence key.
  *
  * `keys` is borrowed for the duration of the call and may be shared across
- * threads as long as nothing mutates it concurrently. Everything else --
- * format v2 only, the Ed25519-only rule, the 60-second skew tolerance on the
- * signed `exp`, and the `license_key` requirement for an encrypted file -- is
- * exactly as tamga_license_file_verify() documents it.
+ * threads as long as nothing mutates it concurrently.
+ * - `out_handle`: on `TAMGA_OK`, receives an owned handle; free it with
+ *   tamga_license_file_free() exactly once.
  */
 TAMGA_API enum TamgaErrorCode tamga_license_file_verify_with_key_set(
     const char *pem, uintptr_t pem_len, const struct TamgaSigningKeySet *keys,
@@ -976,42 +932,36 @@ TAMGA_API void tamga_license_file_free(struct TamgaLicenseFile *handle);
  * ====================================================================== */
 
 /**
- * Verifies and decodes a machine file, dispatching the signature algorithm
- * from `scheme` (the licence's `scheme` field).
+ * Verifies and decodes a machine file against one public key.
  *
- * The algorithm is selected from this parameter and never from the file's own
- * self-declared `alg` string: `RSA_2048_PKCS1_SIGN` and
- * `RSA_2048_JWT_RS256` share one `alg` suffix server-side, so the file cannot
- * disambiguate them -- and letting untrusted input choose a cryptographic
- * primitive is algorithm confusion regardless. The file's `alg` is a
- * cross-check on this parameter, never a source for it.
- *
- * The file must be offline format v2 (`alg` of the form
- * `"<encoding>+<signing suffix>+v2"`); a file without the `+v2` marker is
- * rejected with `TAMGA_ERR_UNSUPPORTED_SCHEME` and there is no fallback path.
- * The signed `exp` claim is enforced with a 60-second clock-skew tolerance --
- * the same tolerance the licence-file path uses -- and reported as
- * `TAMGA_ERR_EXPIRED`. A machine file checked out without a ttl carries no
- * `exp` and legitimately never expires.
- *
+ * The signature is ML-DSA-87 (FIPS 204, pure) under the context string
+ * `tamga/machine-file/v1`. The context is chosen by this call -- the caller
+ * asked for a machine file -- and never by the file: the PEM must be
+ * `-----BEGIN MACHINE FILE-----` ... `-----END MACHINE FILE-----`, and any
+ * other label, a licence file's included, is `TAMGA_ERR_INVALID_PEM`. `alg`
+ * is not signed, so it must be exactly `base64+ml-dsa-87` or
+ * `aes-256-gcm+ml-dsa-87` and only selects between plain and encrypted:
+ * anything else is `TAMGA_ERR_UNSUPPORTED_SCHEME`. The signed `exp` claim is
+ * enforced with a 60-second clock-skew tolerance -- the same tolerance the
+ * licence-file path uses -- and reported as `TAMGA_ERR_EXPIRED`. A machine
+ * file checked out without a ttl carries no `exp` and legitimately never
+ * expires.
  *
  * ⚠️ The signed `license_id` and `policy_id` must be present
  * (`TAMGA_ERR_INVALID_JSON` otherwise), as in every machine-file entry point.
- * The server has signed them since 2026-09-06; a file checked out before that
- * must be checked out again.
+ *
  * Parameters:
  * - `pem` / `pem_len`: the raw machine-file bytes, PEM markers included.
- * - `scheme`: a raw TamgaScheme discriminant, passed as `uint32_t` rather
- *   than the enum type. A C enum has no validity range at the ABI level, so
- *   an out-of-range value from a stale header or a buggy binding must be
- *   validated before use rather than trusted. Any value outside the declared
- *   range, plus `TAMGA_SCHEME_RSA_2048_JWT_RS256` and `TAMGA_SCHEME_NONE`,
- *   is rejected with `TAMGA_ERR_UNSUPPORTED_SCHEME`.
- * - `pubkey` / `pubkey_len`: the public key matching `scheme`. Ed25519: 32
- *   raw bytes. RSA (either variant): DER, in either the PKCS#1 RSAPublicKey
- *   encoding the Tamga server uses or the SubjectPublicKeyInfo encoding
- *   OpenSSL-based tooling produces -- both are accepted. ECDSA P-256: a
- *   65-byte uncompressed point, or a SubjectPublicKeyInfo.
+ * - `scheme`: the licence's `scheme`, as a raw TamgaScheme discriminant
+ *   (`uint32_t` rather than the enum type, because a C enum has no validity
+ *   range at the ABI level). `TAMGA_SCHEME_ML_DSA_87_SIGN` or
+ *   `TAMGA_SCHEME_NONE` (the server's null, which means the same); every
+ *   other value, the retired 1 to 5 included, is
+ *   `TAMGA_ERR_UNSUPPORTED_SCHEME`.
+ * - `pubkey` / `pubkey_len`: the account's ML-DSA-87 public key as its
+ *   decoded SubjectPublicKeyInfo DER, TAMGA_ML_DSA_87_PUBLIC_KEY_LEN bytes
+ *   beginning with the fixed 22-byte prefix; anything else is
+ *   `TAMGA_ERR_LENGTH_INVALID`.
  * - `license_key` / `fingerprint`: required to decrypt an encrypted
  *   (`aes-256-gcm`) machine file. `fingerprint`, when given, is ALSO compared
  *   with the signed `attributes.fingerprint` -- plain files included -- and a
@@ -1030,42 +980,13 @@ tamga_machine_file_verify(const char *pem, uintptr_t pem_len, uint32_t scheme,
 
 /**
  * As tamga_machine_file_verify(), but tried against every key in `keys`
- * rather than one embedded key; the file's own signed `kid` claim is read
- * only afterward, to label a failure none of them explains. **Ed25519-signed
- * machine files only.**
- *
- * The restriction is the server's, not this SDK's, and it is worth stating
- * precisely because the natural assumption is wrong. A machine file's signing
- * key is chosen by the licence's `scheme`, but its `kid` claim is computed
- * from `account.ed25519_public_key` WHATEVER the scheme -- so for an RSA- or
- * ECDSA-signed file the claim names a key that had no part in the signature,
- * and `GET /signing-keys` publishes Ed25519 keys only in any case. Passing
- * `TAMGA_SCHEME_RSA_2048_PKCS1_SIGN`, `TAMGA_SCHEME_RSA_2048_PKCS1_PSS_SIGN`
- * or `TAMGA_SCHEME_ECDSA_P256_SIGN` here yields
- * `TAMGA_ERR_KEY_ID_NOT_APPLICABLE`; verify those with
- * tamga_machine_file_verify() and the account's own key for that algorithm.
- * Nothing is lost by it -- only the Ed25519 key is ever rotated, so no other
- * scheme has a rotation to survive.
- *
- * `TAMGA_SCHEME_NONE`, `TAMGA_SCHEME_RSA_2048_JWT_RS256` and any value outside
- * the declared range stay `TAMGA_ERR_UNSUPPORTED_SCHEME`, exactly as in
- * tamga_machine_file_verify() -- a scheme this library refuses outright is
- * refused the same way on both paths, rather than being reported as a `kid`
- * problem.
- *
- * The order is the same as tamga_license_file_verify()'s: every key the set
- * holds is tried against the signature over `enc`'s base64 STRING before a
- * byte of `enc` is decoded, so nothing attacker-chosen reaches the decoder,
- * the cipher or the JSON parser on the success path. When no key verifies,
- * `enc` is decoded -- and, for an encrypted file, decrypted under the licence
- * key -- solely to read `meta.kid` and label the failure: held ->
- * `TAMGA_ERR_SIGNATURE_INVALID`, `TAMGA_UNPUBLISHED_KEY_ID` ->
- * `TAMGA_ERR_SIGNING_KEY_NOT_PUBLISHED`, otherwise
- * `TAMGA_ERR_UNKNOWN_SIGNING_KEY`; a payload that cannot be read at all leaves
- * `TAMGA_ERR_SIGNATURE_INVALID` standing, and a missing `license_key` (or
- * `fingerprint`) is still `TAMGA_ERR_NULL_ARGUMENT`. Once a signature has
- * verified, `TAMGA_ERR_DECRYPTION_FAILED` can only mean the wrong licence key
- * (or fingerprint).
+ * rather than one public key -- the same rules as
+ * tamga_license_file_verify_with_key_set(), under the machine-file context:
+ * when no held key verifies, nothing is decoded and the answer is
+ * `TAMGA_ERR_SIGNATURE_INVALID` naming the held kids. Once a signature has
+ * verified, a missing `license_key` (or `fingerprint`) for an encrypted file
+ * is `TAMGA_ERR_NULL_ARGUMENT`, and `TAMGA_ERR_DECRYPTION_FAILED` can only
+ * mean the wrong licence key or fingerprint.
  */
 TAMGA_API enum TamgaErrorCode tamga_machine_file_verify_with_key_set(
     const char *pem, uintptr_t pem_len, uint32_t scheme, const struct TamgaSigningKeySet *keys,
@@ -1166,9 +1087,10 @@ typedef struct TamgaVerifyOptions {
 TAMGA_API void tamga_verify_options_init(TamgaVerifyOptions *options);
 
 /**
- * As tamga_license_file_verify() and tamga_license_file_verify_with_key_set(),
- * with the options above. Exactly one of `ed25519_pubkey` and `keys` must be
- * non-NULL.
+ * As tamga_license_file_verify_with_key_set(), with the options above.
+ * `public_key` must be NULL -- a non-NULL one is
+ * `TAMGA_ERR_UNSUPPORTED_SCHEME`, for the reason
+ * tamga_license_file_verify() gives -- and `keys` is required.
  *
  * Checked in this order, the first failure being the answer:
  *   1. the signature (through `keys`, every held key is tried);
@@ -1199,7 +1121,7 @@ TAMGA_API void tamga_verify_options_init(TamgaVerifyOptions *options);
  * it. Every other error leaves `*out_handle` NULL.
  */
 TAMGA_API enum TamgaErrorCode tamga_license_file_verify_ex(const char *pem, uintptr_t pem_len,
-                                                           const uint8_t *ed25519_pubkey,
+                                                           const uint8_t *public_key,
                                                            const struct TamgaSigningKeySet *keys,
                                                            const char *license_key,
                                                            const TamgaVerifyOptions *options,
@@ -1207,8 +1129,7 @@ TAMGA_API enum TamgaErrorCode tamga_license_file_verify_ex(const char *pem, uint
 
 /**
  * As tamga_machine_file_verify() / tamga_machine_file_verify_with_key_set()
- * with the options. Exactly one of `pubkey` and `keys` must be non-NULL; with
- * `keys` the scheme must be `TAMGA_SCHEME_ED25519_SIGN`.
+ * with the options. Exactly one of `pubkey` and `keys` must be non-NULL.
  *
  * `fingerprint`, when non-NULL, is compared with the signed
  * `attributes.fingerprint` for plain AND encrypted files:
@@ -1253,9 +1174,11 @@ tamga_machine_file_verify_ex(const char *pem, uintptr_t pem_len, uint32_t scheme
  *     (`TAMGA_ERR_FINGERPRINT_MISMATCH`), which is required here;
  *   - with `require_encrypted`, both files are encrypted.
  *
- * Both files verify against `keys`, so the machine file must be signed with
- * the account's Ed25519 key (`ED25519_SIGN` licences). `license_key` decrypts
- * an encrypted licence file and is compared against a plain one.
+ * Both files verify against `keys`, each under its own context string
+ * (`tamga/license-file/v1` and `tamga/machine-file/v1`) and its own PEM label:
+ * passing the two files the wrong way round is a failure, never a pass.
+ * `license_key` decrypts an encrypted licence file and is compared against a
+ * plain one.
  *
  * On success both handles are owned by the caller. On
  * `TAMGA_ERR_EXPIRED` / `TAMGA_ERR_LICENSE_EXPIRED` /
@@ -1412,30 +1335,14 @@ tamga_machine_file_get_payload_json(const struct TamgaMachineFile *handle, char 
  * ====================================================================== */
 
 /**
- * Verifies a `"v1x0.<base64 signature>"` offline proof string against the
- * exact canonical JSON the server signed.
+ * Retired: always `TAMGA_ERR_UNSUPPORTED_SCHEME`, with `*out_valid` false.
  *
- * Always RSA-2048 PKCS#1 v1.5 / SHA-256, regardless of the licence's own
- * `scheme` field.
- *
- * Parameters:
- * - `proof_str`: the full `"v1x0.<base64 signature>"` string.
- * - `rsa_pubkey` / `rsa_pubkey_len`: the account's RSA-2048 public key as
- *   DER, in either the PKCS#1 RSAPublicKey or the SubjectPublicKeyInfo
- *   encoding.
- * - `account_id`, `machine_id`: UUID strings.
- * - `fingerprint`: the machine's fingerprint.
- * - `dataset_json`: the client dataset as a JSON string. It is re-serialized
- *   canonically (object keys sorted by UTF-8 byte order at every nesting
- *   level) to reproduce the server's exact signed bytes.
- * - `out_valid`: on `TAMGA_OK`, receives whether the proof is valid.
- *   Distinguish "the call failed" (non-`TAMGA_OK` return) from "the call
- *   succeeded but the proof is invalid" (`TAMGA_OK` + `*out_valid == false`)
- *   -- callers must check both.
+ * It verified the `v1x0.` proof, which the server no longer issues. Verify
+ * the server's `v3.` proof with tamga_offline_proof_v3_verify().
  */
 TAMGA_API enum TamgaErrorCode
-tamga_offline_proof_verify(const char *proof_str, const uint8_t *rsa_pubkey,
-                           uintptr_t rsa_pubkey_len, const char *account_id, const char *machine_id,
+tamga_offline_proof_verify(const char *proof_str, const uint8_t *public_key,
+                           uintptr_t public_key_len, const char *account_id, const char *machine_id,
                            const char *fingerprint, const char *dataset_json, bool *out_valid);
 
 /**
@@ -1446,17 +1353,19 @@ tamga_offline_proof_verify(const char *proof_str, const uint8_t *rsa_pubkey,
 #define TAMGA_PROOF_MAX_AGE_UNLIMITED ((int64_t)-1)
 
 /**
- * What a v2 proof must prove. Versioned by `struct_size` exactly like
- * TamgaVerifyOptions: set it to `sizeof(TamgaProofV2Options)`, or call
- * tamga_proof_v2_options_init().
+ * What a proof must prove. Versioned by `struct_size` exactly like
+ * TamgaVerifyOptions: set it to `sizeof(TamgaProofOptions)`, or call
+ * tamga_proof_options_init().
  */
-typedef struct TamgaProofV2Options {
+typedef struct TamgaProofOptions {
     size_t struct_size;
     /** REQUIRED. The account, machine and fingerprint the proof must name. */
     const char *expected_account_id;
     const char *expected_machine_id;
     const char *expected_fingerprint;
-    /** Optional. The licence and product the proof must name. */
+    /** Optional. The licence and product the proof must name. Set both: the
+     *  product is what stops a proof of one of the account's products being
+     *  accepted by another. */
     const char *expected_license_id;
     const char *expected_product_id;
     /** Optional. The dataset the proof must carry, as a JSON object, compared
@@ -1469,23 +1378,41 @@ typedef struct TamgaProofV2Options {
     int64_t max_age_seconds;
     /** The time to judge by; zero is the system clock. */
     int64_t now_unix;
-} TamgaProofV2Options;
+} TamgaProofOptions;
+
+/** The name this struct had before the v3 proof; the same type. */
+typedef TamgaProofOptions TamgaProofV2Options;
 
 /** Fills `options` with `struct_size` and zeros, so that every REQUIRED field
  *  is still unset and the call fails until the caller sets it. */
+TAMGA_API void tamga_proof_options_init(TamgaProofOptions *options);
+
+/** The same as tamga_proof_options_init(), under its earlier name. */
 TAMGA_API void tamga_proof_v2_options_init(TamgaProofV2Options *options);
 
 /**
- * Verifies a `"v2.<payload>.<signature>"` offline proof -- the Ed25519 form,
- * which carries the licence's state and a timestamp and is checked against
- * the same signing key set as licence files. The older `v1x0.` proof has no
- * time or licence binding and is deprecated; see tamga_offline_proof_verify().
+ * Retired: always `TAMGA_ERR_UNSUPPORTED_SCHEME`, with `*out_payload_json`
+ * NULL. It verified the `v2.` proof, which the server no longer issues; use
+ * tamga_offline_proof_v3_verify().
+ */
+TAMGA_API enum TamgaErrorCode tamga_offline_proof_v2_verify(const char *proof,
+                                                            const struct TamgaSigningKeySet *keys,
+                                                            const TamgaProofV2Options *options,
+                                                            char **out_payload_json);
+
+/**
+ * Verifies a `"v3.<payload>.<signature>"` offline proof (`meta.proof` of
+ * tamga_client_generate_offline_proof()): ML-DSA-87 (FIPS 204, pure) under the
+ * context string `tamga/offline-proof/v3`, against the same signing key set as
+ * licence files. The payload carries the licence's state and a timestamp.
  *
  * In order, the first failure being the answer:
- *   1. the shape (`v2.` + two base64url segments);
- *   2. the signature, over the ASCII of the middle segment and BEFORE it is
- *      decoded, through any key in `keys`: `TAMGA_ERR_SIGNATURE_INVALID`;
- *   3. decode and parse; `"v"` must be 2: `TAMGA_ERR_INVALID_JSON`;
+ *   1. the shape (`v3.` + two base64url segments):
+ *      `TAMGA_ERR_INVALID_BASE64`;
+ *   2. the signature -- exactly TAMGA_ML_DSA_87_SIGNATURE_LEN bytes, over the
+ *      ASCII of the middle segment and BEFORE it is decoded, through any key
+ *      in `keys`: `TAMGA_ERR_SIGNATURE_INVALID`;
+ *   3. decode and parse; `"v"` must be 3: `TAMGA_ERR_INVALID_JSON`;
  *   4. account id, machine id and fingerprint: `TAMGA_ERR_PROOF_MISMATCH`;
  *   5. the optional licence id (`TAMGA_ERR_LICENSE_MISMATCH`) and product
  *      (`TAMGA_ERR_PRODUCT_MISMATCH`);
@@ -1495,25 +1422,24 @@ TAMGA_API void tamga_proof_v2_options_init(TamgaProofV2Options *options);
  *   8. older than `max_age_seconds`: `TAMGA_ERR_PROOF_TOO_OLD`;
  *   9. the optional dataset: `TAMGA_ERR_PROOF_MISMATCH`.
  *
- * Unlike the v1 call this one reports every verdict as an error code rather
- * than through an `out_valid` flag, so ignoring the return value cannot turn
- * a bad proof into a good one.
+ * Every verdict is an error code rather than an `out_valid` flag, so ignoring
+ * the return value cannot turn a bad proof into a good one.
  *
  * `out_payload_json` is optional; on success it receives the verified payload
  * as an owned string (free with tamga_string_free()).
  */
-TAMGA_API enum TamgaErrorCode tamga_offline_proof_v2_verify(const char *proof,
+TAMGA_API enum TamgaErrorCode tamga_offline_proof_v3_verify(const char *proof,
                                                             const struct TamgaSigningKeySet *keys,
-                                                            const TamgaProofV2Options *options,
+                                                            const TamgaProofOptions *options,
                                                             char **out_payload_json);
 
 /**
- * Generates a `"v1x0.<base64 signature>"` offline proof locally.
+ * Generates an offline proof locally.
  *
  * **Not implemented**, and deliberately so. Proof generation is a server-side
  * operation (`POST .../machines/{id}/actions/generate-offline-proof`); this
  * SDK is a client that verifies server-issued material and holds no signing
- * keys. Adding a local RSA private-key operation would be the single
+ * keys. Adding a local private-key operation would be the single
  * highest-risk primitive in the library for no protocol benefit.
  *
  * Use tamga_client_generate_offline_proof() instead, which performs the real
@@ -1522,7 +1448,7 @@ TAMGA_API enum TamgaErrorCode tamga_offline_proof_v2_verify(const char *proof,
  * intact.
  */
 TAMGA_API enum TamgaErrorCode
-tamga_offline_proof_generate(const char *rsa_privkey, const char *account_id,
+tamga_offline_proof_generate(const char *private_key, const char *account_id,
                              const char *machine_id, const char *fingerprint,
                              const char *dataset_json, char **out_proof_str);
 
@@ -2093,30 +2019,49 @@ TAMGA_API TamgaErrorCode tamga_client_set_product_id(TamgaClient *client, const 
  * Asks for, and verifies, a signature on every validation response.
  *
  * The server signs `validate-key`, `validate` and quick-validate responses
- * when the request carries `Tamga-Accept-Signature: algorithm="ed25519";
- * nonce="..."` (RFC 9421, Ed25519). With a key set here this client sends that
- * header with a fresh 24-byte CSPRNG nonce on every request and verifies the
- * answer: the exact `Signature-Input` form, the nonce, the `Content-Digest` of
- * the body, the request's own method and path, the SHA-256 of the request body
- * this client sent (a request with a body must be answered in the
- * five-component form, one without in the four-component form; the other form
- * is a failure, which is what stops a relay stripping `scope.fingerprint` or
- * `scope.entitlements` and forwarding the unscoped call's signed answer), the
- * signature under the key the `keyid` names (then any other held key), and
- * `|created - ts| <= 60 s` -- `meta.ts`, or quick-validate's top-level `ts`;
- * both signed, the local clock plays no part. Failures are
- * `TAMGA_ERR_RESPONSE_SIGNATURE_INVALID`, and the response is not returned.
- * `require` applies to 2xx answers only (the server guarantees a signature
- * there and nowhere else); a non-2xx answer that does carry signature headers
- * is verified anyway, and a bad one is refused.
+ * when the request carries `Tamga-Accept-Signature: algorithm="ml-dsa-87";
+ * nonce="..."`. With a key set here this client sends that header with a
+ * fresh 24-byte CSPRNG nonce (base64url, no padding) on every request. A
+ * signed 2xx reply replaces its body with
+ * `{"meta":{"signed":{"body","content_digest","signature_input","signature"}}}`
+ * -- the original body in base64 plus the RFC 9421 values, ML-DSA-87 under the
+ * context string `tamga/validation-response/v1` -- and this client verifies,
+ * in order:
  *
- * With `require` set, an answer carrying NO signature headers is
+ *   1. the body is exactly that envelope: no other member at any level, no
+ *      repeated key, four strings, `body` standard padded base64;
+ *   2. `signature_input` is the exact canonical form for THIS request: the
+ *      five-component form when it carried a body, the four-component form
+ *      when it did not (the other form is a failure, which is what stops a
+ *      relay stripping `scope.fingerprint` or `scope.entitlements` and
+ *      forwarding the unscoped call's signed answer);
+ *   3. its nonce is the one sent;
+ *   4. `content_digest` is the SHA-512 of the decoded body;
+ *   5. the signature base is rebuilt from this client's own request: method,
+ *      path from the first `/v1/` without the query, and the SHA-512 of the
+ *      exact request body bytes sent;
+ *   6. the 4627-byte signature verifies under the key `keyid` names, and that
+ *      key only -- a set without it fails, and no other held key is tried.
+ *      A key marked retired (a `GET /signing-keys` row with status
+ *      `"retired"`) is never used here: a response is live, so the active key
+ *      signed it. Retired keys still verify files and proofs;
+ *   7. `|created - ts| <= 60 s` -- `meta.ts`, or quick-validate's top-level
+ *      `ts`; both signed, the local clock plays no part.
+ *
+ * Any failure is `TAMGA_ERR_RESPONSE_SIGNATURE_INVALID`, and the response is
+ * not returned. On success the response this client hands back is the decoded
+ * inner body -- exactly what the endpoint would have sent unsigned -- so every
+ * accessor reads it as before. `require` applies to 2xx answers only (the
+ * server signs there and nowhere else); a non-2xx answer that does carry the
+ * envelope is verified anyway, and a bad one is refused.
+ *
+ * With `require` set, a 2xx answer that is not an envelope is
  * `TAMGA_ERR_RESPONSE_SIGNATURE_MISSING`. Without it such an answer passes
  * through unverified, which is what a server that does not sign yet needs --
  * and what an attacker answering in its place also gets, so set `require`.
  *
  * `keys` is copied; free yours whenever you like. It must be the account's
- * pinned Ed25519 keys (see tamga_signing_key_set_add_public_key()), the same
+ * pinned ML-DSA-87 keys (see tamga_signing_key_set_add_public_key()), the same
  * set licence files verify against. NULL turns signing off; `require` without
  * keys is `TAMGA_ERR_NULL_ARGUMENT`.
  */
@@ -2282,12 +2227,10 @@ TAMGA_API bool tamga_response_heartbeat_window_secs(const TamgaResponse *respons
  * How many `signing-keys` resources a tamga_client_list_signing_keys()
  * response carries. Zero for anything else, including an error document.
  *
- * ⚠️ Zero is the ORDINARY state of a healthy account, not a fault.
- * `account_signing_keys` is written only by the rotation handler, which
- * backfills the current key on its way through, so an account that has never
- * rotated has no rows and the route answers `{"data": []}`. Read zero as
- * "nothing has rotated yet" and fall back to the key the application already
- * pins -- never as "this account has no signing key".
+ * Every account publishes its active key from creation, so a successful
+ * listing carries at least one row; zero from a `200` means the account has
+ * no signing key, which the server reports as `422 SIGNING_KEY_MISSING` on
+ * the calls that need one.
  */
 TAMGA_API uintptr_t tamga_response_signing_key_count(const TamgaResponse *response);
 
@@ -2304,8 +2247,9 @@ TAMGA_API uintptr_t tamga_response_signing_key_count(const TamgaResponse *respon
  * offline file's claim carries. That is what makes matching a file to its key
  * a lookup rather than a computation.
  *
- * `*out_public_key` is standard base64 of the raw 32 bytes, read from the wire
- * name `publicKey` -- the ONE camelCase field on an otherwise snake_case
+ * `*out_algorithm` is `ml_dsa_87`. `*out_public_key` is standard base64 of the
+ * key's 2614-byte SubjectPublicKeyInfo DER, read from the wire name
+ * `publicKey` -- the ONE camelCase field on an otherwise snake_case
  * resource. `algorithm`, `status` and `created` are bare, and applying
  * camelCase to the whole resource is as wrong as applying snake_case to all of
  * it.
@@ -3172,9 +3116,10 @@ TAMGA_API TamgaErrorCode tamga_client_delete_machine(TamgaClient *client, const 
  * `POST /machines/{id}/actions/generate-offline-proof`.
  *
  * `dataset_json` must be a JSON object, or NULL for an empty one. The
- * response carries the machine resource plus `meta.proof`; pass that string,
- * with the same account/machine/fingerprint/dataset tuple, to
- * tamga_offline_proof_verify() to check it later with no network access.
+ * response carries the machine resource plus `meta.proof`, a `v3.` proof;
+ * pass that string, with the account/machine/fingerprint (and dataset) it
+ * should name, to tamga_offline_proof_v3_verify() to check it later with no
+ * network access.
  *
  * This is the supported way to obtain a proof -- see
  * tamga_offline_proof_generate(), which deliberately does not sign locally.
@@ -3183,7 +3128,7 @@ TAMGA_API TamgaErrorCode tamga_client_delete_machine(TamgaClient *client, const 
  * always gets `403`, despite holding the `machine.proofs.generate`
  * permission. Proofs have to be minted by a token-authenticated caller and
  * handed to the licence-key client, which can then verify them offline with
- * tamga_offline_proof_verify().
+ * tamga_offline_proof_v3_verify().
  */
 TAMGA_API TamgaErrorCode tamga_client_generate_offline_proof(TamgaClient *client,
                                                              const char *machine_id,
@@ -3191,11 +3136,10 @@ TAMGA_API TamgaErrorCode tamga_client_generate_offline_proof(TamgaClient *client
                                                              TamgaResponse **out_response);
 
 /**
- * The `meta.proof` (`"v1x0..."`, deprecated: it has no time or licence
- * binding) and `meta.proof_v2` (`"v2..."`, see tamga_offline_proof_v2_verify())
- * of a tamga_client_generate_offline_proof() response. Borrowed from the
- * response; NULL when absent -- `proof_v2` is absent from a server that does
- * not mint it yet.
+ * The `meta.proof` of a tamga_client_generate_offline_proof() response, a
+ * `v3.` proof (see tamga_offline_proof_v3_verify()). Borrowed from the
+ * response; NULL when absent. tamga_response_offline_proof_v2() always
+ * returns NULL: the server no longer sends `meta.proof_v2`.
  */
 TAMGA_API const char *tamga_response_offline_proof(const TamgaResponse *response);
 TAMGA_API const char *tamga_response_offline_proof_v2(const TamgaResponse *response);
@@ -3479,7 +3423,7 @@ TAMGA_API TamgaErrorCode tamga_client_reset_entitlement_usage(TamgaClient *clien
 /* --- signing keys -------------------------------------------------------- */
 
 /**
- * `GET /signing-keys` -- every Ed25519 signing key the account has held,
+ * `GET /signing-keys` -- every ML-DSA-87 signing key the account has held,
  * retired ones included.
  *
  * Retired keys are the point. A `.lic` or machine file checked out before a
@@ -3493,7 +3437,7 @@ TAMGA_API TamgaErrorCode tamga_client_reset_entitlement_usage(TamgaClient *clien
  * host, a TLS-intercepting proxy or an edited config inject the attacker's own
  * key and sign any licence. Ship a new public key in a release BEFORE the
  * account rotates, and keep retired keys in the set -- do not "fetch the set
- * again" when a file names an unknown key. In a vendor backend, feed the
+ * again" when a genuine file is refused. In a vendor backend, feed the
  * response body to tamga_signing_key_set_add_json() and verify through
  * tamga_license_file_verify_with_key_set(); the set only changes when the
  * account rotates, and a rotation adds to it, so it can be cached.
@@ -3505,9 +3449,6 @@ TAMGA_API TamgaErrorCode tamga_client_reset_entitlement_usage(TamgaClient *clien
  * here whatever the policy says. An embedded client therefore cannot fetch its
  * own account's key set, and must not try to get one another way: pin the keys
  * in the build with tamga_signing_key_set_add_public_key().
- *
- * ⚠️ `{"data": []}` is the ordinary answer for an account that has never
- * rotated -- see tamga_response_signing_key_count().
  *
  * The listing is not paginated and takes no cursor: an account's key history
  * is a handful of rows.

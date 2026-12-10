@@ -3,17 +3,24 @@
  *
  * The server signs the three validation endpoints when the request carries
  *
- *     Tamga-Accept-Signature: algorithm="ed25519"; nonce="<nonce>"
+ *     Tamga-Accept-Signature: algorithm="ml-dsa-87"; nonce="<nonce>"
  *
- * with an RFC 9421 subset: Content-Digest, Signature-Input and Signature, in
- * one exact canonical form. Without it, anything that can answer the request
- * can answer `valid: true` -- a hosts-file entry, a proxy with its own CA -- and
- * TLS alone cannot tell the licence server from something that merely holds a
- * certificate the client's trust store accepts.
+ * with an RFC 9421 subset under ML-DSA-87 and the context string
+ * "tamga/validation-response/v1". A signed 2xx reply replaces its body with
  *
- * What is signed is the status, the body's digest, the request method and the
- * request path, and the signature parameters, which carry a fresh nonce. So a
- * recorded response cannot be replayed onto another request, another path or
+ *     {"meta":{"signed":{"body","content_digest","signature_input","signature"}}}
+ *
+ * -- the original body in base64 plus the three RFC 9421 field values -- and
+ * sends no signature headers: a 4627-byte signature is about 6.2 KB of base64,
+ * more than a reverse proxy's default response-header buffer. Without a
+ * signature, anything that can answer the request can answer `valid: true` --
+ * a hosts-file entry, a proxy with its own CA -- and TLS alone cannot tell the
+ * licence server from something that merely holds a certificate the client's
+ * trust store accepts.
+ *
+ * What is signed is the status, the body's digest, the request method, path
+ * and body digest, and the signature parameters, which carry a fresh nonce. So
+ * a recorded response cannot be replayed onto another request, another path or
  * another moment.
  */
 #ifndef TAMGA_HTTP_RESPONSE_SIGNATURE_H
@@ -45,14 +52,11 @@ typedef struct TamgaSignedRequest {
     size_t body_len;
 } TamgaSignedRequest;
 
-/** What the response carried. Any of the three header values may be NULL. */
+/** What the response carried. */
 typedef struct TamgaSignedResponse {
     int status;
     const char *body;
     size_t body_len;
-    const char *content_digest;
-    const char *signature_input;
-    const char *signature;
 } TamgaSignedResponse;
 
 /**
@@ -65,32 +69,41 @@ TAMGA_NODISCARD bool tamga_signature_nonce_generate(char *out);
 
 /**
  * Verifies a response, in the contract's order:
- *   1. `Signature-Input` matches the exact canonical shape FOR THIS REQUEST:
- *      the five-component form when it carried a body, the four-component form
- *      when it did not. The other form is a failure either way -- a four-
+ *   1. the body is exactly the envelope: an object whose only member is
+ *      `meta`, whose only member is `signed`, holding exactly the four string
+ *      members -- no other member at any level and no repeated key -- and
+ *      `body` decodes as standard padded base64;
+ *   2. `signature_input` matches the exact canonical shape FOR THIS REQUEST:
+ *      the five-component form when it carried a body, the four-component
+ *      form when it did not. The other form is a failure either way -- a four-
  *      component reply to a request with a body is a downgrade that would let
  *      a relay strip `scope.fingerprint` and forward the unscoped answer;
- *   2. its nonce is the one this request sent;
- *   3. `Content-Digest` is the SHA-256 of the body bytes;
- *   4. the signature base is rebuilt from the request's own method, path (cut
+ *   3. its nonce is the one this request sent;
+ *   4. `content_digest` is the SHA-512 of the decoded body;
+ *   5. the signature base is rebuilt from the request's own method, path (cut
  *      at the first `/v1/`, so a reverse proxy that prefixes a path still
- *      matches) and, for the five-component form, the SHA-256 of the body
+ *      matches) and, for the five-component form, the SHA-512 of the body
  *      bytes it sent;
- *   5. the signature verifies under `keys` -- the key `keyid` names first, then
- *      every other;
- *   6. `|created - ts| <= 60 s`, both signed: `meta.ts` for a request with a
+ *   6. `signature` decodes to exactly 4627 bytes and verifies under the key
+ *      `keyid` names, and that key only: a set without it fails, and no other
+ *      held key is tried;
+ *   7. `|created - ts| <= 60 s`, both signed: `meta.ts` for a request with a
  *      body, the top-level `ts` of quick-validate's flat reply for one without.
  *      The local clock plays no part.
  *
- * With none of the three headers present the answer is
+ * A body that does not name `meta.signed` at all is unsigned: the answer is
  * TAMGA_ERR_RESPONSE_SIGNATURE_MISSING when `require` is set and TAMGA_OK
  * otherwise (an unsigned response from a server that does not sign yet passes
- * through). Headers present but wrong, or only some of them, are always
- * TAMGA_ERR_RESPONSE_SIGNATURE_INVALID.
+ * through), with `*out_body` NULL. A body that does name it but is anything
+ * other than a valid envelope is always TAMGA_ERR_RESPONSE_SIGNATURE_INVALID.
+ *
+ * On TAMGA_OK for a verified envelope, `*out_body` receives the decoded inner
+ * body -- the response the endpoint would have sent unsigned -- allocated with
+ * tamga_malloc (NUL-terminated, length in `*out_body_len`). A failure never
+ * hands back that body.
  */
-TAMGA_NODISCARD TamgaErrorCode tamga_response_signature_verify(const TamgaSigningKeySet *keys,
-                                                               bool require,
-                                                               const TamgaSignedRequest *request,
-                                                               const TamgaSignedResponse *response);
+TAMGA_NODISCARD TamgaErrorCode tamga_response_signature_verify(
+    const TamgaSigningKeySet *keys, bool require, const TamgaSignedRequest *request,
+    const TamgaSignedResponse *response, char **out_body, size_t *out_body_len);
 
 #endif /* TAMGA_HTTP_RESPONSE_SIGNATURE_H */
