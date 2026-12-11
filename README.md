@@ -314,6 +314,7 @@ the whole term. If you want a bounded offline period, pass a `ttl` to
 | `TAMGA_C_BUILD_EXAMPLES` | `OFF` | Build `examples/` |
 | `TAMGA_HARDWARE_FINGERPRINT` | `ON` | Compile the platform readers behind `tamga_hw_fingerprint_detect()`; `OFF` drops the Windows and macOS system-library links |
 | `TAMGA_WARNINGS_AS_ERRORS` | `OFF` | Promote compiler warnings to errors |
+| `TAMGA_ENABLE_TEST_SIGNER` | `OFF` | Build the **test-only** signer library `tamga_testing` (see [Testing your integration](#testing-your-integration)); never ship it |
 | `TAMGA_C_ENABLE_ASAN` | `OFF` | AddressSanitizer + UndefinedBehaviorSanitizer |
 | `TAMGA_C_ENABLE_COVERAGE` | `OFF` | Source-based coverage instrumentation |
 | `TAMGA_C_ENABLE_FUZZ` | `OFF` | Build the libFuzzer targets (clang) |
@@ -1004,6 +1005,119 @@ hashing, and never written to disk. Nothing is executed: no `wmic`, `ioreg`,
 A patched binary can still send any string; detection protects against casual
 imaging and cloning and against integration mistakes. `examples/hardware_fingerprint.c`
 prints `<fingerprint hex> <source label>` for the machine it runs on.
+
+## Testing your integration
+
+`libtamga` only verifies. To test your own code paths end to end -- a licence
+file that has expired, a suspended licence, a machine file for another
+fingerprint, a signed validation response, a key that was rotated out -- you
+need something that signs. `TAMGA_ENABLE_TEST_SIGNER=ON` builds one as a
+separate library, `tamga_testing` (`#include <tamga_testing.h>`), that makes
+real ML-DSA-87 keys and builds the same artefacts the server does, which your
+build then verifies through the public API, unchanged.
+
+> **For tests only.** A key made here is worthless as a credential: anyone
+> holding this library can mint a file your build would accept if it trusted
+> that key. **Never embed a test public key in a build you ship**, never link
+> `tamga_testing` into a shipped binary, and never use it with real licence
+> keys, customer data or production accounts. It is OFF by default, kept apart
+> from `BUILD_TESTING`, and with it off the production library is exactly what
+> it was -- it contains no signing or key generation code, and CI asserts that.
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(tamga
+    GIT_REPOSITORY https://github.com/tamga-sh/tamga-c.git
+    GIT_TAG        v1.8.1)
+
+# Only for your test build. Your shipped target links tamga::tamga as before.
+set(TAMGA_ENABLE_TEST_SIGNER ON CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(tamga)
+
+add_executable(my_integration_tests tests.c)
+# INSTEAD of tamga::tamga: tamga_testing already carries the library.
+target_link_libraries(my_integration_tests PRIVATE tamga::tamga_testing)
+```
+
+Against an installed package (configured with `-DTAMGA_ENABLE_TEST_SIGNER=ON`
+on install), the signer is the optional `testing` component:
+
+```cmake
+find_package(tamga 1.8 REQUIRED COMPONENTS testing)
+target_link_libraries(my_integration_tests PRIVATE tamga::tamga_testing)
+```
+
+`tamga_testing` is a static library over `tamga_static`. Link it *instead of*
+`tamga::tamga`, never beside the shared library: the builders use internals the
+shared library hides, and two copies of the library in one process is not a
+test of anything.
+
+```c
+#include <tamga.h>
+#include <tamga_testing.h>
+
+TamgaTestingKey *key = NULL;
+TamgaSigningKeySet *pinned = NULL;
+tamga_testing_key_generate(&key);              /* OS CSPRNG; or _key_from_seed() */
+tamga_signing_key_set_new(&pinned);
+tamga_testing_key_set_add(pinned, key);        /* what your build would pin */
+
+TamgaTestingLicenseSpec spec;
+tamga_testing_license_spec_init(&spec);        /* a valid licence for the default ids */
+spec.suspended = true;                         /* ... then change what the test is about */
+spec.overrides_json = "{\"data\":{\"attributes\":{\"max_machines\":1}}}";
+
+char *payload = NULL, *pem = NULL;
+tamga_testing_license_payload(key, &spec, &payload);
+tamga_testing_license_file_encrypted(key, payload, spec.license_key, &pem);
+
+TamgaVerifyOptions options;
+tamga_verify_options_init(&options);
+TamgaLicenseFile *file = NULL;
+TamgaErrorCode rc = tamga_license_file_verify_ex(pem, strlen(pem), NULL, pinned,
+                                                 spec.license_key, &options, &file);
+/* rc == TAMGA_ERR_LICENSE_SUSPENDED, and `file` is the verified licence. */
+
+tamga_license_file_free(file);
+tamga_string_free(pem);       /* every string the builders return */
+tamga_string_free(payload);
+tamga_signing_key_set_free(pinned);
+tamga_testing_key_free(key);  /* zeroes the secret key */
+```
+
+| Builds | Functions |
+|---|---|
+| Keys | `tamga_testing_key_generate`, `_key_from_seed`, `_key_public_spki`, `_key_public_base64`, `_key_id`, `_key_free` |
+| Signatures | `tamga_testing_sign` (one of the four contexts below), `_sign_with_raw_context` (for negative tests: signs under a context no format uses) |
+| Licence file | `_license_payload`, `_license_file_plain`, `_license_file_encrypted` |
+| Machine file | `_machine_payload`, `_machine_file_plain`, `_machine_file_encrypted` |
+| Offline proof | `_proof_payload`, `_offline_proof` (the `v3.` string) |
+| Signed validation response | `_signed_response`, `_nonce_from_accept_signature` |
+| Key set | `_key_set_add`, `_signing_keys_json` (a `GET /signing-keys` body, any key `retired`) |
+
+A payload builder starts from a complete, valid payload for the default
+(documented) ids and lets you change **every** field, in two ways. Typed fields
+sit on the spec struct (`suspended`, `expiry`, `issued_at`, `file_ttl_seconds`,
+`entitlements`, the ids, the licence key, the fingerprint). Anything else goes
+in `overrides_json`, an RFC 7396 merge patch applied to the payload tree:
+members replace, objects merge, `null` deletes a member. To sign a payload you
+wrote yourself, pass your JSON straight to `tamga_testing_license_file_plain()`
+(or `_machine_file_*`, `_offline_proof`) and skip the payload builder: the file
+builders sign whatever JSON they are given, valid or not, so a test can also
+produce the malformed files a verifier must refuse.
+
+The four contexts are the production ones, taken from the library's own table
+(`TAMGA_TESTING_CONTEXT_LICENSE_FILE`, `_MACHINE_FILE`, `_OFFLINE_PROOF`,
+`_VALIDATION_RESPONSE`), so what the signer signs under is by construction what
+the verifier checks.
+
+Signing is hedged (randomised), so two signatures over the same input differ;
+a test asserts that the *verifier* accepts, never that bytes equal a stored
+signature. `tamga_testing_key_from_seed()` is deterministic, which is how the
+key a test pins can be stable across runs. The random bytes come from the
+operating system (`getrandom`, `arc4random_buf`, `BCryptGenRandom`), and the
+seed and every signing nonce are zeroed after use. The `TamgaTestingKey` holds
+the secret key; free it with `tamga_testing_key_free()`, which zeroes it.
 
 ## Cryptography
 

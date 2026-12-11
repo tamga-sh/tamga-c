@@ -28,6 +28,14 @@ two upstream functions it is made of, so that one function is the only ML-DSA
 symbol in the shared library and the static archive, and no signing code is
 present.
 
+`tamga_mldsa_testing.c` and `tamga_mldsa_testing.h` are a second, separate
+build of the same unmodified sources for the test-only signer library
+(`TAMGA_ENABLE_TEST_SIGNER=ON`, `include/tamga_testing.h`): key generation and
+signing compiled in, verification and randomised APIs out, namespace
+`tamga_mldsa_testing_impl`, everything `static` but `tamga_mldsa_testing_keypair()`
+and `tamga_mldsa_testing_sign()`. It is not part of `libtamga`; with the option
+off it is not compiled at all.
+
 It also sets `MLD_CONFIG_CUSTOM_ALLOC_FREE`, so the verifier's large working
 buffers (about 70 KiB) come from `tamga_malloc()` instead of the stack.
 Upstream zeroises each buffer before freeing it, and an allocation failure is

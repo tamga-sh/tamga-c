@@ -32,6 +32,14 @@ option(TAMGA_BUILD_SHARED   "Build the shared library in addition to the static 
 option(TAMGA_C_BUILD_TESTS  "Build the test suites"  ON)
 option(TAMGA_C_BUILD_EXAMPLES "Build examples/"      OFF)
 
+# A TEST-ONLY ML-DSA-87 signer and signed-artefact builders, as the separate
+# library `tamga_testing` (include/tamga_testing.h). OFF by default, and kept
+# apart from BUILD_TESTING on purpose: this builds key generation and signing,
+# which the production library never contains. See "Testing your integration"
+# in README.md.
+option(TAMGA_ENABLE_TEST_SIGNER
+    "Build the test-only signer library tamga_testing (never ship it)" OFF)
+
 # --- library targets -------------------------------------------------------
 #
 # Static and shared are compiled separately rather than sharing an OBJECT
@@ -99,10 +107,54 @@ else()
 endif()
 add_library(tamga::tamga_static ALIAS tamga_static)
 
+# --- test-only signer ----------------------------------------------------
+#
+# A static library over tamga_static: the builders reuse its internals (SHA-2,
+# AES-GCM, HKDF, the JSON writer), which the shared library hides. Nothing here
+# is part of libtamga, so with the option OFF the production targets are
+# unchanged.
+if(TAMGA_ENABLE_TEST_SIGNER)
+    add_library(tamga_testing STATIC
+        src/testing/random.c
+        src/testing/key.c
+        src/testing/overrides.c
+        src/testing/payload.c
+        src/testing/files.c
+        src/testing/response.c
+        third_party/mldsa-native/tamga_mldsa_testing.c
+    )
+    target_include_directories(tamga_testing
+        PUBLIC
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+            $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+            ${TAMGA_MLDSA_INCLUDE_DIR}
+    )
+    target_link_libraries(tamga_testing PUBLIC tamga_static)
+    if(WIN32)
+        target_link_libraries(tamga_testing PRIVATE bcrypt)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # getrandom() in src/testing/random.c; -std=c11 hides it otherwise.
+        target_compile_definitions(tamga_testing PRIVATE _DEFAULT_SOURCE=1)
+    endif()
+    set_target_properties(tamga_testing PROPERTIES
+        OUTPUT_NAME tamga_testing
+        POSITION_INDEPENDENT_CODE ON
+        C_VISIBILITY_PRESET hidden
+    )
+    tamga_set_warnings(tamga_testing)
+    tamga_apply_sanitizers(tamga_testing)
+    add_library(tamga::tamga_testing ALIAS tamga_testing)
+endif()
+
 # --- installation ----------------------------------------------------------
 set(TAMGA_INSTALL_TARGETS tamga_static)
 if(TAMGA_BUILD_SHARED)
     list(APPEND TAMGA_INSTALL_TARGETS tamga_shared)
+endif()
+if(TAMGA_ENABLE_TEST_SIGNER)
+    list(APPEND TAMGA_INSTALL_TARGETS tamga_testing)
 endif()
 
 install(TARGETS ${TAMGA_INSTALL_TARGETS}
@@ -114,6 +166,11 @@ install(TARGETS ${TAMGA_INSTALL_TARGETS}
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/include/tamga.h
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
 )
+if(TAMGA_ENABLE_TEST_SIGNER)
+    install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/include/tamga_testing.h
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+    )
+endif()
 
 include(CMakePackageConfigHelpers)
 write_basic_package_version_file(

@@ -34,4 +34,14 @@ foreach(_tamga_alias tamga::tamga tamga_c::tamga_c)
 endforeach()
 unset(_tamga_alias)
 
+# The optional `testing` component: the test-only signer, present only when the
+# package was built with -DTAMGA_ENABLE_TEST_SIGNER=ON. A consumer that does not
+# ask for it never sees it. It is a separate library and is linked INSTEAD of
+# tamga::tamga, never beside it (see tamga_testing.h).
+if(TARGET tamga::tamga_testing)
+    set(tamga_testing_FOUND TRUE)
+else()
+    set(tamga_testing_FOUND FALSE)
+endif()
+
 check_required_components(tamga)

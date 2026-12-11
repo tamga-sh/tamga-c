@@ -47,6 +47,8 @@ tamga-c/
 │   │                       #   (verify-only wrapper over third_party/mldsa-native)
 │   ├── checkout/           # pem, cert, claims, license_file, machine_file
 │   ├── proof.c             # machine offline proof
+│   ├── testing/            # the TEST-ONLY signer (tamga_testing), built only with
+│   │                       #   -DTAMGA_ENABLE_TEST_SIGNER=ON; NOT in src/sources.cmake
 │   ├── models/validation.c # the 24 validation codes
 │   └── http/               # transport seam, curl and winhttp backends, client, endpoints
 ├── tests/
@@ -54,11 +56,13 @@ tamga-c/
 │   ├── unit/               # per-module, incl. RFC/NIST known-answer vectors
 │   ├── integration/        # offline formats against real fixtures
 │   ├── http/               # endpoints via a mock transport, no sockets
+│   ├── testing/            # round trips of the test signer through the public verifiers
 │   ├── fuzz/               # libFuzzer targets for every untrusted-input parser
 │   ├── fixtures/           # committed key material and offline files (see its README);
 │   │                       #   server-machine-files/ is the only set this repo did not produce
 │   └── c/                  # THE v1.2.2 ABI harness (see its CMakeLists for the one edit)
-├── third_party/mldsa-native/ # vendored ML-DSA-87 verifier, verify-only (see its README)
+├── third_party/mldsa-native/ # vendored ML-DSA-87 verifier, verify-only (see its README);
+│                           #   tamga_mldsa_testing.c is a SECOND build with signing, for tamga_testing only
 ├── tools/fixture-generator/ # dev-only: hardening_fixtures.py (Python cryptography >= 48)
 └── examples/
 ```
@@ -150,6 +154,22 @@ goes through `tamga_key_set_verify()` to the one `tamga_key_set_refuse()`
 answer. A key is live for signed responses only with `status` exactly
 `"active"` and no `retired` member (NUL-safe comparisons throughout).
 `third_party/mldsa-native/SHA256SUMS` pins the vendored files; CI checks it.
+
+**The test-only signer (`include/tamga_testing.h`, `src/testing/`).**
+`TAMGA_ENABLE_TEST_SIGNER=ON` (default OFF, deliberately not `BUILD_TESTING`)
+adds a separate static library `tamga_testing` over `tamga_static`; with it OFF
+no target, source or symbol of `libtamga` changes (the shared library is
+byte-identical, and a CI job asserts `libtamga.a` still exports only
+`tamga_mldsa_verify`). `third_party/mldsa-native/tamga_mldsa_testing.c` is a
+second single-TU build of the unmodified vendored sources with key generation
+and signing on, namespace `tamga_mldsa_testing_impl`, everything static but
+`tamga_mldsa_testing_keypair/_sign`; the randomness comes from the OS CSPRNG in
+`src/testing/random.c` and is zeroised after use. Contexts come from the
+library's own `tamga_signing_context_string()`, so the signer cannot drift from
+the verifier. Never add these sources to `src/sources.cmake`, never let a
+shipped target link `tamga_testing`, and keep the README's "never embed a test
+public key in a shipped build" warning. Its tests live in `tests/testing/` and
+verify only through the public API.
 
 ### Canonical JSON sorts keys by UTF-8 bytes
 
