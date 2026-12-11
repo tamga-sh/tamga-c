@@ -61,6 +61,11 @@ add_subdirectory(http)
 # frozen enum values and the exported symbols.
 add_subdirectory(c)
 
+# The test-only signer's own tests; configured only when it is built.
+if(TAMGA_ENABLE_TEST_SIGNER)
+    add_subdirectory(testing)
+endif()
+
 if(TAMGA_C_ENABLE_FUZZ)
     # TAMGA_SOURCES is set by src/sources.cmake in the top-level scope; the
     # fuzz targets rebuild the library from it with coverage instrumentation.
