@@ -302,16 +302,16 @@ TT_TEST(a_signature_under_the_wrong_context_is_refused) {
     TT_ASSERT(built_init(&built, false));
     tamga_testing_license_spec_init(&spec);
     TT_ASSERT_EQ_INT(tamga_testing_license_payload(built.key, &spec, &payload), TAMGA_OK);
-    enc = tamga_base64_encode_alloc((const unsigned char *)payload, strlen(payload));
+    enc = tamga_testing_base64((const unsigned char *)payload, strlen(payload));
     TT_ASSERT_NOT_NULL(enc);
     TT_ASSERT_EQ_INT(tamga_testing_sign(built.key, TAMGA_TESTING_CONTEXT_MACHINE_FILE,
                                         (const unsigned char *)enc, strlen(enc), signature),
                      TAMGA_OK);
-    sig = tamga_base64_encode_alloc(signature, sizeof(signature));
+    sig = tamga_testing_base64(signature, sizeof(signature));
     TT_ASSERT_NOT_NULL(sig);
     (void)snprintf(certificate, sizeof(certificate),
                    "{\"enc\":\"%s\",\"sig\":\"%s\",\"alg\":\"base64+ml-dsa-87\"}", enc, sig);
-    body = tamga_base64_encode_alloc((const unsigned char *)certificate, strlen(certificate));
+    body = tamga_testing_base64((const unsigned char *)certificate, strlen(certificate));
     TT_ASSERT_NOT_NULL(body);
     (void)snprintf(pem, sizeof(pem),
                    "-----BEGIN LICENSE FILE-----\n%s\n-----END LICENSE FILE-----\n", body);

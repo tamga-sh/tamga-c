@@ -13,6 +13,7 @@
 #include "tamga_mem.h"
 #include "tamga_test.h"
 #include "tamga_testing.h"
+#include "testing/testing_internal.h"
 #include "util/base64.h"
 
 #define TH_MAYBE_UNUSED TT_MAYBE_UNUSED
@@ -87,7 +88,7 @@ TH_MAYBE_UNUSED static char *th_tamper(const char *pem, const char *which) {
     at += strlen(needle);
     /* Another valid base64 character, so the value still decodes. */
     *at = (*at == 'A') ? 'B' : 'A';
-    body = tamga_base64_encode_alloc(json, json_len);
+    body = tamga_testing_base64(json, json_len);
     tamga_free(json);
     if (body == NULL) {
         return NULL;

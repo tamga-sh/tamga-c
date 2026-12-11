@@ -226,7 +226,7 @@ TT_TEST(a_proof_signed_under_another_context_is_refused) {
     TT_ASSERT_EQ_INT(tamga_testing_sign(fixture.key, TAMGA_TESTING_CONTEXT_LICENSE_FILE,
                                         (const unsigned char *)middle, middle_len, signature),
                      TAMGA_OK);
-    sig_b64 = tamga_base64_encode_alloc(signature, sizeof(signature));
+    sig_b64 = tamga_testing_base64(signature, sizeof(signature));
     TT_ASSERT_NOT_NULL(sig_b64);
     for (i = 0u; sig_b64[i] != '\0'; i++) {
         sig_b64[i] = (sig_b64[i] == '+') ? '-' : (sig_b64[i] == '/') ? '_' : sig_b64[i];
