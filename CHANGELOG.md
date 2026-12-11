@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.1](https://github.com/tamga-sh/tamga-c/compare/v1.8.0...v1.8.1) (2026-12-11)
+
+
+### Features
+
+* **testing:** add a test-only ML-DSA-87 signer and signed-artefact builders ([#60](https://github.com/tamga-sh/tamga-c/issues/60)) ([d6b6356](https://github.com/tamga-sh/tamga-c/commit/d6b6356da97bc0bae582fa498defc02fd94b2832))
+
 ## [1.8.0](https://github.com/tamga-sh/tamga-c/compare/v1.7.0...v1.8.0) (2026-12-10)
 
 
