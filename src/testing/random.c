@@ -3,10 +3,9 @@
  * itself reads entropy only for a response nonce; this is the test signer's own
  * reader, so that file stays untouched.
  */
-#if defined(__linux__) && !defined(_DEFAULT_SOURCE)
-#define _DEFAULT_SOURCE 1
-#endif
-
+/* getrandom() needs _DEFAULT_SOURCE under -std=c11; the build defines it for this
+ * target on Linux (CMakeLists.txt), not this file, so it is not a reserved
+ * identifier declared in source. */
 #include "testing/testing_internal.h"
 
 #include <stdio.h>

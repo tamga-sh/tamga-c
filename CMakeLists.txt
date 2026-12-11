@@ -134,6 +134,9 @@ if(TAMGA_ENABLE_TEST_SIGNER)
     target_link_libraries(tamga_testing PUBLIC tamga_static)
     if(WIN32)
         target_link_libraries(tamga_testing PRIVATE bcrypt)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # getrandom() in src/testing/random.c; -std=c11 hides it otherwise.
+        target_compile_definitions(tamga_testing PRIVATE _DEFAULT_SOURCE=1)
     endif()
     set_target_properties(tamga_testing PROPERTIES
         OUTPUT_NAME tamga_testing
