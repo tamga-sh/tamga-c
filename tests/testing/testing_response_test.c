@@ -35,9 +35,22 @@ typedef struct Server {
     int calls;
 } Server;
 
-/* "YYYY-MM-DDTHH:MM:SS.000Z" for Unix seconds, without leaning on the C
- * library's gmtime (not thread-safe, absent as gmtime_r on MSVC). */
-static void iso_time(int64_t t, char *out, size_t cap) {
+/* Writes `value` as `width` decimal digits at out[*at], zero padded. */
+static void put_digits(char *out, size_t *at, int64_t value, size_t width) {
+    size_t i;
+
+    for (i = width; i > 0u; i--) {
+        out[*at + i - 1u] = (char)('0' + (value % 10));
+        value /= 10;
+    }
+    *at += width;
+}
+
+/* "YYYY-MM-DDTHH:MM:SS.000Z" (24 characters and a NUL) for Unix seconds, without
+ * leaning on the C library's gmtime (not thread-safe, absent as gmtime_r on
+ * MSVC). Digits are written by hand: a bounded snprintf of a 64-bit year trips
+ * -Wformat-truncation on gcc. */
+static void iso_time(int64_t t, char out[25]) {
     int64_t days = t / 86400;
     int64_t rest = t % 86400;
     int64_t z = days + 719468;
@@ -49,13 +62,23 @@ static void iso_time(int64_t t, char *out, size_t cap) {
     int64_t mp = (5 * doy + 2) / 153;
     int64_t day = doy - (153 * mp + 2) / 5 + 1;
     int64_t month = mp < 10 ? mp + 3 : mp - 9;
+    size_t at = 0u;
 
     if (month <= 2) {
         year++;
     }
-    (void)snprintf(out, cap, "%04lld-%02lld-%02lldT%02lld:%02lld:%02lld.000Z", (long long)year,
-                   (long long)month, (long long)day, (long long)(rest / 3600),
-                   (long long)((rest % 3600) / 60), (long long)(rest % 60));
+    put_digits(out, &at, year, 4u);
+    out[at++] = '-';
+    put_digits(out, &at, month, 2u);
+    out[at++] = '-';
+    put_digits(out, &at, day, 2u);
+    out[at++] = 'T';
+    put_digits(out, &at, rest / 3600, 2u);
+    out[at++] = ':';
+    put_digits(out, &at, (rest % 3600) / 60, 2u);
+    out[at++] = ':';
+    put_digits(out, &at, rest % 60, 2u);
+    memcpy(&out[at], ".000Z", 6u);
 }
 
 static bool server_perform(void *user_data, const char *method, const char *url,
@@ -65,7 +88,7 @@ static bool server_perform(void *user_data, const char *method, const char *url,
     Server *server = (Server *)user_data;
     TamgaTestingSignedRequest request;
     char inner[1024];
-    char ts[40];
+    char ts[25];
     char *envelope = NULL;
     const char *accept = NULL;
     int64_t now = 0;
@@ -95,7 +118,7 @@ static bool server_perform(void *user_data, const char *method, const char *url,
         return false;
     }
     created = (server->fault == FAULT_STALE_CREATED) ? now + 3600 : now;
-    iso_time(now, ts, sizeof(ts));
+    iso_time(now, ts);
     /* The flat reply of the body-less route, the data/meta one of the rest. */
     flat = strstr(url, "/actions/validate") != NULL && strstr(url, "validate-key") == NULL &&
            body_len == 0u;
