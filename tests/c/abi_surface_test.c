@@ -86,6 +86,24 @@ _Static_assert(TAMGA_ERR_HW_INVALID_OPTIONS == 62, "appended ABI value changed")
 _Static_assert(TAMGA_ERR_HW_RESERVED_METADATA_KEY == 63, "appended ABI value changed");
 
 /*
+ * The offline-activation block, appended in 1.9.0 after the hardware block.
+ * Both ends pinned, for the same reason every block above pins its ends.
+ */
+_Static_assert(TAMGA_ERR_OFFLINE_BUNDLE_INVALID == 64, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_OFFLINE_NO_PENDING_REQUEST == 65, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_OFFLINE_NONCE_MISMATCH == 66, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_OFFLINE_BUNDLE_OUTDATED == 67, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_OFFLINE_BUNDLE_REVOKED == 68, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_OFFLINE_ALREADY_INSTALLED == 69, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_OFFLINE_RECEIPT_LIMIT == 70, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_CLOCK_ROLLBACK == 71, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_STATE_TAMPERED == 72, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_STATE_MISSING == 73, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_STATE_BACKEND == 74, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_OFFLINE_REQUEST_INVALID == 75, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_OFFLINE_CONFIG_INVALID == 76, "appended ABI value changed");
+
+/*
  * The source, strength and reason numbers are wire-adjacent: the labels are the
  * contract, but a binary compiled against an older header passes these numbers
  * across the ABI.

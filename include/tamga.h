@@ -465,7 +465,57 @@ typedef enum TamgaErrorCode {
     TAMGA_ERR_HW_INVALID_OPTIONS = 62,
     /** The caller's own activation metadata already holds the reserved key
      *  `fingerprint`. It is refused rather than overwritten or dropped. */
-    TAMGA_ERR_HW_RESERVED_METADATA_KEY = 63
+    TAMGA_ERR_HW_RESERVED_METADATA_KEY = 63,
+
+    /* --- offline activation, added in 1.9 ---------------------------------
+     *
+     * The client-side names of module 21 (docs/sdk.md section 19.6); none of
+     * them is ever on the wire. The checklist errors of a bundle's files
+     * (EXPIRED, LICENSE_SUSPENDED, FINGERPRINT_MISMATCH, ...) keep their
+     * existing codes.
+     */
+
+    /**
+     * The text is not a genuine offline bundle for this build: the format,
+     * the `alg`, the signature, the signing key and the shape of the signed
+     * payload all land here, with one fixed message, so a forgery cannot learn
+     * which check it failed. A bundle signed by a retired key is refused at
+     * import too (an installed one still verifies).
+     */
+    TAMGA_ERR_OFFLINE_BUNDLE_INVALID = 64,
+    /** No activation or renewal request is waiting for a bundle (none was
+     *  made, it was answered, discarded, or is older than 30 days). */
+    TAMGA_ERR_OFFLINE_NO_PENDING_REQUEST = 65,
+    /** The bundle answers another request than the pending one. */
+    TAMGA_ERR_OFFLINE_NONCE_MISMATCH = 66,
+    /** A renewal that is for another licence or machine than the installed
+     *  bundle's, or is not newer than it. */
+    TAMGA_ERR_OFFLINE_BUNDLE_OUTDATED = 67,
+    /** The bundle was handed back through a deactivation receipt. */
+    TAMGA_ERR_OFFLINE_BUNDLE_REVOKED = 68,
+    /** A bundle is already installed; renew or deactivate it before
+     *  activating again, so a seat is never silently stranded. */
+    TAMGA_ERR_OFFLINE_ALREADY_INSTALLED = 69,
+    /** Sixteen deactivation receipts are already waiting to be carried to the
+     *  page; clear one before deactivating again. */
+    TAMGA_ERR_OFFLINE_RECEIPT_LIMIT = 70,
+    /** The system clock is behind the highest time this device has seen by
+     *  more than the rollback tolerance. The application decides what to do;
+     *  importing a fresh bundle is the way out. */
+    TAMGA_ERR_CLOCK_ROLLBACK = 71,
+    /** The sealed state record failed authentication or is malformed, or is
+     *  not a regular file (oversize, a symlink, a directory). Starting a new
+     *  activation request recovers from it. */
+    TAMGA_ERR_STATE_TAMPERED = 72,
+    /** Nothing is installed on this device (no record, or no bundle in it). */
+    TAMGA_ERR_STATE_MISSING = 73,
+    /** The state backend could not read or write the record. */
+    TAMGA_ERR_STATE_BACKEND = 74,
+    /** The request would not be accepted by the server, or does not fit a QR
+     *  code. The message names the member, never a value. */
+    TAMGA_ERR_OFFLINE_REQUEST_INVALID = 75,
+    /** The offline activator's configuration is unusable. */
+    TAMGA_ERR_OFFLINE_CONFIG_INVALID = 76
 } TamgaErrorCode;
 
 /* ======================================================================
