@@ -12,6 +12,15 @@
 #include "tamga_test.h"
 #include "util/json.h"
 
+/* An assertion for helpers that return a value: it records the failure and
+ * carries on, where TT_ASSERT returns void. */
+#define OT_CHECK(cond)                                                                             \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            TT_FAIL_("expected true: %s", #cond);                                                  \
+        }                                                                                          \
+    } while (0)
+
 /* A whole file under tests/fixtures, NUL terminated and malloc'd (free() it).
  * NULL when it cannot be read. */
 TT_MAYBE_UNUSED static char *ot_read_fixture(const char *relative, size_t *out_len) {
@@ -29,7 +38,8 @@ TT_MAYBE_UNUSED static char *ot_read_fixture(const char *relative, size_t *out_l
         (void)fprintf(stderr, "fixture not found: %s\n", path);
         return NULL;
     }
-    if (fseek(file, 0, SEEK_END) != 0 || (size = ftell(file)) < 0 || fseek(file, 0, SEEK_SET) != 0) {
+    if (fseek(file, 0, SEEK_END) != 0 || (size = ftell(file)) < 0 ||
+        fseek(file, 0, SEEK_SET) != 0) {
         (void)fclose(file);
         return NULL;
     }

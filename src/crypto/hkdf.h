@@ -41,4 +41,16 @@ TAMGA_NODISCARD bool tamga_derive_license_file_key(const char *license_key,
 TAMGA_NODISCARD bool tamga_derive_machine_file_key(const char *license_key, const char *fingerprint,
                                                    unsigned char out[TAMGA_FILE_KEY_LEN]);
 
+/**
+ * The key that seals the offline-activation state record (module 21, section
+ * 6.0): HKDF-SHA256 with the licence key as input keying material, salt
+ * "tamga:offline-state-v1" and info `account_id 0x00 product_id 0x00
+ * fingerprint`. Binding all four makes a record unreadable anywhere but on the
+ * device, product and account it was written for. The identifiers are the
+ * canonical lower-case hyphenated UUID strings. Not a cross-SDK format.
+ */
+TAMGA_NODISCARD bool tamga_derive_offline_state_key(const char *license_key, const char *account_id,
+                                                    const char *product_id, const char *fingerprint,
+                                                    unsigned char out[TAMGA_FILE_KEY_LEN]);
+
 #endif /* TAMGA_CRYPTO_HKDF_H */

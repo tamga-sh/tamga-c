@@ -11,6 +11,7 @@
 static const char TAMGA_LICENSE_FILE_SALT[] = "tamga:license-file-key-v1";
 static const char TAMGA_LICENSE_FILE_INFO[] = "license-file";
 static const char TAMGA_MACHINE_FILE_SALT[] = "tamga:machine-file-key-v1";
+static const char TAMGA_OFFLINE_STATE_SALT[] = "tamga:offline-state-v1";
 
 bool tamga_hkdf_sha256(const unsigned char *salt, size_t salt_len, const unsigned char *ikm,
                        size_t ikm_len, const unsigned char *info, size_t info_len,
@@ -94,4 +95,40 @@ bool tamga_derive_machine_file_key(const char *license_key, const char *fingerpr
         (const unsigned char *)TAMGA_MACHINE_FILE_SALT, sizeof(TAMGA_MACHINE_FILE_SALT) - 1u,
         (const unsigned char *)license_key, strlen(license_key), (const unsigned char *)fingerprint,
         strlen(fingerprint), out, TAMGA_FILE_KEY_LEN);
+}
+
+bool tamga_derive_offline_state_key(const char *license_key, const char *account_id,
+                                    const char *product_id, const char *fingerprint,
+                                    unsigned char out[TAMGA_FILE_KEY_LEN]) {
+    size_t account_len;
+    size_t product_len;
+    size_t fingerprint_len;
+    size_t info_len;
+    unsigned char *info;
+    bool ok;
+
+    if (license_key == NULL || account_id == NULL || product_id == NULL || fingerprint == NULL ||
+        out == NULL) {
+        return false;
+    }
+    account_len = strlen(account_id);
+    product_len = strlen(product_id);
+    fingerprint_len = strlen(fingerprint);
+    /* The 0x00 separators keep ("ab", "c") and ("a", "bc") apart. */
+    info_len = account_len + 1u + product_len + 1u + fingerprint_len;
+    info = (unsigned char *)tamga_malloc(info_len);
+    if (info == NULL) {
+        return false;
+    }
+    memcpy(info, account_id, account_len);
+    info[account_len] = 0u;
+    memcpy(info + account_len + 1u, product_id, product_len);
+    info[account_len + 1u + product_len] = 0u;
+    memcpy(info + account_len + product_len + 2u, fingerprint, fingerprint_len);
+    ok =
+        tamga_hkdf_sha256((const unsigned char *)TAMGA_OFFLINE_STATE_SALT,
+                          sizeof(TAMGA_OFFLINE_STATE_SALT) - 1u, (const unsigned char *)license_key,
+                          strlen(license_key), info, info_len, out, TAMGA_FILE_KEY_LEN);
+    tamga_free(info);
+    return ok;
 }

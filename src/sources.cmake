@@ -61,6 +61,7 @@ set(TAMGA_SOURCES
     # --- offline activation (module 21) --------------------------------
     src/offline/request.c
     src/offline/bundle.c
+    src/offline/state.c
 
     # --- HTTP (transport-agnostic; backends are added by CMake) ----------
     src/http/transport.c
