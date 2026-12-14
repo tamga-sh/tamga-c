@@ -4032,9 +4032,12 @@ TAMGA_API void tamga_offline_config_init(TamgaOfflineConfig *config);
 
 /**
  * Offline activation for one (account, product) on this device. Does no
- * networking and is NOT thread safe: serialise every call on one activator
- * (and use one activator per (account, product) per device; the file backend
- * does not lock across processes). Release it with tamga_offline_activator_free().
+ * networking and is NOT thread safe: serialise every call on one activator.
+ * Several activators or processes may share one built-in file backend: every
+ * write there is a read-modify-write under an exclusive advisory lock on the
+ * state directory (waiting at most 10 seconds, then `TAMGA_ERR_STATE_BACKEND`),
+ * so no update is lost. A custom backend must serialise its own load/store
+ * pairs the same way. Release it with tamga_offline_activator_free().
  */
 typedef struct TamgaOfflineActivator TamgaOfflineActivator;
 
@@ -4118,13 +4121,22 @@ TAMGA_API TamgaErrorCode tamga_offline_activator_import_bundle(TamgaOfflineActiv
 /**
  * Verifies the installed bundle: call it at every start. Nothing is cached, so
  * each call authenticates the state, checks the envelope signature and both
- * files' signatures (ML-DSA-87) and decrypts both files. Keep the result
+ * files' signatures (ML-DSA-87) and decrypts both files, which costs a few
+ * milliseconds (hardware dependent). Keep the result
  * instead of calling it per operation, and call it again when the clock may
  * have moved far. `TAMGA_ERR_CLOCK_ROLLBACK` when the clock trails the highest
  * time seen by more than the tolerance (import a renewal to recover);
  * `TAMGA_ERR_STATE_MISSING` with nothing installed. The high-water mark is
  * persisted at most once a minute, and a failed write is returned rather than
- * ignored: continuing would silently weaken the rollback protection.
+ * ignored: continuing would silently weaken the rollback protection. The mark
+ * is raised on a fresh copy of the record under the lock, and success is only
+ * reported while the same bundle is still installed and not handed back;
+ * otherwise `TAMGA_ERR_OFFLINE_BUNDLE_REVOKED` or `TAMGA_ERR_STATE_MISSING`.
+ *
+ * `TAMGA_ERR_STATE_TAMPERED`: the record cannot be opened -- damaged, edited,
+ * or opened with a different licence key or fingerprint than it was sealed
+ * with (indistinguishable). Recover with
+ * tamga_offline_activator_create_request(TAMGA_OFFLINE_ACTIVATE).
  */
 TAMGA_API TamgaErrorCode tamga_offline_activator_verify_installed(TamgaOfflineActivator *activator,
                                                                   TamgaOfflineVerified **out);

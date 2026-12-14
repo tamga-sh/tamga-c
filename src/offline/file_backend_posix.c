@@ -315,6 +315,15 @@ struct TamgaOfflineFsLock {
     int fd;
 };
 
+static int64_t monotonic_ms(void) {
+    struct timespec now;
+
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+        return -1;
+    }
+    return ((int64_t)now.tv_sec * 1000) + (now.tv_nsec / 1000000L);
+}
+
 static void sleep_poll(void) {
     struct timespec pause;
 
@@ -329,7 +338,7 @@ TamgaOfflineStateStatus tamga_offline_fs_lock(const char *dir, bool create_dir, 
     TamgaOfflineFsLock *lock;
     char *path;
     size_t path_cap;
-    int waited_ms = 0;
+    int64_t deadline;
     int err;
     int fd;
 
@@ -368,6 +377,10 @@ TamgaOfflineStateStatus tamga_offline_fs_lock(const char *dir, bool create_dir, 
         tamga_free(lock);
         return TAMGA_OFFLINE_STATE_ERROR;
     }
+    /* One monotonic deadline, checked and slept on by every pass that does not
+     * get the lock (an interrupted call included), so no path spins or waits
+     * forever. A clock that cannot be read counts as expired. */
+    deadline = monotonic_ms() + timeout_ms;
     for (;;) {
         if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
             break;
@@ -382,7 +395,7 @@ TamgaOfflineStateStatus tamga_offline_fs_lock(const char *dir, bool create_dir, 
             tamga_free(lock);
             return TAMGA_OFFLINE_STATE_ERROR;
         }
-        if (waited_ms >= timeout_ms) {
+        if (monotonic_ms() < 0 || monotonic_ms() >= deadline) {
             say(message, cap, "the state directory is locked by another holder (%s)", path);
             (void)close(fd);
             tamga_free(path);
@@ -390,7 +403,6 @@ TamgaOfflineStateStatus tamga_offline_fs_lock(const char *dir, bool create_dir, 
             return TAMGA_OFFLINE_STATE_ERROR;
         }
         sleep_poll();
-        waited_ms += 5;
     }
     tamga_free(path);
     lock->fd = fd;

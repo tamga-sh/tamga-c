@@ -15,6 +15,7 @@ endfunction()
 tamga_add_example(verify_license       verify_license.c)
 tamga_add_example(verify_machine       verify_machine.c)
 tamga_add_example(verify_offline_proof verify_offline_proof.c)
+tamga_add_example(offline_activation   offline_activation.c)
 
 # The HTTP client.
 tamga_add_example(validate_license     validate_license.c)

@@ -15,6 +15,7 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/un.h>
+#include <time.h>
 #endif
 
 static TamgaOfflineFileBackend *backend_in(const char *dir) {
@@ -460,6 +461,23 @@ TT_TEST(the_state_lock_excludes_a_second_holder_until_it_is_released) {
                      TAMGA_OFFLINE_STATE_ERROR);
     TT_ASSERT_NULL(second);
     TT_ASSERT_NOT_NULL(strstr(message, "locked"));
+    /* A38: the wait is bounded by the deadline, neither skipped nor endless. */
+    {
+        struct timespec t0;
+        struct timespec t1;
+        long elapsed_ms;
+
+        TT_ASSERT_EQ_INT(clock_gettime(CLOCK_MONOTONIC, &t0), 0);
+        TT_ASSERT_EQ_INT(tamga_offline_fs_lock(dir, true, 300, &second, message, sizeof(message)),
+                         TAMGA_OFFLINE_STATE_ERROR);
+        TT_ASSERT_EQ_INT(clock_gettime(CLOCK_MONOTONIC, &t1), 0);
+        elapsed_ms =
+            ((long)(t1.tv_sec - t0.tv_sec) * 1000L) + ((t1.tv_nsec - t0.tv_nsec) / 1000000L);
+        TT_ASSERT(elapsed_ms >= 300);
+        TT_ASSERT(elapsed_ms < 5000);
+        TT_ASSERT_EQ_INT(tamga_offline_fs_lock(dir, true, 0, &second, message, sizeof(message)),
+                         TAMGA_OFFLINE_STATE_ERROR);
+    }
     tamga_offline_fs_unlock(first);
     TT_ASSERT_EQ_INT(tamga_offline_fs_lock(dir, true, 100, &second, message, sizeof(message)),
                      TAMGA_OFFLINE_STATE_OK);
