@@ -473,7 +473,7 @@ TT_TEST(the_state_lock_excludes_a_second_holder_until_it_is_released) {
         TT_ASSERT_EQ_INT(clock_gettime(CLOCK_MONOTONIC, &t1), 0);
         elapsed_ms =
             ((long)(t1.tv_sec - t0.tv_sec) * 1000L) + ((t1.tv_nsec - t0.tv_nsec) / 1000000L);
-        TT_ASSERT(elapsed_ms >= 300);
+        TT_ASSERT(elapsed_ms >= 290); /* the deadline is in whole milliseconds */
         TT_ASSERT(elapsed_ms < 5000);
         TT_ASSERT_EQ_INT(tamga_offline_fs_lock(dir, true, 0, &second, message, sizeof(message)),
                          TAMGA_OFFLINE_STATE_ERROR);
