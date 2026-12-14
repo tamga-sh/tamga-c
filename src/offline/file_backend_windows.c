@@ -22,9 +22,9 @@
 #include "util/hex.h"
 #include "util/random.h"
 
-#define TEMP_PREFIX L".offline-state-v1.bin."
+#define TEMP_PREFIX L".offline-state-c-v1.bin."
 #define TEMP_SUFFIX L".tmp"
-#define TEMP_PATTERN L".offline-state-v1.bin.*.tmp"
+#define TEMP_PATTERN L".offline-state-c-v1.bin.*.tmp"
 #define RENAME_ATTEMPTS 5
 #define RENAME_RETRY_DELAY_MS 50u
 /* 60 seconds in FILETIME units (100 ns). */

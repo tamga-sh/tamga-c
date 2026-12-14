@@ -23,6 +23,12 @@ static void make_jti(char out[37], unsigned n) {
     (void)snprintf(out, 37u, "01936f3e-0000-7000-8000-0000000f%04x", n);
 }
 
+/* A machine id of its own for activation `n`: a later activation of the same machine
+ * voids that machine's receipts (A40), so tests that count receipts use one each. */
+static void make_machine(char out[37], unsigned n) {
+    (void)snprintf(out, 37u, "01936f3e-0000-7000-8000-0000000e%04x", n);
+}
+
 /* Activates with bundle id `jti` at the fixture's current clock. */
 static bool activate_now(Fx *f, const char *jti) {
     return fx_install(f, f->now, jti);
@@ -75,12 +81,18 @@ TT_TEST(every_receipt_survives_a_second_activation_and_deactivation) {
     Fx f;
     TamgaOfflineReceipt *r = NULL;
     TamgaOfflineReceiptList *list = NULL;
+    char machine_a[37];
+    char machine_b[37];
 
     TT_ASSERT(fx_open(&f));
+    make_machine(machine_a, 1u);
+    make_machine(machine_b, 2u);
+    f.machine_id = machine_a;
     TT_ASSERT(activate_now(&f, JTI_A));
     TT_ASSERT_EQ_INT(tamga_offline_activator_create_deactivation_receipt(f.act, &r), TAMGA_OK);
     tamga_offline_receipt_free(r);
     f.now += 10;
+    f.machine_id = machine_b;
     TT_ASSERT(activate_now(&f, JTI_B));
     TT_ASSERT_EQ_INT(tamga_offline_activator_create_deactivation_receipt(f.act, &r), TAMGA_OK);
     tamga_offline_receipt_free(r);
@@ -106,7 +118,7 @@ TT_TEST(every_receipt_survives_a_second_activation_and_deactivation) {
     TT_ASSERT_EQ_INT(tamga_offline_activator_create_deactivation_receipt(f.act, &r),
                      TAMGA_ERR_STATE_MISSING);
     TT_ASSERT_EQ_INT(tamga_offline_activator_clear_deactivation_receipt(f.act, "nope"),
-                     TAMGA_ERR_OFFLINE_REQUEST_INVALID);
+                     TAMGA_ERR_OFFLINE_CONFIG_INVALID);
     fx_close(&f);
 }
 
@@ -115,16 +127,20 @@ TT_TEST(a_seventeenth_receipt_is_refused_and_the_install_left_alone) {
     TamgaOfflineReceipt *r = NULL;
     unsigned i;
     char jti[37];
+    char machine[37];
 
     TT_ASSERT(fx_open(&f));
+    f.machine_id = machine;
     for (i = 0u; i < 16u; i++) {
         make_jti(jti, i + 1u);
+        make_machine(machine, i + 1u);
         TT_ASSERT(activate_now(&f, jti));
         TT_ASSERT_EQ_INT(tamga_offline_activator_create_deactivation_receipt(f.act, &r), TAMGA_OK);
         tamga_offline_receipt_free(r);
         f.now += 5;
     }
     make_jti(jti, 99u);
+    make_machine(machine, 99u);
     TT_ASSERT(activate_now(&f, jti));
     TT_ASSERT_EQ_INT(tamga_offline_activator_create_deactivation_receipt(f.act, &r),
                      TAMGA_ERR_OFFLINE_RECEIPT_LIMIT);
@@ -553,9 +569,9 @@ TT_TEST(a_deactivation_cannot_be_asked_for_as_a_plain_request) {
     TT_ASSERT(fx_open(&f));
     TT_ASSERT_EQ_INT(
         tamga_offline_activator_create_request(f.act, TAMGA_OFFLINE_DEACTIVATE, NULL, &req),
-        TAMGA_ERR_OFFLINE_REQUEST_INVALID);
+        TAMGA_ERR_OFFLINE_CONFIG_INVALID);
     TT_ASSERT_EQ_INT(tamga_offline_activator_create_request(f.act, (TamgaOfflineKind)9, NULL, &req),
-                     TAMGA_ERR_OFFLINE_REQUEST_INVALID);
+                     TAMGA_ERR_OFFLINE_CONFIG_INVALID);
     fx_close(&f);
 }
 
@@ -652,6 +668,102 @@ TT_TEST(a_receipt_dated_in_the_future_is_made_anew_when_shown) {
     TT_ASSERT_EQ_INT(tamga_offline_receipt_created_at(tamga_offline_receipt_list_at(list, 0u)),
                      FX_T0);
     tamga_offline_receipt_list_free(list);
+    fx_close(&f);
+}
+
+#define MACHINE_OTHER "01936f3e-0000-7000-8000-00000000e002"
+
+static size_t receipt_count(Fx *f) {
+    TamgaOfflineReceiptList *list = NULL;
+    size_t n = 0u;
+
+    OT_CHECK(tamga_offline_activator_pending_receipts(f->act, &list) == TAMGA_OK);
+    n = tamga_offline_receipt_list_count(list);
+    tamga_offline_receipt_list_free(list);
+    return n;
+}
+
+TT_TEST(importing_an_activation_voids_the_receipts_of_that_machine) {
+    Fx f;
+    TamgaOfflineReceipt *r = NULL;
+
+    /* A40: a receipt says "this device disabled itself"; an activation for the same
+     * machine makes that false, so the receipt must no longer be submittable. */
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(activate_now(&f, JTI_A));
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_deactivation_receipt(f.act, &r), TAMGA_OK);
+    TT_ASSERT_EQ_STR(tamga_offline_receipt_jti(r), JTI_A);
+    tamga_offline_receipt_free(r);
+    TT_ASSERT_EQ_SIZE(receipt_count(&f), 1u);
+
+    f.now += 10;
+    TT_ASSERT(activate_now(&f, JTI_B));
+    TT_ASSERT_EQ_SIZE(receipt_count(&f), 0u);
+    TT_ASSERT_EQ_INT(fx_verify(&f), TAMGA_OK);
+    fx_close(&f);
+}
+
+TT_TEST(importing_an_activation_keeps_the_receipts_of_other_machines) {
+    Fx f;
+    TamgaOfflineReceiptList *list = NULL;
+    TamgaOfflineReceipt *r = NULL;
+
+    TT_ASSERT(fx_open(&f));
+    f.machine_id = MACHINE_OTHER;
+    TT_ASSERT(activate_now(&f, JTI_A));
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_deactivation_receipt(f.act, &r), TAMGA_OK);
+    tamga_offline_receipt_free(r);
+    f.machine_id = NULL;
+    f.now += 10;
+    TT_ASSERT(activate_now(&f, JTI_B));
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_deactivation_receipt(f.act, &r), TAMGA_OK);
+    tamga_offline_receipt_free(r);
+    TT_ASSERT_EQ_SIZE(receipt_count(&f), 2u);
+
+    f.now += 10;
+    TT_ASSERT(activate_now(&f, JTI_C));
+    TT_ASSERT_EQ_INT(tamga_offline_activator_pending_receipts(f.act, &list), TAMGA_OK);
+    TT_ASSERT_EQ_SIZE(tamga_offline_receipt_list_count(list), 1u);
+    TT_ASSERT_EQ_STR(tamga_offline_receipt_jti(tamga_offline_receipt_list_at(list, 0u)), JTI_A);
+    tamga_offline_receipt_list_free(list);
+    fx_close(&f);
+}
+
+static void add_receipt_for_default_machine(TamgaOfflineState *state, void *arg) {
+    TamgaOfflineStoredReceipt r;
+
+    (void)arg;
+    memset(&r, 0, sizeof(r));
+    memcpy(r.jti, JTI_C, sizeof(JTI_C));
+    memset(r.nonce, 'A', TAMGA_OFFLINE_NONCE_LEN);
+    memset(r.digest, '0', TAMGA_OFFLINE_DIGEST_LEN);
+    r.created = FX_T0;
+    memcpy(r.license_id, TAMGA_TESTING_DEFAULT_LICENSE_ID,
+           sizeof(TAMGA_TESTING_DEFAULT_LICENSE_ID));
+    memcpy(r.machine_id, TAMGA_TESTING_DEFAULT_MACHINE_ID,
+           sizeof(TAMGA_TESTING_DEFAULT_MACHINE_ID));
+    OT_CHECK(tamga_offline_state_add_receipt(state, &r, "tor1.x"));
+}
+
+TT_TEST(importing_a_renewal_voids_the_receipts_of_that_machine) {
+    Fx f;
+    TamgaOfflineRequest *req = NULL;
+    char *bundle;
+
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(activate_now(&f, JTI_A));
+    TT_ASSERT(fx_edit_state(&f, add_receipt_for_default_machine, NULL));
+    TT_ASSERT_EQ_SIZE(receipt_count(&f), 1u);
+
+    f.now += 10;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_request(f.act, TAMGA_OFFLINE_RENEW, NULL, &req),
+                     TAMGA_OK);
+    bundle = fx_mint(&f, NULL, req, "renew", f.now, f.now + FX_TTL, JTI_B, NULL);
+    TT_ASSERT_NOT_NULL(bundle);
+    TT_ASSERT_EQ_INT(fx_import(&f, bundle), TAMGA_OK);
+    TT_ASSERT_EQ_SIZE(receipt_count(&f), 0u);
+    tamga_string_free(bundle);
+    tamga_offline_request_free(req);
     fx_close(&f);
 }
 
@@ -1739,6 +1851,9 @@ int main(void) {
     TT_RUN(a_deactivation_cannot_be_asked_for_as_a_plain_request);
     TT_RUN(an_installed_bundle_whose_id_is_tombstoned_is_revoked_on_every_read);
     TT_RUN(a_receipt_dated_in_the_future_is_made_anew_when_shown);
+    TT_RUN(importing_an_activation_voids_the_receipts_of_that_machine);
+    TT_RUN(importing_an_activation_keeps_the_receipts_of_other_machines);
+    TT_RUN(importing_a_renewal_voids_the_receipts_of_that_machine);
     TT_RUN(the_installed_bundle_is_stored_canonically_not_as_imported);
     TT_RUN(a_signature_that_is_not_canonical_base64_is_refused_before_anything_is_stored);
     TT_RUN(a_retired_key_set_built_through_the_public_constructor_works_as_documented);

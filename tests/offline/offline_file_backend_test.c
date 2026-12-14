@@ -91,6 +91,39 @@ TT_TEST(a_record_round_trips_through_the_file) {
     ot_remove_tree(dir);
 }
 
+TT_TEST(the_default_state_file_is_named_for_this_sdk) {
+    char dir[512];
+    char out[64];
+    char other[600];
+    size_t len = 0u;
+    TamgaOfflineFileBackend *b;
+
+    /* A43: the name is wire-adjacent. Another SDK keeps its own record in the same
+     * directory, so this one must neither read nor overwrite that file. */
+    TT_ASSERT_EQ_STR(TAMGA_OFFLINE_STATE_FILE_NAME, "offline-state-c-v1.bin");
+    TT_ASSERT(ot_make_temp_dir(dir, sizeof(dir)));
+    (void)snprintf(other, sizeof(other), "%s" OT_SEP "offline-state-rust-v1.bin", dir);
+    write_file(other, "another sdk's record", 20u);
+    b = backend_in(dir);
+    TT_ASSERT_NOT_NULL(b);
+    TT_ASSERT_EQ_STR(b->path + strlen(dir), OT_SEP "offline-state-c-v1.bin");
+    TT_ASSERT_EQ_INT(load_text(b, out, sizeof(out), &len, NULL, 0u), TAMGA_OFFLINE_STATE_EMPTY);
+    TT_ASSERT_EQ_INT(store_bytes(b, "ours", NULL, 0u), TAMGA_OFFLINE_STATE_OK);
+    TT_ASSERT_EQ_INT(load_text(b, out, sizeof(out), &len, NULL, 0u), TAMGA_OFFLINE_STATE_OK);
+    TT_ASSERT_EQ_STR(out, "ours");
+    {
+        char kept[32] = {0};
+        FILE *fp = fopen(other, "rb");
+
+        TT_ASSERT_NOT_NULL(fp);
+        TT_ASSERT_EQ_SIZE(fread(kept, 1u, sizeof(kept) - 1u, fp), 20u);
+        (void)fclose(fp);
+        TT_ASSERT_EQ_STR(kept, "another sdk's record");
+    }
+    tamga_offline_file_backend_free(b);
+    ot_remove_tree(dir);
+}
+
 TT_TEST(an_empty_file_loads_as_zero_bytes) {
     char dir[512];
     char path[600];
@@ -537,10 +570,10 @@ TT_TEST(a_leftover_temp_file_is_never_read_and_the_stale_ones_are_swept_on_the_n
     TamgaOfflineFileBackend *b;
 
     TT_ASSERT(ot_make_temp_dir(dir, sizeof(dir)));
-    (void)snprintf(stale, sizeof(stale), "%s/.offline-state-v1.bin.0011223344556677.tmp", dir);
-    (void)snprintf(fresh, sizeof(fresh), "%s/.offline-state-v1.bin.8899aabbccddeeff.tmp", dir);
+    (void)snprintf(stale, sizeof(stale), "%s/.offline-state-c-v1.bin.0011223344556677.tmp", dir);
+    (void)snprintf(fresh, sizeof(fresh), "%s/.offline-state-c-v1.bin.8899aabbccddeeff.tmp", dir);
     (void)snprintf(foreign, sizeof(foreign), "%s/.other-file.tmp", dir);
-    (void)snprintf(lookalike_dir, sizeof(lookalike_dir), "%s/.offline-state-v1.bin.dir.tmp", dir);
+    (void)snprintf(lookalike_dir, sizeof(lookalike_dir), "%s/.offline-state-c-v1.bin.dir.tmp", dir);
     write_file(stale, "half-written", 12u);
     write_file(fresh, "being-written", 13u);
     write_file(foreign, "not ours", 8u);
@@ -705,6 +738,7 @@ TT_TEST(the_default_state_directory_follows_the_platform_convention) {
 
 int main(void) {
     TT_RUN(a_record_round_trips_through_the_file);
+    TT_RUN(the_default_state_file_is_named_for_this_sdk);
     TT_RUN(an_empty_file_loads_as_zero_bytes);
     TT_RUN(a_store_that_cannot_land_reports_the_backend_failure_and_leaves_no_temp_file);
     TT_RUN(the_result_helpers_copy_and_bound_their_input);

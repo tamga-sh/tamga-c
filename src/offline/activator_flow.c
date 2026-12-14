@@ -109,7 +109,7 @@ static TamgaErrorCode create_request_locked(TamgaOfflineActivator *a, TamgaOffli
     }
     *out = NULL;
     if (kind != TAMGA_OFFLINE_ACTIVATE && kind != TAMGA_OFFLINE_RENEW) {
-        return tamga_error_set(TAMGA_ERR_OFFLINE_REQUEST_INVALID,
+        return tamga_error_set(TAMGA_ERR_OFFLINE_CONFIG_INVALID,
                                "ask for an activation or a renewal; a deactivation goes through "
                                "create_deactivation_receipt");
     }
@@ -403,6 +403,7 @@ static TamgaErrorCode not_yet_valid(void) {
 static TamgaErrorCode install(const TamgaOfflineActivator *a, TamgaOfflineState *state,
                               const TamgaOfflineBundle *b, int64_t trusted) {
     TamgaOfflineInstalled installed;
+    size_t i;
 
     memset(&installed, 0, sizeof(installed));
     memcpy(installed.jti, b->jti, sizeof(installed.jti));
@@ -415,6 +416,15 @@ static TamgaErrorCode install(const TamgaOfflineActivator *a, TamgaOfflineState 
         return oom();
     }
     tamga_offline_state_clear_pending(state);
+    /* A40: a receipt says "this device disabled itself". An activation or renewal
+     * for the same machine makes that false, so it must not stay submittable. The
+     * removal rides the same locked write as the install; other machines' receipts
+     * stay. */
+    for (i = state->receipt_count; i > 0u; i--) {
+        if (strcmp(state->receipts[i - 1u].machine_id, b->machine_id) == 0) {
+            tamga_offline_state_remove_receipt(state, i - 1u);
+        }
+    }
     /* May go down: a fresh bundle is better evidence of the time than a mark a
      * wrong clock may have inflated, and importing one is how a device recovers
      * from a stuck CLOCK_ROLLBACK. */
@@ -955,7 +965,7 @@ static TamgaErrorCode clear_deactivation_receipt_locked(TamgaOfflineActivator *a
         return null_argument();
     }
     if (!tamga_uuid_normalize(jti, id)) {
-        return tamga_error_set(TAMGA_ERR_OFFLINE_REQUEST_INVALID, "the bundle id is not a UUID");
+        return tamga_error_set(TAMGA_ERR_OFFLINE_CONFIG_INVALID, "the bundle id is not a UUID");
     }
     code = tamga_activator_load(a, &state, &present);
     for (i = 0u; code == TAMGA_OK && i < state.receipt_count; i++) {

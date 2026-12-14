@@ -511,11 +511,22 @@ typedef enum TamgaErrorCode {
     TAMGA_ERR_STATE_MISSING = 73,
     /** The state backend could not read or write the record. */
     TAMGA_ERR_STATE_BACKEND = 74,
-    /** The request would not be accepted by the server, or does not fit a QR
-     *  code. The message names the member, never a value. */
+    /** The server's own `OFFLINE_REQUEST_INVALID`: the offline activation page
+     *  refused a request. This SDK never produces it -- it only builds requests,
+     *  and a local failure is `TAMGA_ERR_OFFLINE_CONFIG_INVALID` (a bad member or
+     *  argument) or `TAMGA_ERR_OFFLINE_REQUEST_TOO_LARGE` (over the size cap). The
+     *  value stays in the ABI: a value is never renumbered or removed. */
     TAMGA_ERR_OFFLINE_REQUEST_INVALID = 75,
-    /** The offline activator's configuration is unusable. */
-    TAMGA_ERR_OFFLINE_CONFIG_INVALID = 76
+    /** A local configuration or argument failure of the offline API, never a
+     *  server answer: the activator's configuration is unusable, or a request
+     *  could not be built because a member or argument is invalid (the message
+     *  names it, never a value). */
+    TAMGA_ERR_OFFLINE_CONFIG_INVALID = 76,
+    /** A request that was built locally is longer than the 1536 bytes the
+     *  activation page accepts and a QR code carries. Client-side only (docs/sdk.md
+     *  section 19.6): shorten the machine text. Appended in 1.9 after
+     *  `TAMGA_ERR_OFFLINE_CONFIG_INVALID`; no existing value moved. */
+    TAMGA_ERR_OFFLINE_REQUEST_TOO_LARGE = 77
 } TamgaErrorCode;
 
 /* ======================================================================
@@ -3836,7 +3847,7 @@ typedef enum TamgaOfflineKind {
  * Optional facts about the machine, copied onto the machine the server
  * creates. Unset members are left out of the request. Call
  * tamga_offline_machine_info_init() first -- a zero-initialised struct has no
- * `struct_size` and is refused with `TAMGA_ERR_OFFLINE_REQUEST_INVALID`;
+ * `struct_size` and is refused with `TAMGA_ERR_OFFLINE_CONFIG_INVALID`;
  * `cores`, `memory` and `disk` count
  * only when their `has_` flag is set, and a negative one is refused.
  * `memory` and `disk` are megabytes, as on the online API.
@@ -3844,7 +3855,8 @@ typedef enum TamgaOfflineKind {
  * The text members are 1 to 255 bytes of UTF-8 that is not whitespace only and
  * holds no control, format (zero-width, bidi override, soft hyphen, byte order
  * mark), line-separator or paragraph-separator character; anything else is
- * `TAMGA_ERR_OFFLINE_REQUEST_INVALID`.
+ * `TAMGA_ERR_OFFLINE_CONFIG_INVALID`. A request that comes out over 1536 bytes is
+ * `TAMGA_ERR_OFFLINE_REQUEST_TOO_LARGE`.
  */
 typedef struct TamgaOfflineMachineInfo {
     /** `sizeof(TamgaOfflineMachineInfo)` in the caller's build; set by init. */
@@ -4012,7 +4024,9 @@ typedef struct TamgaOfflineConfig {
     /** Where the state record lives; NULL for the built-in file backend. */
     const TamgaOfflineStateBackend *state_backend;
     /** The directory of the built-in file backend; NULL for
-     *  tamga_offline_default_state_dir(). Ignored with `state_backend`. */
+     *  tamga_offline_default_state_dir(). The file in it is
+     *  `offline-state-c-v1.bin`, so another SDK's record in the same directory
+     *  is never read or overwritten. Ignored with `state_backend`. */
     const char *state_dir;
     /** The offline activation page, an `http(s)` URL with no query or
      *  fragment, used to build links; NULL for none. */

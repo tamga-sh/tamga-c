@@ -11,7 +11,7 @@
 #include "tamga.h"
 #include "tamga_compat.h"
 
-#define TAMGA_OFFLINE_STATE_FILE_NAME "offline-state-v1.bin"
+#define TAMGA_OFFLINE_STATE_FILE_NAME "offline-state-c-v1.bin"
 #define TAMGA_OFFLINE_STATE_MESSAGE_CAP 256u
 
 struct TamgaOfflineStateResult {

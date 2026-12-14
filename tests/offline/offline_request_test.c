@@ -335,7 +335,7 @@ static bool rejected(const TamgaOfflineRequestInputs *in) {
         tamga_offline_request_free(req);
         return false;
     }
-    return code == TAMGA_ERR_OFFLINE_REQUEST_INVALID && req == NULL;
+    return code == TAMGA_ERR_OFFLINE_CONFIG_INVALID && req == NULL;
 }
 
 TT_TEST(the_fingerprint_has_only_the_length_rule) {
@@ -623,7 +623,10 @@ TT_TEST(a_request_longer_than_1536_bytes_is_refused) {
     TT_ASSERT(req->text_len <= TAMGA_OFFLINE_MAX_REQUEST_BYTES);
     tamga_offline_request_free(req);
     machine.platform = host;
-    TT_ASSERT(rejected(&in));
+    /* A47: the size cap has its own client-side name; the server's
+     * OFFLINE_REQUEST_INVALID is never produced locally. */
+    TT_ASSERT_EQ_INT(encode(&in, &req), TAMGA_ERR_OFFLINE_REQUEST_TOO_LARGE);
+    TT_ASSERT_NULL(req);
     TT_ASSERT_NOT_NULL(strstr(tamga_last_error_message(), "1536"));
 }
 

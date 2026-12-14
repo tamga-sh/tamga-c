@@ -34,6 +34,8 @@ typedef struct Fx {
     const char *license_key;
     const char *fingerprint;
     const char *license_id;
+    /* The machine the minted files and bundles are for; NULL is the default one. */
+    const char *machine_id;
     /* Mint licences with no expiry date, for a test whose clock is past any calendar date. */
     bool licence_never_expires;
     TamgaOfflineActivator *act;
@@ -117,12 +119,18 @@ TT_MAYBE_UNUSED static char *fx_mint(const Fx *f, const TamgaTestingKey *key,
     ms.issued_at = iat;
     ms.file_ttl_seconds = ls.file_ttl_seconds;
     ms.fingerprint = f->fingerprint;
+    if (f->machine_id != NULL) {
+        ms.machine_id = f->machine_id;
+    }
     tamga_testing_bundle_spec_init(&bs);
     bs.kind = kind;
     bs.jti = jti;
     bs.issued_at = iat;
     bs.expires_at = exp;
     bs.fingerprint = f->fingerprint;
+    if (f->machine_id != NULL) {
+        bs.machine_id = f->machine_id;
+    }
     bs.request_nonce = tamga_offline_request_nonce(request);
     bs.request_digest = tamga_offline_request_digest(request);
     bs.overrides_json = overrides;
