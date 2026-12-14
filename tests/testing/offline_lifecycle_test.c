@@ -10,6 +10,7 @@
 
 #if !defined(_WIN32)
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #endif
 
@@ -1127,6 +1128,94 @@ TT_TEST(receipts_are_returned_when_the_state_lock_cannot_be_taken_and_nothing_is
     fx_close(&f);
 }
 
+/* A36c: a clock that lets a second activator on the same directory act between
+ * this one's first reading of the time and the record it then loads. */
+typedef struct HookClock {
+    TamgaOfflineActivator *rival;
+    int64_t now;
+    unsigned calls;
+    TamgaErrorCode rival_code;
+} HookClock;
+
+static int64_t hook_clock(void *user) {
+    HookClock *h = (HookClock *)user;
+    TamgaOfflineReceipt *r = NULL;
+
+    if (h->calls++ == 0u && h->rival != NULL) {
+        h->rival_code = tamga_offline_activator_create_deactivation_receipt(h->rival, &r);
+        tamga_offline_receipt_free(r);
+    }
+    return h->now;
+}
+
+static long elapsed_ms_since(const struct timespec *t0) {
+    struct timespec t1;
+
+    (void)clock_gettime(CLOCK_MONOTONIC, &t1);
+    return ((long)(t1.tv_sec - t0->tv_sec) * 1000L) + ((t1.tv_nsec - t0->tv_nsec) / 1000000L);
+}
+
+static void stale_receipt_with_a_concurrent_hand_back(bool list_instead) {
+    Fx f;
+    char base[512];
+    char dir[640];
+    TamgaOfflineConfig cfg;
+    TamgaOfflineActivator *first = NULL;
+    TamgaOfflineReceipt *r = NULL;
+    TamgaOfflineReceiptList *list = NULL;
+    HookClock hook;
+    struct timespec t0;
+    TamgaErrorCode code;
+
+    OT_CHECK(fx_open(&f));
+    OT_CHECK(ot_make_temp_dir(base, sizeof(base)));
+    (void)snprintf(dir, sizeof(dir), "%s/state", base);
+    OT_CHECK(fx_use_dir(&f, dir));
+    OT_CHECK(activate_now(&f, JTI_A));
+
+    /* The first activator's seat is handed back by a second one while the first is
+     * about to re-show it more than seven days later. */
+    memset(&hook, 0, sizeof(hook));
+    hook.rival = f.act;
+    hook.now = FX_T0 + 8 * FX_DAY;
+    base_config(&f, &cfg);
+    cfg.state_backend = NULL;
+    cfg.state_dir = dir;
+    cfg.clock = hook_clock;
+    cfg.clock_user_data = &hook;
+    cfg.page_base_url = "https://app.example.test/offline";
+    OT_CHECK(tamga_offline_activator_new(&cfg, &first) == TAMGA_OK);
+    (void)clock_gettime(CLOCK_MONOTONIC, &t0);
+    if (list_instead) {
+        code = tamga_offline_activator_pending_receipts(first, &list);
+    } else {
+        code = tamga_offline_activator_create_deactivation_receipt(first, &r);
+    }
+    OT_CHECK(code == TAMGA_OK);
+    OT_CHECK(elapsed_ms_since(&t0) < 2000);
+    OT_CHECK(hook.rival_code == TAMGA_OK);
+    if (list_instead) {
+        OT_CHECK(tamga_offline_receipt_list_count(list) == 1u);
+        OT_CHECK(tamga_offline_receipt_created_at(tamga_offline_receipt_list_at(list, 0u)) ==
+                 hook.now);
+    } else {
+        OT_CHECK(tamga_offline_receipt_created_at(r) == hook.now);
+    }
+    tamga_offline_receipt_free(r);
+    tamga_offline_receipt_list_free(list);
+    tamga_offline_activator_free(first);
+    ot_remove_tree(base);
+    fx_close(&f);
+}
+
+TT_TEST(a_stale_receipt_re_shown_after_a_concurrent_hand_back_does_not_stall) {
+    stale_receipt_with_a_concurrent_hand_back(false);
+}
+
+TT_TEST(a_stale_receipt_listed_after_a_concurrent_hand_back_does_not_stall) {
+    stale_receipt_with_a_concurrent_hand_back(true);
+}
+
 TT_TEST(calls_that_will_not_write_take_no_lock_and_leave_no_lock_file) {
     Fx f;
     char base[512];
@@ -1451,6 +1540,8 @@ int main(void) {
     TT_RUN(calls_that_cannot_write_never_create_the_state_directory);
     TT_RUN(receipts_are_returned_when_the_state_lock_cannot_be_taken_and_nothing_is_persisted);
     TT_RUN(calls_that_will_not_write_take_no_lock_and_leave_no_lock_file);
+    TT_RUN(a_stale_receipt_re_shown_after_a_concurrent_hand_back_does_not_stall);
+    TT_RUN(a_stale_receipt_listed_after_a_concurrent_hand_back_does_not_stall);
     TT_RUN(a_planted_symlink_is_replaced_by_the_recovery_and_its_target_left_alone);
     TT_RUN(a_planted_directory_or_fifo_fails_the_recovery_with_the_path_and_is_never_deleted);
 #endif
