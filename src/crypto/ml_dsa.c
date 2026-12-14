@@ -30,6 +30,7 @@ static const char TAMGA_CONTEXT_LICENSE_FILE[] = "tamga/license-file/v1";
 static const char TAMGA_CONTEXT_MACHINE_FILE[] = "tamga/machine-file/v1";
 static const char TAMGA_CONTEXT_OFFLINE_PROOF[] = "tamga/offline-proof/v3";
 static const char TAMGA_CONTEXT_VALIDATION_RESPONSE[] = "tamga/validation-response/v1";
+static const char TAMGA_CONTEXT_OFFLINE_BUNDLE[] = "tamga/offline-bundle/v1";
 
 const char *tamga_signing_context_string(TamgaSigningContext context, size_t *out_len) {
     const char *text;
@@ -51,6 +52,10 @@ const char *tamga_signing_context_string(TamgaSigningContext context, size_t *ou
     case TAMGA_SIGNING_CONTEXT_VALIDATION_RESPONSE:
         text = TAMGA_CONTEXT_VALIDATION_RESPONSE;
         len = sizeof(TAMGA_CONTEXT_VALIDATION_RESPONSE) - 1u;
+        break;
+    case TAMGA_SIGNING_CONTEXT_OFFLINE_BUNDLE:
+        text = TAMGA_CONTEXT_OFFLINE_BUNDLE;
+        len = sizeof(TAMGA_CONTEXT_OFFLINE_BUNDLE) - 1u;
         break;
     default:
         return NULL;

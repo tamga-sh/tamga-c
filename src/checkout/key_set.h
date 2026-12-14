@@ -137,6 +137,17 @@ TAMGA_NODISCARD TamgaErrorCode tamga_key_set_verify(
     size_t message_len, const unsigned char *signature, size_t signature_len, const char *what);
 
 /**
+ * As tamga_key_set_verify(), trying only the live keys (see
+ * tamga_key_set_add_json()): a signature by a retired key is refused exactly
+ * like a forgery. For a bundle being imported, which a retired key can no
+ * longer have just issued; an installed bundle is checked against every key
+ * with tamga_key_set_verify(), so a rotation cannot brick it.
+ */
+TAMGA_NODISCARD TamgaErrorCode tamga_key_set_verify_live(
+    const TamgaSigningKeySet *set, TamgaSigningContext context, const unsigned char *message,
+    size_t message_len, const unsigned char *signature, size_t signature_len, const char *what);
+
+/**
  * The single-key twin of tamga_key_set_verify(), for the entry points that
  * take one public key: TAMGA_ERR_INVALID_BASE64 for a NULL `signature`,
  * TAMGA_ERR_SIGNATURE_INVALID for the wrong length or a signature that does

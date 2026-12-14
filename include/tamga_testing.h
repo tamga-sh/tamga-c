@@ -56,7 +56,7 @@ extern "C" {
  */
 typedef struct TamgaTestingKey TamgaTestingKey;
 
-/** The four signed formats, each with its own FIPS 204 context string. */
+/** The signed formats, each with its own FIPS 204 context string. */
 typedef enum TamgaTestingContext {
     /** `tamga/license-file/v1`. */
     TAMGA_TESTING_CONTEXT_LICENSE_FILE = 0,
@@ -65,7 +65,9 @@ typedef enum TamgaTestingContext {
     /** `tamga/offline-proof/v3`. */
     TAMGA_TESTING_CONTEXT_OFFLINE_PROOF = 2,
     /** `tamga/validation-response/v1`. */
-    TAMGA_TESTING_CONTEXT_VALIDATION_RESPONSE = 3
+    TAMGA_TESTING_CONTEXT_VALIDATION_RESPONSE = 3,
+    /** `tamga/offline-bundle/v1`. */
+    TAMGA_TESTING_CONTEXT_OFFLINE_BUNDLE = 4
 } TamgaTestingContext;
 
 /** A fresh key pair from the operating system's CSPRNG. */

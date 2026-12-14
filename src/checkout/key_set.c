@@ -414,10 +414,12 @@ const unsigned char *tamga_key_set_lookup_live(const TamgaSigningKeySet *set, co
     return NULL;
 }
 
-TamgaErrorCode tamga_key_set_verify(const TamgaSigningKeySet *set, TamgaSigningContext context,
-                                    const unsigned char *message, size_t message_len,
-                                    const unsigned char *signature, size_t signature_len,
-                                    const char *what) {
+/* Tries the set's keys, all of them or only the live ones. */
+static TamgaErrorCode tamga_key_set_verify_keys(const TamgaSigningKeySet *set, bool live_only,
+                                                TamgaSigningContext context,
+                                                const unsigned char *message, size_t message_len,
+                                                const unsigned char *signature,
+                                                size_t signature_len, const char *what) {
     size_t i;
     TamgaErrorCode verdict;
 
@@ -430,6 +432,9 @@ TamgaErrorCode tamga_key_set_verify(const TamgaSigningKeySet *set, TamgaSigningC
         return tamga_key_set_refuse(set, what);
     }
     for (i = 0u; i < set->count; i++) {
+        if (live_only && set->entries[i].retired) {
+            continue;
+        }
         verdict = tamga_ml_dsa_87_verify(set->entries[i].public_key, TAMGA_ML_DSA_87_SPKI_LEN,
                                          context, message, message_len, signature, signature_len);
         if (verdict == TAMGA_OK) {
@@ -441,6 +446,22 @@ TamgaErrorCode tamga_key_set_verify(const TamgaSigningKeySet *set, TamgaSigningC
         }
     }
     return tamga_key_set_refuse(set, what);
+}
+
+TamgaErrorCode tamga_key_set_verify(const TamgaSigningKeySet *set, TamgaSigningContext context,
+                                    const unsigned char *message, size_t message_len,
+                                    const unsigned char *signature, size_t signature_len,
+                                    const char *what) {
+    return tamga_key_set_verify_keys(set, false, context, message, message_len, signature,
+                                     signature_len, what);
+}
+
+TamgaErrorCode tamga_key_set_verify_live(const TamgaSigningKeySet *set, TamgaSigningContext context,
+                                         const unsigned char *message, size_t message_len,
+                                         const unsigned char *signature, size_t signature_len,
+                                         const char *what) {
+    return tamga_key_set_verify_keys(set, true, context, message, message_len, signature,
+                                     signature_len, what);
 }
 
 TamgaErrorCode tamga_single_key_verify(const unsigned char *spki, size_t spki_len,

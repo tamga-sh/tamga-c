@@ -46,6 +46,7 @@ TT_TEST(the_context_strings_are_exact_and_unterminated) {
         {TAMGA_SIGNING_CONTEXT_MACHINE_FILE, "tamga/machine-file/v1"},
         {TAMGA_SIGNING_CONTEXT_OFFLINE_PROOF, "tamga/offline-proof/v3"},
         {TAMGA_SIGNING_CONTEXT_VALIDATION_RESPONSE, "tamga/validation-response/v1"},
+        {TAMGA_SIGNING_CONTEXT_OFFLINE_BUNDLE, "tamga/offline-bundle/v1"},
     };
     size_t i;
 

@@ -182,6 +182,9 @@ TamgaErrorCode tamga_testing_sign(const TamgaTestingKey *key, TamgaTestingContex
     case TAMGA_TESTING_CONTEXT_VALIDATION_RESPONSE:
         internal = TAMGA_SIGNING_CONTEXT_VALIDATION_RESPONSE;
         break;
+    case TAMGA_TESTING_CONTEXT_OFFLINE_BUNDLE:
+        internal = TAMGA_SIGNING_CONTEXT_OFFLINE_BUNDLE;
+        break;
     default:
         return tamga_error_set(TAMGA_ERR_UNKNOWN, "unknown signing context");
     }
