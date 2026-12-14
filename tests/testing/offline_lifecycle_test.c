@@ -1119,8 +1119,9 @@ TT_TEST(a_clock_at_the_largest_time_can_import_and_verify_a_bundle) {
     /* Within the skew of the end of time, but short of the bundle's expiry. */
     f.now = INT64_MAX - 20;
     f.licence_never_expires = true;
-    TT_ASSERT_EQ_INT(tamga_offline_activator_create_request(f.act, TAMGA_OFFLINE_ACTIVATE, NULL, &req),
-                     TAMGA_OK);
+    TT_ASSERT_EQ_INT(
+        tamga_offline_activator_create_request(f.act, TAMGA_OFFLINE_ACTIVATE, NULL, &req),
+        TAMGA_OK);
     bundle = fx_mint(&f, NULL, req, "activate", INT64_MAX - 100, INT64_MAX, JTI_A, NULL);
     TT_ASSERT(bundle != NULL);
     TT_ASSERT_EQ_INT(fx_import(&f, bundle), TAMGA_OK);
