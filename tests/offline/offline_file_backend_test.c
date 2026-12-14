@@ -273,7 +273,7 @@ TT_TEST(a_symbolic_link_is_never_followed_and_a_store_replaces_the_link_itself) 
                      TAMGA_OFFLINE_STATE_OK);
     f = fopen(target, "rb");
     TT_ASSERT_NOT_NULL(f);
-    (void)fread(check, 1u, 12u, f);
+    TT_ASSERT_EQ_SIZE(fread(check, 1u, 12u, f), 12u);
     (void)fclose(f);
     TT_ASSERT_EQ_STR(check, "target-bytes");
     {
