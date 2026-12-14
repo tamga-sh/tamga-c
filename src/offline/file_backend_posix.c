@@ -97,8 +97,9 @@ TamgaOfflineStateStatus tamga_offline_fs_load(const char *path, unsigned char **
             say(message, cap, "%s: the state path is a symbolic link", path);
             return TAMGA_OFFLINE_STATE_INVALID;
         }
-        if (errno == ENXIO) {
-            /* open() refuses a socket (and a FIFO nobody writes to). */
+        if (errno == ENXIO || errno == EOPNOTSUPP) {
+            /* open() refuses a socket (ENXIO on Linux, EOPNOTSUPP on macOS) and a
+             * FIFO nobody writes to. */
             say(message, cap, "%s: the state path is not a regular file", path);
             return TAMGA_OFFLINE_STATE_INVALID;
         }
