@@ -1,6 +1,7 @@
 # The offline-activation file backend (src/offline/file_backend_posix.c) uses
-# POSIX 2008 calls -- O_NOFOLLOW, O_CLOEXEC, fsync, lstat -- that glibc hides
-# under a strict -std=c11 unless a feature-test macro asks for them. The macro is
+# POSIX 2008 calls -- O_NOFOLLOW, O_CLOEXEC, fsync, lstat, openat -- and flock,
+# which glibc and Apple's libc hide under a strict -std=c11 unless a feature-test
+# macro asks for them. The macro is
 # given to that one file from here, per target directory (a source file property
 # is otherwise visible only in the directory that set it, and the allocation-
 # failure test and the fuzz library compile this file from their own
@@ -10,9 +11,20 @@
 set(TAMGA_OFFLINE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}" CACHE INTERNAL "tamga source root, for the offline backend")
 
 function(tamga_configure_offline TARGET)
-    if(NOT WIN32)
-        set_source_files_properties(${TAMGA_OFFLINE_ROOT}/src/offline/file_backend_posix.c
-            TARGET_DIRECTORY ${TARGET}
-            PROPERTIES COMPILE_DEFINITIONS _POSIX_C_SOURCE=200809L)
+    if(WIN32)
+        return()
     endif()
+    if(APPLE)
+        # flock and O_NOFOLLOW sit behind the Darwin extensions.
+        set(TAMGA_OFFLINE_DEFINITIONS _DARWIN_C_SOURCE=1)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # _XOPEN_SOURCE alone would switch off glibc's default set, which is
+        # where flock lives.
+        set(TAMGA_OFFLINE_DEFINITIONS _XOPEN_SOURCE=700 _DEFAULT_SOURCE=1)
+    else()
+        set(TAMGA_OFFLINE_DEFINITIONS _POSIX_C_SOURCE=200809L)
+    endif()
+    set_source_files_properties(${TAMGA_OFFLINE_ROOT}/src/offline/file_backend_posix.c
+        TARGET_DIRECTORY ${TARGET}
+        PROPERTIES COMPILE_DEFINITIONS "${TAMGA_OFFLINE_DEFINITIONS}")
 endfunction()

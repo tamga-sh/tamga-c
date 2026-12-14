@@ -85,6 +85,7 @@ if(NOT WIN32)
              ${CMAKE_SOURCE_DIR}/src/tamga_error.c
              ${CMAKE_SOURCE_DIR}/tests/support/failing_alloc.c
              ${CMAKE_SOURCE_DIR}/tests/support/offline_fs_faults.c)
+    tamga_configure_offline(test_unit_offline_fs_faults)
     target_compile_definitions(test_unit_offline_fs_faults PRIVATE TAMGA_FS_FAULT_SEAM=1
                                                                   _XOPEN_SOURCE=700)
     if(APPLE)

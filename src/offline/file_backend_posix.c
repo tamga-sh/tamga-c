@@ -8,21 +8,6 @@
  * A temp file left behind by a crash is never read, and the next write removes
  * this backend's own that are older than a minute.
  */
-/* The strict -std=c11 build hides flock, O_NOFOLLOW and unlinkat unless the
- * platform is asked for them. */
-#if defined(__APPLE__)
-#if !defined(_DARWIN_C_SOURCE)
-#define _DARWIN_C_SOURCE 1
-#endif
-#elif defined(__linux__)
-#if !defined(_DEFAULT_SOURCE)
-#define _DEFAULT_SOURCE 1
-#endif
-#if !defined(_XOPEN_SOURCE)
-#define _XOPEN_SOURCE 700
-#endif
-#endif
-
 #include "offline/backend.h"
 
 #if !defined(_WIN32)
@@ -222,6 +207,10 @@ static void sweep_stale_temp_files(const char *dir) {
         return;
     }
     dir_fd = dirfd(handle);
+    if (dir_fd < 0) {
+        (void)closedir(handle);
+        return;
+    }
     while ((entry = readdir(handle)) != NULL && seen++ < SWEEP_ENTRY_LIMIT) {
         struct stat st;
         int fd;
