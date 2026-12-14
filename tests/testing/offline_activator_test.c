@@ -61,6 +61,7 @@ TT_TEST(an_activation_round_trips_from_request_to_a_verified_bundle) {
     TT_ASSERT_EQ_INT(status.expiry, FX_T0 + FX_TTL);
     f.now = FX_T0 + 100;
     TT_ASSERT_EQ_INT(fx_verify(&f), TAMGA_OK);
+    tamga_offline_request_free(req);
     TT_ASSERT_EQ_INT(tamga_offline_activator_pending_request(f.act, &req),
                      TAMGA_ERR_OFFLINE_NO_PENDING_REQUEST);
     tamga_string_free(bundle);
