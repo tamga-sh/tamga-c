@@ -13,15 +13,17 @@ Both are copied byte for byte (`cp`, never regenerated here) from `tests/fixture
 commit. They are verify-only vectors written by an implementation independent of the server
 (Python `cryptography`, `tests/fixtures/generate_ml_dsa_vectors.py`): ML-DSA signing is
 randomised, so never compare a fresh signature with a committed one.
-`tests/offline/offline_request_test.c` and `tests/offline/offline_bundle_test.c` checks that this directory still matches the
-SHA-256 values above and runs every case.
+`tests/offline/offline_request_test.c` checks that the request file still matches the SHA-256
+above and runs every case; `tests/offline/offline_vector_import_test.c` does the same for the
+bundle file, importing each case through the activator.
 
 **The vector key is public.** The private key of `offline-bundle-v1.json` is published next to
 it. Never put that public key in a production key set.
 
 ## `server-bundles/`
 
-Bundles minted by the server's own encoders, by
+Bundles minted by the server's own encoders (the API-generated set of c2fa947, vendored here as
+the coordinator allowed), by
 `cargo run --example gen_offline_bundle_fixtures -- <dir>` at the commit above. Signing is
 randomised and every run mints new `jti` values, so this set is verify-only too; a regeneration
 changes every file and that is expected. `manifest.json` lists each bundle, the request it
