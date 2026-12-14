@@ -1018,6 +1018,162 @@ TT_TEST(calls_that_cannot_write_never_create_the_state_directory) {
     ot_remove_tree(base);
     fx_close(&f);
 }
+
+/* An fx whose activator keeps its record in `dir` (the built-in file backend). */
+static bool fx_use_dir(Fx *f, const char *dir) {
+    TamgaOfflineConfig cfg;
+
+    tamga_offline_activator_free(f->act);
+    f->act = NULL;
+    base_config(f, &cfg);
+    cfg.state_backend = NULL;
+    cfg.state_dir = dir;
+    cfg.clock = fx_clock;
+    cfg.clock_user_data = f;
+    cfg.page_base_url = "https://app.example.test/offline";
+    return tamga_offline_activator_new(&cfg, &f->act) == TAMGA_OK;
+}
+
+static bool file_exists(const char *path) {
+    struct stat st;
+
+    return lstat(path, &st) == 0;
+}
+
+static char *ot_read_file(const char *path, size_t *len) {
+    FILE *file = fopen(path, "rb");
+    char *data = (char *)malloc(1u << 20);
+
+    *len = 0u;
+    if (file == NULL || data == NULL) {
+        if (file != NULL) {
+            (void)fclose(file);
+        }
+        free(data);
+        return NULL;
+    }
+    *len = fread(data, 1u, 1u << 20, file);
+    (void)fclose(file);
+    return data;
+}
+
+static bool same_bytes(const char *path, const char *copy_path) {
+    size_t a_len = 0u;
+    size_t b_len = 0u;
+    char *a = ot_read_file(path, &a_len);
+    char *b = ot_read_file(copy_path, &b_len);
+    bool same = a != NULL && b != NULL && a_len == b_len && memcmp(a, b, a_len) == 0;
+
+    free(a);
+    free(b);
+    return same;
+}
+
+TT_TEST(receipts_are_returned_when_the_state_lock_cannot_be_taken_and_nothing_is_persisted) {
+    Fx f;
+    char base[512];
+    char dir[640];
+    char state[760];
+    char lockfile[760];
+    char copy[760];
+    TamgaOfflineReceipt *r = NULL;
+    TamgaOfflineReceiptList *list = NULL;
+    int64_t first_created;
+
+    /* A36b */
+    if (geteuid() == 0) {
+        return;
+    }
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(ot_make_temp_dir(base, sizeof(base)));
+    (void)snprintf(dir, sizeof(dir), "%s/state", base);
+    (void)snprintf(state, sizeof(state), "%s/" TAMGA_OFFLINE_STATE_FILE_NAME, dir);
+    (void)snprintf(lockfile, sizeof(lockfile), "%s/.offline-state-v1.lock", dir);
+    (void)snprintf(copy, sizeof(copy), "%s/copy", base);
+    TT_ASSERT(fx_use_dir(&f, dir));
+    TT_ASSERT(activate_now(&f, JTI_A));
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_deactivation_receipt(f.act, &r), TAMGA_OK);
+    first_created = tamga_offline_receipt_created_at(r);
+    tamga_offline_receipt_free(r);
+    r = NULL;
+    TT_ASSERT_EQ_INT(rename(state, copy), 0);
+    TT_ASSERT_EQ_INT(link(copy, state), 0);
+
+    /* The lock cannot be taken: no lock file and a read-only directory. */
+    f.now = FX_T0 + 8 * FX_DAY;
+    TT_ASSERT_EQ_INT(unlink(lockfile), 0);
+    TT_ASSERT_EQ_INT(chmod(dir, 0500), 0);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_pending_receipts(f.act, &list), TAMGA_OK);
+    TT_ASSERT_EQ_SIZE(tamga_offline_receipt_list_count(list), 1u);
+    TT_ASSERT_EQ_STR(tamga_offline_receipt_jti(tamga_offline_receipt_list_at(list, 0u)), JTI_A);
+    TT_ASSERT_EQ_INT(tamga_offline_receipt_created_at(tamga_offline_receipt_list_at(list, 0u)),
+                     f.now);
+    tamga_offline_receipt_list_free(list);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_deactivation_receipt(f.act, &r), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_offline_receipt_created_at(r), f.now);
+    tamga_offline_receipt_free(r);
+    TT_ASSERT_EQ_INT(chmod(dir, 0700), 0);
+    TT_ASSERT(!file_exists(lockfile));
+    TT_ASSERT(same_bytes(state, copy));
+
+    /* With the lock available the re-mint is kept, and a later call does not repeat it. */
+    TT_ASSERT_EQ_INT(tamga_offline_activator_pending_receipts(f.act, &list), TAMGA_OK);
+    tamga_offline_receipt_list_free(list);
+    TT_ASSERT(!same_bytes(state, copy));
+    TT_ASSERT(first_created < f.now);
+
+    TT_ASSERT_EQ_INT(unlink(copy), 0);
+    ot_remove_tree(base);
+    fx_close(&f);
+}
+
+TT_TEST(calls_that_will_not_write_take_no_lock_and_leave_no_lock_file) {
+    Fx f;
+    char base[512];
+    char dir[640];
+    char lockfile[760];
+    TamgaOfflineReceiptList *list = NULL;
+    TamgaOfflineRequest *req = NULL;
+    TamgaOfflineReceipt *r = NULL;
+
+    /* A36b */
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(ot_make_temp_dir(base, sizeof(base)));
+    (void)snprintf(dir, sizeof(dir), "%s/state", base);
+    (void)snprintf(lockfile, sizeof(lockfile), "%s/.offline-state-v1.lock", dir);
+    TT_ASSERT(fx_use_dir(&f, dir));
+    TT_ASSERT(activate_now(&f, JTI_A));
+    TT_ASSERT_EQ_INT(unlink(lockfile), 0);
+
+    TT_ASSERT_EQ_INT(
+        tamga_offline_activator_create_request(f.act, TAMGA_OFFLINE_ACTIVATE, NULL, &req),
+        TAMGA_ERR_OFFLINE_ALREADY_INSTALLED);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_pending_receipts(f.act, &list), TAMGA_OK);
+    tamga_offline_receipt_list_free(list);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_discard_pending(f.act), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_clear_deactivation_receipt(
+                         f.act, "01936f3e-0000-7000-8000-00000000f001"),
+                     TAMGA_OK);
+    TT_ASSERT(!file_exists(lockfile));
+
+    /* A renewal request written once is handed back without a write the second time. */
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_request(f.act, TAMGA_OFFLINE_RENEW, NULL, &req),
+                     TAMGA_OK);
+    tamga_offline_request_free(req);
+    TT_ASSERT_EQ_INT(unlink(lockfile), 0);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_request(f.act, TAMGA_OFFLINE_RENEW, NULL, &req),
+                     TAMGA_OK);
+    tamga_offline_request_free(req);
+    TT_ASSERT(!file_exists(lockfile));
+
+    /* A write does take it. */
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_deactivation_receipt(f.act, &r), TAMGA_OK);
+    tamga_offline_receipt_free(r);
+    TT_ASSERT(file_exists(lockfile));
+
+    ot_remove_tree(base);
+    fx_close(&f);
+}
 #endif
 
 TT_TEST(the_default_file_backend_keeps_the_record_in_a_private_file) {
@@ -1293,6 +1449,8 @@ int main(void) {
     TT_RUN(the_default_file_backend_keeps_the_record_in_a_private_file);
 #if !defined(_WIN32)
     TT_RUN(calls_that_cannot_write_never_create_the_state_directory);
+    TT_RUN(receipts_are_returned_when_the_state_lock_cannot_be_taken_and_nothing_is_persisted);
+    TT_RUN(calls_that_will_not_write_take_no_lock_and_leave_no_lock_file);
     TT_RUN(a_planted_symlink_is_replaced_by_the_recovery_and_its_target_left_alone);
     TT_RUN(a_planted_directory_or_fifo_fails_the_recovery_with_the_path_and_is_never_deleted);
 #endif

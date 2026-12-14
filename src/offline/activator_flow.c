@@ -16,6 +16,17 @@
 #include "tamga_mem.h"
 #include "util/uuid.h"
 
+/* What a read pass found out about writing (A36b). Every mutating call first runs
+ * without the state lock and without creating anything; only a pass that says a
+ * write is due takes the lock, and runs again on a freshly loaded record. */
+typedef enum WriteNeed {
+    WRITE_NONE = 0,
+    /* The answer is complete without it (a re-minted receipt not yet persisted). */
+    WRITE_OPTIONAL = 1,
+    /* The call is not done until it has written. */
+    WRITE_REQUIRED = 2
+} WriteNeed;
+
 static TamgaErrorCode null_argument(void) {
     return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "a required argument was null");
 }
@@ -81,7 +92,8 @@ static TamgaErrorCode store_pending(const TamgaOfflineActivator *a, TamgaOffline
 
 static TamgaErrorCode create_request_locked(TamgaOfflineActivator *a, TamgaOfflineKind kind,
                                             const TamgaOfflineMachineInfo *machine,
-                                            TamgaOfflineRequest **out) {
+                                            TamgaOfflineRequest **out, bool write,
+                                            WriteNeed *need) {
     TamgaOfflineState state;
     TamgaOfflineRequest *request = NULL;
     const TamgaOfflinePending *live;
@@ -107,6 +119,10 @@ static TamgaErrorCode create_request_locked(TamgaOfflineActivator *a, TamgaOffli
     }
     code = tamga_activator_load(a, &state, &present);
     if (code == TAMGA_ERR_STATE_TAMPERED && kind == TAMGA_OFFLINE_ACTIVATE) {
+        if (!write) {
+            *need = WRITE_REQUIRED;
+            return TAMGA_OK;
+        }
         /* The deliberate reset: see the header. */
         tamga_offline_state_clear(&state);
         tamga_offline_state_init(&state);
@@ -136,6 +152,10 @@ static TamgaErrorCode create_request_locked(TamgaOfflineActivator *a, TamgaOffli
         code = tamga_activator_rewrap(a, live->kind, live->text, live->nonce, out);
         goto done;
     }
+    if (!write) {
+        *need = WRITE_REQUIRED;
+        goto done;
+    }
     code = tamga_activator_build_request(a, kind, license_id, machine_id, machine, now, &request);
     if (code != TAMGA_OK) {
         goto done;
@@ -157,6 +177,7 @@ TamgaErrorCode tamga_offline_activator_create_request(TamgaOfflineActivator *a,
                                                       const TamgaOfflineMachineInfo *machine,
                                                       TamgaOfflineRequest **out) {
     TamgaActivatorLock lock;
+    WriteNeed need = WRITE_NONE;
     TamgaErrorCode code;
 
     tamga_error_clear();
@@ -164,12 +185,16 @@ TamgaErrorCode tamga_offline_activator_create_request(TamgaOfflineActivator *a,
         return null_argument();
     }
     *out = NULL;
+    code = create_request_locked(a, kind, machine, out, false, &need);
+    if (code != TAMGA_OK || need == WRITE_NONE) {
+        return code;
+    }
     /* Only an activation starts a record; every other call finds one or fails. */
     code = tamga_activator_lock(a, kind == TAMGA_OFFLINE_ACTIVATE, &lock);
     if (code != TAMGA_OK) {
         return code;
     }
-    code = create_request_locked(a, kind, machine, out);
+    code = create_request_locked(a, kind, machine, out, true, &need);
     tamga_activator_unlock(&lock);
     return code;
 }
@@ -206,7 +231,8 @@ TamgaErrorCode tamga_offline_activator_pending_request(TamgaOfflineActivator *a,
     return code;
 }
 
-static TamgaErrorCode discard_pending_locked(TamgaOfflineActivator *a) {
+static TamgaErrorCode discard_pending_locked(TamgaOfflineActivator *a, bool write,
+                                             WriteNeed *need) {
     TamgaOfflineState state;
     bool present = false;
     TamgaErrorCode code;
@@ -217,8 +243,12 @@ static TamgaErrorCode discard_pending_locked(TamgaOfflineActivator *a) {
     }
     code = tamga_activator_load(a, &state, &present);
     if (code == TAMGA_OK && state.has_pending) {
-        tamga_offline_state_clear_pending(&state);
-        code = tamga_activator_save(a, &state);
+        if (!write) {
+            *need = WRITE_REQUIRED;
+        } else {
+            tamga_offline_state_clear_pending(&state);
+            code = tamga_activator_save(a, &state);
+        }
     }
     tamga_offline_state_clear(&state);
     return code;
@@ -226,17 +256,22 @@ static TamgaErrorCode discard_pending_locked(TamgaOfflineActivator *a) {
 
 TamgaErrorCode tamga_offline_activator_discard_pending(TamgaOfflineActivator *a) {
     TamgaActivatorLock lock;
+    WriteNeed need = WRITE_NONE;
     TamgaErrorCode code;
 
     tamga_error_clear();
     if (a == NULL) {
         return null_argument();
     }
+    code = discard_pending_locked(a, false, &need);
+    if (code != TAMGA_OK || need == WRITE_NONE) {
+        return code;
+    }
     code = tamga_activator_lock(a, false, &lock);
     if (code != TAMGA_OK) {
         return code;
     }
-    code = discard_pending_locked(a);
+    code = discard_pending_locked(a, true, &need);
     tamga_activator_unlock(&lock);
     return code;
 }
@@ -687,7 +722,8 @@ static TamgaErrorCode hand_back(const TamgaOfflineActivator *a, TamgaOfflineStat
 }
 
 static TamgaErrorCode create_deactivation_receipt_locked(TamgaOfflineActivator *a,
-                                                         TamgaOfflineReceipt **out) {
+                                                         TamgaOfflineReceipt **out, bool write,
+                                                         WriteNeed *need) {
     TamgaOfflineState state;
     bool present = false;
     bool changed = false;
@@ -708,7 +744,11 @@ static TamgaErrorCode create_deactivation_receipt_locked(TamgaOfflineActivator *
         code = tamga_error_set(TAMGA_ERR_STATE_MISSING, "nothing is installed to hand back");
     }
     if (code == TAMGA_OK && state.has_installed) {
-        code = hand_back(a, &state, now, out);
+        if (write) {
+            code = hand_back(a, &state, now, out);
+        } else {
+            *need = WRITE_REQUIRED;
+        }
     } else if (code == TAMGA_OK) {
         TamgaOfflineStoredReceipt *last;
 
@@ -718,7 +758,11 @@ static TamgaErrorCode create_deactivation_receipt_locked(TamgaOfflineActivator *
             last = &state.receipts[state.receipt_count - 1u];
             code = remint_if_stale(a, last, live_now(&state, now), &changed);
             if (code == TAMGA_OK && changed) {
-                persist_reminted(a, &state);
+                if (write) {
+                    persist_reminted(a, &state);
+                } else {
+                    *need = WRITE_OPTIONAL;
+                }
             }
             if (code == TAMGA_OK) {
                 code = make_receipt(a, last, out);
@@ -732,6 +776,7 @@ static TamgaErrorCode create_deactivation_receipt_locked(TamgaOfflineActivator *
 TamgaErrorCode tamga_offline_activator_create_deactivation_receipt(TamgaOfflineActivator *a,
                                                                    TamgaOfflineReceipt **out) {
     TamgaActivatorLock lock;
+    WriteNeed need = WRITE_NONE;
     TamgaErrorCode code;
 
     tamga_error_clear();
@@ -739,17 +784,29 @@ TamgaErrorCode tamga_offline_activator_create_deactivation_receipt(TamgaOfflineA
         return null_argument();
     }
     *out = NULL;
-    code = tamga_activator_lock(a, false, &lock);
-    if (code != TAMGA_OK) {
+    code = create_deactivation_receipt_locked(a, out, false, &need);
+    if (code != TAMGA_OK || need == WRITE_NONE) {
         return code;
     }
-    code = create_deactivation_receipt_locked(a, out);
+    code = tamga_activator_lock(a, false, &lock);
+    if (code != TAMGA_OK) {
+        if (need == WRITE_OPTIONAL) {
+            /* A36b: the re-minted receipt is shown even when it cannot be kept. */
+            tamga_error_clear();
+            return TAMGA_OK;
+        }
+        return code;
+    }
+    tamga_offline_receipt_free(*out);
+    *out = NULL;
+    code = create_deactivation_receipt_locked(a, out, true, &need);
     tamga_activator_unlock(&lock);
     return code;
 }
 
 static TamgaErrorCode pending_receipts_locked(TamgaOfflineActivator *a,
-                                              TamgaOfflineReceiptList **out) {
+                                              TamgaOfflineReceiptList **out, bool write,
+                                              WriteNeed *need) {
     TamgaOfflineState state;
     TamgaOfflineReceiptList *list = NULL;
     bool present = false;
@@ -772,7 +829,11 @@ static TamgaErrorCode pending_receipts_locked(TamgaOfflineActivator *a,
         code = remint_if_stale(a, &state.receipts[i], live_now(&state, now), &changed);
     }
     if (code == TAMGA_OK && changed) {
-        persist_reminted(a, &state);
+        if (write) {
+            persist_reminted(a, &state);
+        } else {
+            *need = WRITE_OPTIONAL;
+        }
     }
     if (code == TAMGA_OK) {
         list = (TamgaOfflineReceiptList *)tamga_calloc(1u, sizeof(*list));
@@ -805,6 +866,7 @@ static TamgaErrorCode pending_receipts_locked(TamgaOfflineActivator *a,
 TamgaErrorCode tamga_offline_activator_pending_receipts(TamgaOfflineActivator *a,
                                                         TamgaOfflineReceiptList **out) {
     TamgaActivatorLock lock;
+    WriteNeed need = WRITE_NONE;
     TamgaErrorCode code;
 
     tamga_error_clear();
@@ -812,16 +874,26 @@ TamgaErrorCode tamga_offline_activator_pending_receipts(TamgaOfflineActivator *a
         return null_argument();
     }
     *out = NULL;
-    code = tamga_activator_lock(a, false, &lock);
-    if (code != TAMGA_OK) {
+    code = pending_receipts_locked(a, out, false, &need);
+    if (code != TAMGA_OK || need == WRITE_NONE) {
         return code;
     }
-    code = pending_receipts_locked(a, out);
+    code = tamga_activator_lock(a, false, &lock);
+    if (code != TAMGA_OK) {
+        /* A36b: listing never fails for want of a lock; the re-made receipts are
+         * returned and nothing is persisted. */
+        tamga_error_clear();
+        return TAMGA_OK;
+    }
+    tamga_offline_receipt_list_free(*out);
+    *out = NULL;
+    code = pending_receipts_locked(a, out, true, &need);
     tamga_activator_unlock(&lock);
     return code;
 }
 
-static TamgaErrorCode clear_deactivation_receipt_locked(TamgaOfflineActivator *a, const char *jti) {
+static TamgaErrorCode clear_deactivation_receipt_locked(TamgaOfflineActivator *a, const char *jti,
+                                                        bool write, WriteNeed *need) {
     TamgaOfflineState state;
     char id[TAMGA_UUID_STRING_SIZE];
     bool present = false;
@@ -838,8 +910,12 @@ static TamgaErrorCode clear_deactivation_receipt_locked(TamgaOfflineActivator *a
     code = tamga_activator_load(a, &state, &present);
     for (i = 0u; code == TAMGA_OK && i < state.receipt_count; i++) {
         if (strcmp(state.receipts[i].jti, id) == 0) {
-            tamga_offline_state_remove_receipt(&state, i);
-            code = tamga_activator_save(a, &state);
+            if (!write) {
+                *need = WRITE_REQUIRED;
+            } else {
+                tamga_offline_state_remove_receipt(&state, i);
+                code = tamga_activator_save(a, &state);
+            }
             break;
         }
     }
@@ -850,17 +926,22 @@ static TamgaErrorCode clear_deactivation_receipt_locked(TamgaOfflineActivator *a
 TamgaErrorCode tamga_offline_activator_clear_deactivation_receipt(TamgaOfflineActivator *a,
                                                                   const char *jti) {
     TamgaActivatorLock lock;
+    WriteNeed need = WRITE_NONE;
     TamgaErrorCode code;
 
     tamga_error_clear();
     if (a == NULL || jti == NULL) {
         return null_argument();
     }
+    code = clear_deactivation_receipt_locked(a, jti, false, &need);
+    if (code != TAMGA_OK || need == WRITE_NONE) {
+        return code;
+    }
     code = tamga_activator_lock(a, false, &lock);
     if (code != TAMGA_OK) {
         return code;
     }
-    code = clear_deactivation_receipt_locked(a, jti);
+    code = clear_deactivation_receipt_locked(a, jti, true, &need);
     tamga_activator_unlock(&lock);
     return code;
 }
