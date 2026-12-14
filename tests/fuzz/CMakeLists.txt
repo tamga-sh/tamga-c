@@ -45,6 +45,7 @@ target_link_options(tamga_fuzz_lib PUBLIC -fsanitize=address,undefined)
 target_compile_definitions(tamga_fuzz_lib PUBLIC TAMGA_STATIC_LIB=1)
 tamga_configure_http(tamga_fuzz_lib)
 tamga_configure_hardware(tamga_fuzz_lib)
+tamga_configure_offline(tamga_fuzz_lib)
 
 function(tamga_add_fuzzer NAME SOURCE)
     add_executable(${NAME} ${SOURCE})

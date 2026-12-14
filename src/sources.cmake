@@ -62,6 +62,7 @@ set(TAMGA_SOURCES
     src/offline/request.c
     src/offline/bundle.c
     src/offline/state.c
+    src/offline/backend.c
 
     # --- HTTP (transport-agnostic; backends are added by CMake) ----------
     src/http/transport.c
@@ -83,6 +84,14 @@ if(TAMGA_HARDWARE_FINGERPRINT)
     elseif(TAMGA_HW_MACOS)
         list(APPEND TAMGA_SOURCES src/util/hw_macos.c)
     endif()
+endif()
+
+# The state file's platform half: whole-file implementations selected here, like
+# the hardware readers below.
+if(WIN32)
+    list(APPEND TAMGA_SOURCES src/offline/file_backend_windows.c)
+else()
+    list(APPEND TAMGA_SOURCES src/offline/file_backend_posix.c)
 endif()
 
 list(TRANSFORM TAMGA_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")

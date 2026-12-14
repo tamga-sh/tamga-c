@@ -425,7 +425,7 @@ static TamgaErrorCode decode_edited(const char *from, const char *to) {
     edited = (char *)malloc(json_len + strlen(to) + 1u);
     memcpy(edited, json, head);
     memcpy(edited + head, to, strlen(to));
-    strcpy(edited + head + strlen(to), at + strlen(from));
+    memcpy(edited + head + strlen(to), at + strlen(from), strlen(at + strlen(from)) + 1u);
     code = tamga_offline_state_decode(edited, strlen(edited), &out);
     if (code == TAMGA_OK) {
         tamga_offline_state_clear(&out);

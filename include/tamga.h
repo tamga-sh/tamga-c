@@ -3887,6 +3887,75 @@ TAMGA_API const char *tamga_offline_request_nonce(const TamgaOfflineRequest *req
 /** Lower-case hex SHA-256 of the text, 64 characters. */
 TAMGA_API const char *tamga_offline_request_digest(const TamgaOfflineRequest *request);
 
+/**
+ * Where the sealed offline state record lives. The record is opaque bytes: a
+ * backend never sees plaintext and needs no format knowledge. Implement it to
+ * keep the record in an OS keychain or a secrets store; a keychain also narrows
+ * the "restored an older state file" residual risk.
+ *
+ * `store` must be atomic: after a crash `load` returns the old record or the
+ * new one, never a mixture. Callbacks are invoked from the thread that called
+ * the activator and never concurrently for one activator.
+ */
+typedef struct TamgaOfflineStateResult TamgaOfflineStateResult;
+
+/** What a state backend callback reports. */
+typedef enum TamgaOfflineStateStatus {
+    /** `load`: the record was handed over with
+     *  tamga_offline_state_result_set_bytes(). `store`: it was written. */
+    TAMGA_OFFLINE_STATE_OK = 0,
+    /** `load` only: nothing was stored yet. */
+    TAMGA_OFFLINE_STATE_EMPTY = 1,
+    /** `load` only: something is stored but it cannot be a record (far too
+     *  large, not a regular file, a symbolic link). Reported as
+     *  `TAMGA_ERR_STATE_TAMPERED`, which a new activation request recovers from. */
+    TAMGA_OFFLINE_STATE_INVALID = 2,
+    /** The backend failed (I/O error, permission). Reported as
+     *  `TAMGA_ERR_STATE_BACKEND`; set a message that names what to fix. */
+    TAMGA_OFFLINE_STATE_ERROR = 3
+} TamgaOfflineStateStatus;
+
+/** From a `load` callback: hands the stored record to the library, which
+ *  copies it. `TAMGA_ERR_OUT_OF_MEMORY` when the copy cannot be made. */
+TAMGA_API TamgaErrorCode tamga_offline_state_result_set_bytes(TamgaOfflineStateResult *result,
+                                                              const unsigned char *bytes,
+                                                              size_t len);
+/** From either callback: a short explanation (at most 255 bytes, copied) that
+ *  becomes part of the error message when the status is not OK. It must not
+ *  hold the licence key or the record. */
+TAMGA_API void tamga_offline_state_result_set_message(TamgaOfflineStateResult *result,
+                                                      const char *message);
+
+typedef TamgaOfflineStateStatus (*TamgaOfflineStateLoadFn)(void *user_data,
+                                                           TamgaOfflineStateResult *result);
+typedef TamgaOfflineStateStatus (*TamgaOfflineStateStoreFn)(void *user_data,
+                                                            const unsigned char *bytes, size_t len,
+                                                            TamgaOfflineStateResult *result);
+
+/** A custom state backend. Call tamga_offline_state_backend_init() first. */
+typedef struct TamgaOfflineStateBackend {
+    /** `sizeof(TamgaOfflineStateBackend)` in the caller's build; set by init. */
+    size_t struct_size;
+    void *user_data;
+    TamgaOfflineStateLoadFn load;
+    TamgaOfflineStateStoreFn store;
+} TamgaOfflineStateBackend;
+
+/** Sets `backend` to empty with the right `struct_size`. */
+TAMGA_API void tamga_offline_state_backend_init(TamgaOfflineStateBackend *backend);
+
+/**
+ * The platform's default state directory for (account, product): Linux
+ * `$XDG_DATA_HOME/tamga/<account>/<product>/` (fallback `~/.local/share`),
+ * macOS `~/Library/Application Support/tamga/...`, Windows
+ * `%LOCALAPPDATA%\tamga\...`. Fails with `TAMGA_ERR_OFFLINE_CONFIG_INVALID`
+ * on iOS and Android, where the application must pass a directory, and when the
+ * needed environment variable is unset. Release the string with
+ * tamga_string_free().
+ */
+TAMGA_API TamgaErrorCode tamga_offline_default_state_dir(const char *account_id,
+                                                         const char *product_id, char **out_dir);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

@@ -1,0 +1,68 @@
+/*
+ * backend.h -- the result object a state backend callback fills in, and the
+ * built-in file backend.
+ */
+#ifndef TAMGA_OFFLINE_BACKEND_H
+#define TAMGA_OFFLINE_BACKEND_H
+
+#include <stdbool.h>
+#include <stddef.h>
+
+#include "tamga.h"
+#include "tamga_compat.h"
+
+#define TAMGA_OFFLINE_STATE_FILE_NAME "offline-state-v1.bin"
+#define TAMGA_OFFLINE_STATE_MESSAGE_CAP 256u
+
+struct TamgaOfflineStateResult {
+    unsigned char *bytes;
+    size_t len;
+    bool has_bytes;
+    char message[TAMGA_OFFLINE_STATE_MESSAGE_CAP];
+};
+
+void tamga_offline_state_result_init(TamgaOfflineStateResult *result);
+/** Releases the bytes (zeroed first: they are a sealed record, not a secret,
+ *  but there is no reason to leave them behind). */
+void tamga_offline_state_result_clear(TamgaOfflineStateResult *result);
+/** Takes ownership of a tamga_malloc'd buffer. */
+void tamga_offline_state_result_adopt(TamgaOfflineStateResult *result, unsigned char *bytes,
+                                      size_t len);
+
+/* --- the file backend ------------------------------------------------------- */
+
+typedef struct TamgaOfflineFileBackend {
+    char *dir;
+    char *path;
+} TamgaOfflineFileBackend;
+
+/** A backend keeping its file in `dir` (created on first write). */
+TAMGA_NODISCARD TamgaErrorCode tamga_offline_file_backend_new(const char *dir,
+                                                              TamgaOfflineFileBackend **out);
+void tamga_offline_file_backend_free(TamgaOfflineFileBackend *backend);
+
+TamgaOfflineStateStatus tamga_offline_file_backend_load(void *self,
+                                                        TamgaOfflineStateResult *result);
+TamgaOfflineStateStatus tamga_offline_file_backend_store(void *self, const unsigned char *bytes,
+                                                         size_t len,
+                                                         TamgaOfflineStateResult *result);
+
+/*
+ * The platform half, in file_backend_posix.c or file_backend_windows.c. A
+ * failure message goes into `message` (capacity `cap`) and never holds record
+ * bytes.
+ *
+ * load: reads at most TAMGA_OFFLINE_MAX_STATE_BYTES from a regular file; never
+ *   follows a symbolic link; a directory, link, FIFO or oversize file is
+ *   INVALID, a missing file is EMPTY.
+ * store: writes `dir`/`path` atomically (temp file in the same directory, flush,
+ *   rename), creating `dir` private, and never replaces or deletes a non-regular
+ *   entry at `path`.
+ */
+TamgaOfflineStateStatus tamga_offline_fs_load(const char *path, unsigned char **out,
+                                              size_t *out_len, char *message, size_t cap);
+TamgaOfflineStateStatus tamga_offline_fs_store(const char *dir, const char *path,
+                                               const unsigned char *bytes, size_t len,
+                                               char *message, size_t cap);
+
+#endif /* TAMGA_OFFLINE_BACKEND_H */
