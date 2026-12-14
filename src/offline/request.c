@@ -228,6 +228,14 @@ TamgaErrorCode tamga_offline_new_nonce(char out[TAMGA_OFFLINE_NONCE_LEN + 1u]) {
     return TAMGA_OK;
 }
 
+/* The standard-alphabet spelling of a base64url character. */
+static char standard_char(char c) {
+    if (c == '-') {
+        return '+';
+    }
+    return (c == '_') ? '/' : c;
+}
+
 bool tamga_offline_nonce_is_canonical(const char *nonce, size_t len) {
     /* No allocation: an out-of-memory must never read as a malformed nonce, which
      * the state decoder would report as tampering. */
@@ -245,7 +253,7 @@ bool tamga_offline_nonce_is_canonical(const char *nonce, size_t len) {
         if (c == '+' || c == '/' || c == '=') {
             return false;
         }
-        standard[i] = (c == '-') ? '+' : (c == '_') ? '/' : c;
+        standard[i] = standard_char(c);
     }
     standard[len] = '\0';
     return tamga_base64_decode(standard, len, raw, &raw_len) &&
