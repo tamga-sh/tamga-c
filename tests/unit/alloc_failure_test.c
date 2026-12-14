@@ -243,6 +243,14 @@ static TamgaErrorCode verify_offline_proof(void) {
 static void walk_allocations_budget(const char *label, AllocOp op, TamgaErrorCode expect_ok,
                                     unsigned long budget);
 
+/* Exactly "1": a stray TAMGA_ALLOC_WALK_EXHAUSTIVE=0 or an empty value must not switch the
+ * slow walk on. */
+static bool walk_is_exhaustive(void) {
+    const char *value = getenv("TAMGA_ALLOC_WALK_EXHAUSTIVE");
+
+    return value != NULL && strcmp(value, "1") == 0;
+}
+
 static void walk_allocations(const char *label, AllocOp op, TamgaErrorCode expect_ok) {
     walk_allocations_budget(label, op, expect_ok, 0uL);
 }
@@ -284,7 +292,7 @@ static void walk_allocations_budget(const char *label, AllocOp op, TamgaErrorCod
         return;
     }
 
-    if (budget != 0uL && total > budget && getenv("TAMGA_ALLOC_WALK_EXHAUSTIVE") == NULL) {
+    if (budget != 0uL && total > budget && !walk_is_exhaustive()) {
         step = (total + budget - 1uL) / budget;
         first = 1uL + (phase_counter++ % step);
     }

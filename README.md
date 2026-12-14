@@ -336,6 +336,19 @@ python3 -m pip install -r requirements-dev.txt
 clang-format's output changes between major versions, so a system-installed
 one will disagree with the gate.
 
+### The exhaustive allocation walk
+
+`tests/unit/alloc_failure_test.c` fails an allocation at every point of each operation and
+checks for a leak and a wrong error code. The offline activator's operations make about a
+thousand allocations each and verify signatures, so on a pull request those walks sample
+every n-th allocation. Setting `TAMGA_ALLOC_WALK_EXHAUSTIVE=1` (exactly `1`) fails every
+one; it takes tens of minutes under a sanitizer, so CI runs it nightly and on demand
+(`.github/workflows/alloc-walk.yml`, "Run workflow") instead of on every change.
+
+```sh
+TAMGA_ALLOC_WALK_EXHAUSTIVE=1 ctest --test-dir build-asan -R alloc_failure --output-on-failure
+```
+
 ### Opening a pull request
 
 ```sh
