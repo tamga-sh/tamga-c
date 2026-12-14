@@ -5,6 +5,7 @@
  */
 #include "offline_fixture.h"
 
+#include "offline/activator.h"
 #include "offline/backend.h"
 #include "util/base64.h"
 
@@ -1050,6 +1051,47 @@ TT_TEST(a_verification_overtaken_twice_asks_for_another_call_instead_of_looping)
 }
 
 #if !defined(_WIN32)
+TT_TEST(the_state_lock_is_never_handed_out_empty_for_a_directory_that_is_not_there) {
+    Fx f;
+    char base[512];
+    char dir[640];
+    TamgaOfflineConfig cfg;
+    TamgaOfflineActivator *act = NULL;
+    TamgaActivatorLock lock;
+    struct stat st;
+
+    /* CSEC-L6: a write path told "locked" with no lock held would write unprotected. */
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(ot_make_temp_dir(base, sizeof(base)));
+    (void)snprintf(dir, sizeof(dir), "%s/state", base);
+    base_config(&f, &cfg);
+    cfg.state_backend = NULL;
+    cfg.state_dir = dir;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_new(&cfg, &act), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_activator_lock(act, false, &lock), TAMGA_ERR_STATE_MISSING);
+    TT_ASSERT(stat(dir, &st) != 0);
+    TT_ASSERT_EQ_INT(tamga_activator_lock(act, true, &lock), TAMGA_OK);
+    tamga_activator_unlock(&lock);
+    tamga_offline_activator_free(act);
+    ot_remove_tree(base);
+    fx_close(&f);
+}
+#endif
+
+TT_TEST(a_clock_at_the_largest_time_is_not_mistaken_for_a_rollback) {
+    Fx f;
+    int64_t trusted = 0;
+
+    /* CSEC-N1: the tolerance is added to the caller's clock value, which may be anything. */
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(activate_now(&f, JTI_A));
+    f.now = INT64_MAX;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_trusted_now(f.act, &trusted), TAMGA_OK);
+    TT_ASSERT(trusted == INT64_MAX);
+    fx_close(&f);
+}
+
+#if !defined(_WIN32)
 TT_TEST(calls_that_cannot_write_never_create_the_state_directory) {
     Fx f;
     char base[512];
@@ -1660,6 +1702,10 @@ int main(void) {
     TT_RUN(a_verification_never_writes_back_a_record_loaded_before_a_concurrent_update);
     TT_RUN(a_verification_overtaken_by_a_renewal_verifies_the_renewal_once_more);
     TT_RUN(a_verification_overtaken_twice_asks_for_another_call_instead_of_looping);
+#if !defined(_WIN32)
+    TT_RUN(the_state_lock_is_never_handed_out_empty_for_a_directory_that_is_not_there);
+#endif
+    TT_RUN(a_clock_at_the_largest_time_is_not_mistaken_for_a_rollback);
     TT_RUN(the_default_file_backend_keeps_the_record_in_a_private_file);
 #if !defined(_WIN32)
     TT_RUN(calls_that_cannot_write_never_create_the_state_directory);

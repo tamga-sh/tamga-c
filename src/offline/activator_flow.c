@@ -463,7 +463,8 @@ static TamgaErrorCode import_bundle_locked(TamgaOfflineActivator *a, const char 
     if (code == TAMGA_OK) {
         code = check_continuity(a, &state, bundle);
     }
-    if (code == TAMGA_OK && bundle->iat > now + TAMGA_OFFLINE_ISSUED_AT_SKEW_SECS) {
+    if (code == TAMGA_OK &&
+        bundle->iat > tamga_offline_sat_add(now, TAMGA_OFFLINE_ISSUED_AT_SKEW_SECS)) {
         code = not_yet_valid();
     }
     if (code == TAMGA_OK) {
@@ -614,13 +615,15 @@ static TamgaErrorCode verify_installed_once(TamgaOfflineActivator *a, TamgaOffli
     if (code == TAMGA_OK) {
         code = check_identity(a, bundle);
     }
-    if (code == TAMGA_OK && bundle->iat > trusted + TAMGA_OFFLINE_ISSUED_AT_SKEW_SECS) {
+    if (code == TAMGA_OK &&
+        bundle->iat > tamga_offline_sat_add(trusted, TAMGA_OFFLINE_ISSUED_AT_SKEW_SECS)) {
         code = not_yet_valid();
     }
     if (code == TAMGA_OK) {
         code = verify_files(a, bundle, trusted, &verified);
     }
-    if (code == TAMGA_OK && now >= state.high_water + TAMGA_OFFLINE_PERSIST_INTERVAL_SECS) {
+    if (code == TAMGA_OK &&
+        now >= tamga_offline_sat_add(state.high_water, TAMGA_OFFLINE_PERSIST_INTERVAL_SECS)) {
         code = raise_high_water(a, now, state.installed.jti, overtaken);
     }
     if (code != TAMGA_OK) {
@@ -646,8 +649,8 @@ TamgaErrorCode tamga_offline_activator_verify_installed(TamgaOfflineActivator *a
         if (overtaken) {
             /* A34c: overtaken again. The record is not missing; it keeps changing
              * under this call, and the answer to that is another call. */
-            code = tamga_error_set(TAMGA_ERR_STATE_BACKEND,
-                                   "offline state changed again; call again");
+            code =
+                tamga_error_set(TAMGA_ERR_STATE_BACKEND, "offline state changed again; call again");
         }
     }
     return code;

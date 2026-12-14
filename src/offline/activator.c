@@ -241,7 +241,9 @@ void tamga_offline_activator_free(TamgaOfflineActivator *activator) {
         tamga_secure_free(activator->license_key, activator->license_key_len);
     }
     tamga_offline_sealer_wipe(&activator->sealer);
-    tamga_free(activator->fingerprint);
+    if (activator->fingerprint != NULL) {
+        tamga_secure_free(activator->fingerprint, strlen(activator->fingerprint));
+    }
     tamga_free(activator->page_base_url);
     tamga_signing_key_set_free(activator->keys);
     tamga_offline_file_backend_free(activator->file);
@@ -322,6 +324,12 @@ TamgaErrorCode tamga_activator_lock(const TamgaOfflineActivator *activator, bool
         return tamga_error_set(TAMGA_ERR_STATE_BACKEND, "the offline state lock failed%s%s",
                                (message[0] != '\0') ? ": " : "", message);
     }
+    if (lock->fs == NULL) {
+        /* No directory and none was to be created: there is nothing to protect and
+         * nothing a caller could safely write, so it must not believe it holds a lock. */
+        return tamga_error_set(TAMGA_ERR_STATE_MISSING,
+                               "the offline state directory does not exist");
+    }
     return TAMGA_OK;
 }
 
@@ -352,10 +360,14 @@ TamgaErrorCode tamga_activator_save(const TamgaOfflineActivator *activator,
     return code;
 }
 
+int64_t tamga_offline_sat_add(int64_t a, int64_t b) {
+    return (a > INT64_MAX - b) ? INT64_MAX : a + b;
+}
+
 TamgaErrorCode tamga_activator_trusted(const TamgaOfflineActivator *activator,
                                        const TamgaOfflineState *state, int64_t system_now,
                                        int64_t *out) {
-    if (system_now + activator->tolerance < state->high_water) {
+    if (tamga_offline_sat_add(system_now, activator->tolerance) < state->high_water) {
         return tamga_error_set(TAMGA_ERR_CLOCK_ROLLBACK,
                                "the system clock is behind the latest time this device has seen "
                                "by more than %lld seconds; correct the clock, or import a renewal",
