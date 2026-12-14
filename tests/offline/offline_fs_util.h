@@ -23,6 +23,36 @@
 #define OT_SEP "/"
 #endif
 
+/* Removes `dir` and everything under it. Links are removed, never followed. */
+TT_MAYBE_UNUSED static void ot_remove_tree(const char *dir);
+
+/*
+ * Every directory made here is also removed when the process exits, so a test
+ * that stops at its first failed assertion, or leaves a directory read-only, does
+ * not strand it in the temp directory.
+ */
+#define OT_MAX_TRACKED_DIRS 64
+static char g_ot_tracked[OT_MAX_TRACKED_DIRS][512];
+static size_t g_ot_tracked_count = 0u;
+
+TT_MAYBE_UNUSED static void ot_remove_tracked_dirs(void) {
+    size_t i;
+
+    for (i = 0u; i < g_ot_tracked_count; i++) {
+        ot_remove_tree(g_ot_tracked[i]);
+    }
+    g_ot_tracked_count = 0u;
+}
+
+TT_MAYBE_UNUSED static void ot_track_dir(const char *dir) {
+    if (g_ot_tracked_count == 0u) {
+        (void)atexit(ot_remove_tracked_dirs);
+    }
+    if (g_ot_tracked_count < OT_MAX_TRACKED_DIRS && strlen(dir) < sizeof(g_ot_tracked[0])) {
+        (void)snprintf(g_ot_tracked[g_ot_tracked_count++], sizeof(g_ot_tracked[0]), "%s", dir);
+    }
+}
+
 /* Creates a fresh empty directory; false on failure. */
 TT_MAYBE_UNUSED static bool ot_make_temp_dir(char *out, size_t cap) {
 #if defined(_WIN32)
@@ -37,17 +67,24 @@ TT_MAYBE_UNUSED static bool ot_make_temp_dir(char *out, size_t cap) {
     (void)snprintf(out, cap, "%stamga-offline-%lu-%llu-%u", base,
                    (unsigned long)GetCurrentProcessId(), (unsigned long long)GetTickCount64(),
                    counter);
-    return CreateDirectoryA(out, NULL) != 0;
+    if (CreateDirectoryA(out, NULL) == 0) {
+        return false;
+    }
+    ot_track_dir(out);
+    return true;
 #else
     const char *tmp = getenv("TMPDIR");
 
     (void)snprintf(out, cap, "%s/tamga-offline-XXXXXX",
                    (tmp != NULL && tmp[0] != '\0') ? tmp : "/tmp");
-    return mkdtemp(out) != NULL;
+    if (mkdtemp(out) == NULL) {
+        return false;
+    }
+    ot_track_dir(out);
+    return true;
 #endif
 }
 
-/* Removes `dir` and everything under it. Links are removed, never followed. */
 TT_MAYBE_UNUSED static void ot_remove_tree(const char *dir) {
 #if defined(_WIN32)
     char pattern[MAX_PATH + 4];
@@ -75,9 +112,12 @@ TT_MAYBE_UNUSED static void ot_remove_tree(const char *dir) {
     }
     (void)RemoveDirectoryA(dir);
 #else
-    DIR *handle = opendir(dir);
+    DIR *handle;
     const struct dirent *entry;
 
+    /* A test may have left it unreadable on purpose. */
+    (void)chmod(dir, 0700);
+    handle = opendir(dir);
     if (handle != NULL) {
         while ((entry = readdir(handle)) != NULL) {
             char child[4096];
