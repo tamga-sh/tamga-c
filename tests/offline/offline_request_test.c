@@ -361,16 +361,16 @@ TT_TEST(the_fingerprint_has_only_the_length_rule) {
 
     /* 127 two-byte characters and one ASCII byte: exactly 255 bytes. */
     for (i = 0u; i < 127u; i++) {
-        two_byte[2u * i] = (char)0xC3;
-        two_byte[(2u * i) + 1u] = (char)0xA9;
+        two_byte[2u * i] = '\xC3';
+        two_byte[(2u * i) + 1u] = '\xA9';
     }
     two_byte[254] = 'a';
     two_byte[255] = '\0';
     in.fingerprint = two_byte;
     TT_ASSERT_EQ_INT(encode(&in, &req), TAMGA_OK);
     tamga_offline_request_free(req);
-    two_byte[254] = (char)0xC3;
-    two_byte[255] = (char)0xA9;
+    two_byte[254] = '\xC3';
+    two_byte[255] = '\xA9';
     two_byte[256] = '\0';
     TT_ASSERT(rejected(&in));
 

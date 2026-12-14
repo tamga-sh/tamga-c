@@ -8,6 +8,21 @@
  * A temp file left behind by a crash is never read, and the next write removes
  * this backend's own that are older than a minute.
  */
+/* The strict -std=c11 build hides flock, O_NOFOLLOW and unlinkat unless the
+ * platform is asked for them. */
+#if defined(__APPLE__)
+#if !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
+#elif defined(__linux__)
+#if !defined(_DEFAULT_SOURCE)
+#define _DEFAULT_SOURCE 1
+#endif
+#if !defined(_XOPEN_SOURCE)
+#define _XOPEN_SOURCE 700
+#endif
+#endif
+
 #include "offline/backend.h"
 
 #if !defined(_WIN32)
@@ -186,33 +201,29 @@ static void sweep_stale_temp_files(const char *dir) {
     const struct dirent *entry;
     time_t now = time(NULL);
     size_t seen = 0u;
+    int dir_fd;
 
     if (handle == NULL) {
         return;
     }
+    dir_fd = dirfd(handle);
     while ((entry = readdir(handle)) != NULL && seen++ < SWEEP_ENTRY_LIMIT) {
-        char *candidate;
         struct stat st;
-        size_t dir_len;
-        size_t name_len;
+        int fd;
 
         if (!is_own_temp_name(entry->d_name)) {
             continue;
         }
-        dir_len = strlen(dir);
-        name_len = strlen(entry->d_name);
-        candidate = (char *)tamga_malloc(dir_len + 1u + name_len + 1u);
-        if (candidate == NULL) {
-            break;
+        /* Decide on the opened entry, not on its name, so a swap between the
+         * check and the delete cannot make this remove something else. */
+        fd = openat(dir_fd, entry->d_name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) {
+            continue;
         }
-        memcpy(candidate, dir, dir_len);
-        candidate[dir_len] = '/';
-        memcpy(candidate + dir_len + 1u, entry->d_name, name_len + 1u);
-        if (lstat(candidate, &st) == 0 && S_ISREG(st.st_mode) &&
-            now - st.st_mtime > STALE_TEMP_AGE_SECS) {
-            (void)unlink(candidate);
+        if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && now - st.st_mtime > STALE_TEMP_AGE_SECS) {
+            (void)unlinkat(dir_fd, entry->d_name, 0);
         }
-        tamga_free(candidate);
+        (void)close(fd);
     }
     (void)closedir(handle);
 }
