@@ -308,7 +308,7 @@ TamgaErrorCode tamga_activator_load(const TamgaOfflineActivator *activator,
 
 #define LOCK_WAIT_MS 10000
 
-TamgaErrorCode tamga_activator_lock(const TamgaOfflineActivator *activator,
+TamgaErrorCode tamga_activator_lock(const TamgaOfflineActivator *activator, bool create_dir,
                                     TamgaActivatorLock *lock) {
     char message[TAMGA_OFFLINE_STATE_MESSAGE_CAP];
 
@@ -317,7 +317,7 @@ TamgaErrorCode tamga_activator_lock(const TamgaOfflineActivator *activator,
         return TAMGA_OK;
     }
     message[0] = '\0';
-    if (tamga_offline_fs_lock(activator->file->dir, LOCK_WAIT_MS, &lock->fs, message,
+    if (tamga_offline_fs_lock(activator->file->dir, create_dir, LOCK_WAIT_MS, &lock->fs, message,
                               sizeof(message)) != TAMGA_OFFLINE_STATE_OK) {
         return tamga_error_set(TAMGA_ERR_STATE_BACKEND, "the offline state lock failed%s%s",
                                (message[0] != '\0') ? ": " : "", message);

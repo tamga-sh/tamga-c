@@ -668,6 +668,115 @@ TT_TEST(the_installed_bundle_is_stored_canonically_not_as_imported) {
     fx_close(&f);
 }
 
+/* The bundle with its envelope JSON edited: `edit` gets the decoded envelope and
+ * returns a malloc'd replacement. */
+typedef char *(*EnvelopeEdit)(const char *json);
+
+static char *edited_bundle(const char *bundle, EnvelopeEdit edit) {
+    const char *begin = strchr(bundle, '\n');
+    const char *end = strstr(bundle, "\n-----END");
+    size_t json_len = 0u;
+    unsigned char *json =
+        tamga_base64_decode_alloc(begin + 1, (size_t)(end - begin - 1), &json_len);
+    char *text;
+    char *edited;
+    char *body;
+    char *out;
+    size_t out_cap;
+
+    if (json == NULL) {
+        return NULL;
+    }
+    text = (char *)malloc(json_len + 1u);
+    memcpy(text, json, json_len);
+    text[json_len] = '\0';
+    edited = edit(text);
+    body = tamga_base64_encode_alloc((const unsigned char *)edited, strlen(edited));
+    out_cap = strlen(body) + 128u;
+    out = (char *)malloc(out_cap);
+    (void)snprintf(out, out_cap,
+                   "-----BEGIN TAMGA OFFLINE BUNDLE-----\n%s\n-----END TAMGA OFFLINE BUNDLE-----\n",
+                   body);
+    free(text);
+    free(edited);
+    tamga_free(json);
+    tamga_free(body);
+    return out;
+}
+
+/* Points at the character just before the closing quote of member `key`'s value. */
+static char *member_tail(char *json, const char *key) {
+    char needle[16];
+    char *at;
+    char *close;
+
+    (void)snprintf(needle, sizeof(needle), "\"%s\":\"", key);
+    at = strstr(json, needle);
+    if (at == NULL) {
+        return NULL;
+    }
+    close = strchr(at + strlen(needle), '"');
+    return close;
+}
+
+static char *flip_signature_padding_bits(const char *json) {
+    char *copy = (char *)malloc(strlen(json) + 1u);
+    char *close;
+
+    memcpy(copy, json, strlen(json) + 1u);
+    close = member_tail(copy, "sig");
+    /* ...AB== : the last data character carries four unused bits. */
+    if (close != NULL && close[-1] == '=' && close[-2] == '=') {
+        char *last = close - 3;
+
+        *last = (*last == 'A') ? 'B' : 'A';
+    }
+    return copy;
+}
+
+static char *break_signature_with_a_line_break(const char *json) {
+    char *copy = (char *)malloc(strlen(json) + 8u);
+    char *close;
+    size_t head;
+
+    memcpy(copy, json, strlen(json) + 1u);
+    close = member_tail(copy, "sig");
+    head = (size_t)(close - copy) - 8u;
+    /* splice a JSON "\n" escape into the middle of the signature */
+    memmove(copy + head + 2u, copy + head, strlen(copy + head) + 1u);
+    copy[head] = '\\';
+    copy[head + 1u] = 'n';
+    return copy;
+}
+
+TT_TEST(a_signature_that_is_not_canonical_base64_is_refused_before_anything_is_stored) {
+    Fx f;
+    TamgaOfflineRequest *req = NULL;
+    char *plain;
+    char *flipped;
+    char *broken;
+
+    /* A33 */
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT_EQ_INT(
+        tamga_offline_activator_create_request(f.act, TAMGA_OFFLINE_ACTIVATE, NULL, &req),
+        TAMGA_OK);
+    plain = fx_mint(&f, NULL, req, "activate", FX_T0, FX_T0 + FX_TTL, JTI_A, NULL);
+    TT_ASSERT_NOT_NULL(plain);
+    flipped = edited_bundle(plain, flip_signature_padding_bits);
+    broken = edited_bundle(plain, break_signature_with_a_line_break);
+    TT_ASSERT_NOT_NULL(flipped);
+    TT_ASSERT_NOT_NULL(broken);
+    TT_ASSERT_EQ_INT(fx_import(&f, flipped), TAMGA_ERR_OFFLINE_BUNDLE_INVALID);
+    TT_ASSERT_EQ_INT(fx_import(&f, broken), TAMGA_ERR_OFFLINE_BUNDLE_INVALID);
+    TT_ASSERT_EQ_INT(fx_import(&f, plain), TAMGA_OK);
+    free(flipped);
+    free(broken);
+    tamga_string_free(plain);
+    tamga_offline_request_free(req);
+    fx_close(&f);
+}
+
 TT_TEST(a_retired_key_set_built_through_the_public_constructor_works_as_documented) {
     Fx f;
     TamgaSigningKeySet *set = NULL;
@@ -708,6 +817,7 @@ typedef struct Rival {
     Fx *fx;
     TamgaOfflineStatus status;
     TamgaErrorCode code;
+    bool renew; /* renew instead of handing back */
 } Rival;
 
 static void rival_hands_the_seat_back(void *context) {
@@ -720,8 +830,27 @@ static void rival_hands_the_seat_back(void *context) {
     cfg.clock = fx_clock;
     cfg.clock_user_data = rival->fx;
     OT_CHECK(tamga_offline_activator_new(&cfg, &other) == TAMGA_OK);
-    rival->code = tamga_offline_activator_create_deactivation_receipt(other, &r);
-    tamga_offline_receipt_free(r);
+    if (rival->renew) {
+        TamgaOfflineRequest *req = NULL;
+        char *bundle;
+
+        OT_CHECK(tamga_offline_activator_create_request(other, TAMGA_OFFLINE_RENEW, NULL, &req) ==
+                 TAMGA_OK);
+        bundle = fx_mint(rival->fx, NULL, req, "renew", rival->fx->now, rival->fx->now + FX_TTL,
+                         JTI_B, NULL);
+        OT_CHECK(bundle != NULL);
+        if (bundle != NULL) {
+            TamgaOfflineVerified *v = NULL;
+
+            rival->code = tamga_offline_activator_import_bundle(other, bundle, strlen(bundle), &v);
+            tamga_offline_verified_free(v);
+        }
+        tamga_string_free(bundle);
+        tamga_offline_request_free(req);
+    } else {
+        rival->code = tamga_offline_activator_create_deactivation_receipt(other, &r);
+        tamga_offline_receipt_free(r);
+    }
     tamga_offline_activator_free(other);
 }
 
@@ -758,6 +887,85 @@ TT_TEST(a_verification_never_writes_back_a_record_loaded_before_a_concurrent_upd
 }
 
 /* --- the file backend through the activator ----------------------------------------- */
+
+TT_TEST(a_verification_overtaken_by_a_renewal_does_not_report_success_for_the_old_bundle) {
+    Fx f;
+    Rival rival;
+    TamgaOfflineVerified *v = NULL;
+    TamgaOfflineStatus status = {sizeof(TamgaOfflineStatus),
+                                 TAMGA_OFFLINE_STATE_NONE,
+                                 TAMGA_OFFLINE_ACTIVATE,
+                                 false,
+                                 0,
+                                 false};
+
+    /* A34: the call reports what the record holds when it writes, not what it read. */
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(activate_now(&f, JTI_A));
+    memset(&rival, 0, sizeof(rival));
+    rival.fx = &f;
+    rival.renew = true;
+    f.now = FX_T0 + 100;
+    f.mem.after_load = rival_hands_the_seat_back;
+    f.mem.after_load_context = &rival;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_verify_installed(f.act, &v), TAMGA_ERR_STATE_MISSING);
+    TT_ASSERT_NULL(v);
+    TT_ASSERT_EQ_INT(rival.code, TAMGA_OK);
+    /* The renewal is what is installed, and a second call verifies it. */
+    TT_ASSERT_EQ_INT(tamga_offline_activator_status(f.act, &status), TAMGA_OK);
+    TT_ASSERT_EQ_INT(status.state, TAMGA_OFFLINE_STATE_INSTALLED);
+    TT_ASSERT_EQ_INT(fx_verify(&f), TAMGA_OK);
+    fx_close(&f);
+}
+
+#if !defined(_WIN32)
+TT_TEST(calls_that_cannot_write_never_create_the_state_directory) {
+    Fx f;
+    char base[512];
+    char dir[640];
+    TamgaOfflineConfig cfg;
+    TamgaOfflineActivator *act = NULL;
+    TamgaOfflineStatus status = {sizeof(TamgaOfflineStatus),
+                                 TAMGA_OFFLINE_STATE_NONE,
+                                 TAMGA_OFFLINE_ACTIVATE,
+                                 false,
+                                 0,
+                                 false};
+    TamgaOfflineReceiptList *list = NULL;
+    TamgaOfflineReceipt *receipt = NULL;
+    TamgaOfflineRequest *req = NULL;
+    struct stat st;
+
+    /* A35 */
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(ot_make_temp_dir(base, sizeof(base)));
+    (void)snprintf(dir, sizeof(dir), "%s/state", base);
+    base_config(&f, &cfg);
+    cfg.state_backend = NULL;
+    cfg.state_dir = dir;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_new(&cfg, &act), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_status(act, &status), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_pending_receipts(act, &list), TAMGA_OK);
+    tamga_offline_receipt_list_free(list);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_discard_pending(act), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_clear_deactivation_receipt(
+                         act, "01936f3e-0000-7000-8000-00000000f001"),
+                     TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_deactivation_receipt(act, &receipt),
+                     TAMGA_ERR_STATE_MISSING);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_request(act, TAMGA_OFFLINE_RENEW, NULL, &req),
+                     TAMGA_ERR_STATE_MISSING);
+    TT_ASSERT(lstat(dir, &st) != 0);
+    /* a call that does write makes it */
+    TT_ASSERT_EQ_INT(
+        tamga_offline_activator_create_request(act, TAMGA_OFFLINE_ACTIVATE, NULL, &req), TAMGA_OK);
+    TT_ASSERT_EQ_INT(lstat(dir, &st), 0);
+    tamga_offline_request_free(req);
+    tamga_offline_activator_free(act);
+    ot_remove_tree(base);
+    fx_close(&f);
+}
+#endif
 
 TT_TEST(the_default_file_backend_keeps_the_record_in_a_private_file) {
     Fx f;
@@ -1022,11 +1230,14 @@ int main(void) {
     TT_RUN(an_installed_bundle_whose_id_is_tombstoned_is_revoked_on_every_read);
     TT_RUN(a_receipt_dated_in_the_future_is_made_anew_when_shown);
     TT_RUN(the_installed_bundle_is_stored_canonically_not_as_imported);
+    TT_RUN(a_signature_that_is_not_canonical_base64_is_refused_before_anything_is_stored);
     TT_RUN(a_retired_key_set_built_through_the_public_constructor_works_as_documented);
     TT_RUN(no_error_message_holds_the_licence_key);
     TT_RUN(a_verification_never_writes_back_a_record_loaded_before_a_concurrent_update);
+    TT_RUN(a_verification_overtaken_by_a_renewal_does_not_report_success_for_the_old_bundle);
     TT_RUN(the_default_file_backend_keeps_the_record_in_a_private_file);
 #if !defined(_WIN32)
+    TT_RUN(calls_that_cannot_write_never_create_the_state_directory);
     TT_RUN(a_planted_symlink_is_replaced_by_the_recovery_and_its_target_left_alone);
     TT_RUN(a_planted_directory_or_fifo_fails_the_recovery_with_the_path_and_is_never_deleted);
 #endif

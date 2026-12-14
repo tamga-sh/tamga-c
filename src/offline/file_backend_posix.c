@@ -323,8 +323,9 @@ static void sleep_poll(void) {
     (void)nanosleep(&pause, NULL);
 }
 
-TamgaOfflineStateStatus tamga_offline_fs_lock(const char *dir, int timeout_ms,
+TamgaOfflineStateStatus tamga_offline_fs_lock(const char *dir, bool create_dir, int timeout_ms,
                                               TamgaOfflineFsLock **out, char *message, size_t cap) {
+    struct stat opened;
     TamgaOfflineFsLock *lock;
     char *path;
     size_t path_cap;
@@ -333,10 +334,12 @@ TamgaOfflineStateStatus tamga_offline_fs_lock(const char *dir, int timeout_ms,
     int fd;
 
     *out = NULL;
-    err = make_private_dir(dir);
-    if (err != 0) {
-        say(message, cap, "cannot create the state directory %s: %s", dir, strerror(err));
-        return TAMGA_OFFLINE_STATE_ERROR;
+    if (create_dir) {
+        err = make_private_dir(dir);
+        if (err != 0) {
+            say(message, cap, "cannot create the state directory %s: %s", dir, strerror(err));
+            return TAMGA_OFFLINE_STATE_ERROR;
+        }
     }
     path_cap = strlen(dir) + 1u + sizeof(LOCK_FILE_NAME) + 1u;
     path = (char *)tamga_malloc(path_cap);
@@ -349,8 +352,18 @@ TamgaOfflineStateStatus tamga_offline_fs_lock(const char *dir, int timeout_ms,
     }
     (void)snprintf(path, path_cap, "%s/%s", dir, LOCK_FILE_NAME);
     fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600);
-    if (fd < 0) {
-        say(message, cap, "cannot open the lock file %s: %s", path, strerror(errno));
+    if (fd < 0 && errno == ENOENT && !create_dir) {
+        /* No directory yet: no record to protect. */
+        tamga_free(path);
+        tamga_free(lock);
+        return TAMGA_OFFLINE_STATE_OK;
+    }
+    if (fd < 0 || fstat(fd, &opened) != 0 || !S_ISREG(opened.st_mode)) {
+        say(message, cap, "cannot use the lock file %s: %s", path,
+            (fd < 0) ? strerror(errno) : "it is not a regular file");
+        if (fd >= 0) {
+            (void)close(fd);
+        }
         tamga_free(path);
         tamga_free(lock);
         return TAMGA_OFFLINE_STATE_ERROR;
@@ -360,7 +373,10 @@ TamgaOfflineStateStatus tamga_offline_fs_lock(const char *dir, int timeout_ms,
             break;
         }
         if (errno != EWOULDBLOCK && errno != EINTR) {
-            say(message, cap, "cannot lock %s: %s", path, strerror(errno));
+            say(message, cap,
+                "this file system cannot lock %s (%s); the state directory must "
+                "be on one that can",
+                path, strerror(errno));
             (void)close(fd);
             tamga_free(path);
             tamga_free(lock);

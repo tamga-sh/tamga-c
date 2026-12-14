@@ -400,6 +400,51 @@ TT_TEST(the_directory_is_made_absolute_when_the_backend_is_built) {
     ot_remove_tree(dir);
 }
 
+TT_TEST(the_lock_file_is_private_never_followed_and_never_made_in_a_missing_directory) {
+    char dir[512];
+    char missing[640];
+    char lock_path[640];
+    char message[256];
+    char target[640];
+    TamgaOfflineFsLock *lock = NULL;
+    struct stat st;
+
+    /* A35 */
+    TT_ASSERT(ot_make_temp_dir(dir, sizeof(dir)));
+    (void)snprintf(missing, sizeof(missing), "%s/not-there", dir);
+    TT_ASSERT_EQ_INT(tamga_offline_fs_lock(missing, false, 100, &lock, message, sizeof(message)),
+                     TAMGA_OFFLINE_STATE_OK);
+    TT_ASSERT_NULL(lock);
+    TT_ASSERT(lstat(missing, &st) != 0);
+
+    TT_ASSERT_EQ_INT(tamga_offline_fs_lock(dir, false, 100, &lock, message, sizeof(message)),
+                     TAMGA_OFFLINE_STATE_OK);
+    TT_ASSERT_NOT_NULL(lock);
+    tamga_offline_fs_unlock(lock);
+    (void)snprintf(lock_path, sizeof(lock_path), "%s/.offline-state-v1.lock", dir);
+    TT_ASSERT_EQ_INT(lstat(lock_path, &st), 0);
+    TT_ASSERT(S_ISREG(st.st_mode));
+    TT_ASSERT_EQ_INT((int)(st.st_mode & 0777), 0600);
+
+    /* a link at the lock path is not followed */
+    TT_ASSERT_EQ_INT(unlink(lock_path), 0);
+    (void)snprintf(target, sizeof(target), "%s/elsewhere", dir);
+    write_file(target, "precious", 8u);
+    TT_ASSERT_EQ_INT(symlink(target, lock_path), 0);
+    TT_ASSERT_EQ_INT(tamga_offline_fs_lock(dir, false, 100, &lock, message, sizeof(message)),
+                     TAMGA_OFFLINE_STATE_ERROR);
+    TT_ASSERT_NULL(lock);
+    TT_ASSERT(strstr(message, "lock") != NULL);
+    TT_ASSERT_EQ_INT(unlink(lock_path), 0);
+
+    /* nor is a FIFO opened and waited on */
+    TT_ASSERT_EQ_INT(mkfifo(lock_path, 0600), 0);
+    TT_ASSERT_EQ_INT(tamga_offline_fs_lock(dir, false, 100, &lock, message, sizeof(message)),
+                     TAMGA_OFFLINE_STATE_ERROR);
+    TT_ASSERT_NULL(lock);
+    ot_remove_tree(dir);
+}
+
 TT_TEST(the_state_lock_excludes_a_second_holder_until_it_is_released) {
     char dir[512];
     char message[256];
@@ -408,15 +453,15 @@ TT_TEST(the_state_lock_excludes_a_second_holder_until_it_is_released) {
 
     /* A27 */
     TT_ASSERT(ot_make_temp_dir(dir, sizeof(dir)));
-    TT_ASSERT_EQ_INT(tamga_offline_fs_lock(dir, 1000, &first, message, sizeof(message)),
+    TT_ASSERT_EQ_INT(tamga_offline_fs_lock(dir, true, 1000, &first, message, sizeof(message)),
                      TAMGA_OFFLINE_STATE_OK);
     TT_ASSERT_NOT_NULL(first);
-    TT_ASSERT_EQ_INT(tamga_offline_fs_lock(dir, 100, &second, message, sizeof(message)),
+    TT_ASSERT_EQ_INT(tamga_offline_fs_lock(dir, true, 100, &second, message, sizeof(message)),
                      TAMGA_OFFLINE_STATE_ERROR);
     TT_ASSERT_NULL(second);
     TT_ASSERT_NOT_NULL(strstr(message, "locked"));
     tamga_offline_fs_unlock(first);
-    TT_ASSERT_EQ_INT(tamga_offline_fs_lock(dir, 100, &second, message, sizeof(message)),
+    TT_ASSERT_EQ_INT(tamga_offline_fs_lock(dir, true, 100, &second, message, sizeof(message)),
                      TAMGA_OFFLINE_STATE_OK);
     tamga_offline_fs_unlock(second);
     tamga_offline_fs_unlock(NULL);
@@ -580,6 +625,7 @@ int main(void) {
     TT_RUN(a_fifo_at_the_state_path_does_not_block_the_read);
     TT_RUN(a_socket_at_the_state_path_is_invalid_to_read_and_never_replaced);
     TT_RUN(the_directory_is_made_absolute_when_the_backend_is_built);
+    TT_RUN(the_lock_file_is_private_never_followed_and_never_made_in_a_missing_directory);
     TT_RUN(the_state_lock_excludes_a_second_holder_until_it_is_released);
     TT_RUN(a_file_over_two_mebibytes_is_invalid_and_exactly_two_is_read);
     TT_RUN(a_leftover_temp_file_is_never_read_and_the_stale_ones_are_swept_on_the_next_write);

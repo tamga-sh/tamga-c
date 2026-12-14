@@ -370,7 +370,7 @@ struct TamgaOfflineFsLock {
     HANDLE file;
 };
 
-TamgaOfflineStateStatus tamga_offline_fs_lock(const char *dir, int timeout_ms,
+TamgaOfflineStateStatus tamga_offline_fs_lock(const char *dir, bool create_dir, int timeout_ms,
                                               TamgaOfflineFsLock **out, char *message, size_t cap) {
     wchar_t *wdir = to_wide(dir);
     wchar_t *path = NULL;
@@ -387,11 +387,13 @@ TamgaOfflineStateStatus tamga_offline_fs_lock(const char *dir, int timeout_ms,
         say(message, cap, "the state path is not valid UTF-8", 0u);
         return TAMGA_OFFLINE_STATE_ERROR;
     }
-    code = make_dir(wdir);
-    if (code != 0u) {
-        say(message, cap, "cannot create the state directory", code);
-        tamga_free(wdir);
-        return TAMGA_OFFLINE_STATE_ERROR;
+    if (create_dir) {
+        code = make_dir(wdir);
+        if (code != 0u) {
+            say(message, cap, "cannot create the state directory", code);
+            tamga_free(wdir);
+            return TAMGA_OFFLINE_STATE_ERROR;
+        }
     }
     dir_len = wcslen(wdir);
     path = (wchar_t *)tamga_malloc((dir_len + 1u + name_len + 1u) * sizeof(wchar_t));
@@ -405,9 +407,21 @@ TamgaOfflineStateStatus tamga_offline_fs_lock(const char *dir, int timeout_ms,
     memcpy(path + dir_len + 1u, LOCK_FILE_NAME, (name_len + 1u) * sizeof(wchar_t));
     file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE,
                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_ALWAYS,
-                       FILE_ATTRIBUTE_NORMAL, NULL);
+                       FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (file == INVALID_HANDLE_VALUE) {
-        say(message, cap, "cannot open the lock file in the state directory", GetLastError());
+        code = GetLastError();
+        if (!create_dir && (code == ERROR_PATH_NOT_FOUND || code == ERROR_FILE_NOT_FOUND)) {
+            /* No directory yet: no record to protect. */
+            tamga_free(wdir);
+            tamga_free(path);
+            tamga_free(lock);
+            return TAMGA_OFFLINE_STATE_OK;
+        }
+        say(message, cap, "cannot open the lock file in the state directory", code);
+        goto fail;
+    }
+    if (GetFileType(file) != FILE_TYPE_DISK) {
+        say(message, cap, "the lock file is not a regular file", 0u);
         goto fail;
     }
     for (;;) {

@@ -71,11 +71,15 @@ TamgaOfflineStateStatus tamga_offline_fs_store(const char *dir, const char *path
  * LockFileEx on Windows. A holder serialises every read-modify-write of the
  * record across threads and processes; the kernel drops it with the process, so
  * a crashed holder never strands the directory. Polls for up to `timeout_ms`,
- * then fails with a message that says the directory is locked.
+ * then fails with a message that says the directory is locked; a file system
+ * that cannot lock fails too, never silently unlocked. The lock file is opened
+ * without following links or blocking and must be a regular file (mode 0600).
+ * With `create_dir` false a missing directory is not made: nothing exists to
+ * protect, so the call succeeds with `*out` NULL.
  */
 typedef struct TamgaOfflineFsLock TamgaOfflineFsLock;
 
-TamgaOfflineStateStatus tamga_offline_fs_lock(const char *dir, int timeout_ms,
+TamgaOfflineStateStatus tamga_offline_fs_lock(const char *dir, bool create_dir, int timeout_ms,
                                               TamgaOfflineFsLock **out, char *message, size_t cap);
 /** Releases and frees the lock; NULL is fine. */
 void tamga_offline_fs_unlock(TamgaOfflineFsLock *lock);

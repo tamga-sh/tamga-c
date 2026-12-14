@@ -164,7 +164,8 @@ TamgaErrorCode tamga_offline_activator_create_request(TamgaOfflineActivator *a,
         return null_argument();
     }
     *out = NULL;
-    code = tamga_activator_lock(a, &lock);
+    /* Only an activation starts a record; every other call finds one or fails. */
+    code = tamga_activator_lock(a, kind == TAMGA_OFFLINE_ACTIVATE, &lock);
     if (code != TAMGA_OK) {
         return code;
     }
@@ -231,7 +232,7 @@ TamgaErrorCode tamga_offline_activator_discard_pending(TamgaOfflineActivator *a)
     if (a == NULL) {
         return null_argument();
     }
-    code = tamga_activator_lock(a, &lock);
+    code = tamga_activator_lock(a, false, &lock);
     if (code != TAMGA_OK) {
         return code;
     }
@@ -455,7 +456,7 @@ TamgaErrorCode tamga_offline_activator_import_bundle(TamgaOfflineActivator *a, c
         return null_argument();
     }
     *out = NULL;
-    code = tamga_activator_lock(a, &lock);
+    code = tamga_activator_lock(a, false, &lock);
     if (code != TAMGA_OK) {
         return code;
     }
@@ -468,11 +469,12 @@ TamgaErrorCode tamga_offline_activator_import_bundle(TamgaOfflineActivator *a, c
  * is read again and only the mark is raised on that fresh copy: the record
  * verify_installed loaded may be minutes of verification old, and writing it
  * back would undo whatever another process saved since. */
-static TamgaErrorCode raise_high_water(const TamgaOfflineActivator *a, int64_t now) {
+static TamgaErrorCode raise_high_water(const TamgaOfflineActivator *a, int64_t now,
+                                       const char *verified_jti) {
     TamgaActivatorLock lock;
     TamgaOfflineState fresh;
     bool present = false;
-    TamgaErrorCode code = tamga_activator_lock(a, &lock);
+    TamgaErrorCode code = tamga_activator_lock(a, false, &lock);
 
     if (code != TAMGA_OK) {
         return code;
@@ -483,6 +485,12 @@ static TamgaErrorCode raise_high_water(const TamgaOfflineActivator *a, int64_t n
     }
     if (code == TAMGA_OK) {
         code = check_not_revoked(&fresh);
+    }
+    if (code == TAMGA_OK && strcmp(fresh.installed.jti, verified_jti) != 0) {
+        /* A34: success is reported for the bundle that is installed now. */
+        code = tamga_error_set(TAMGA_ERR_STATE_MISSING,
+                               "the installed bundle changed while it was being verified; "
+                               "verify again");
     }
     if (code == TAMGA_OK && now > fresh.high_water) {
         fresh.high_water = now;
@@ -539,7 +547,7 @@ TamgaErrorCode tamga_offline_activator_verify_installed(TamgaOfflineActivator *a
         code = verify_files(a, bundle, trusted, &verified);
     }
     if (code == TAMGA_OK && now >= state.high_water + TAMGA_OFFLINE_PERSIST_INTERVAL_SECS) {
-        code = raise_high_water(a, now);
+        code = raise_high_water(a, now, state.installed.jti);
     }
     if (code != TAMGA_OK) {
         tamga_offline_verified_free(verified);
@@ -706,7 +714,7 @@ TamgaErrorCode tamga_offline_activator_create_deactivation_receipt(TamgaOfflineA
         return null_argument();
     }
     *out = NULL;
-    code = tamga_activator_lock(a, &lock);
+    code = tamga_activator_lock(a, false, &lock);
     if (code != TAMGA_OK) {
         return code;
     }
@@ -779,7 +787,7 @@ TamgaErrorCode tamga_offline_activator_pending_receipts(TamgaOfflineActivator *a
         return null_argument();
     }
     *out = NULL;
-    code = tamga_activator_lock(a, &lock);
+    code = tamga_activator_lock(a, false, &lock);
     if (code != TAMGA_OK) {
         return code;
     }
@@ -823,7 +831,7 @@ TamgaErrorCode tamga_offline_activator_clear_deactivation_receipt(TamgaOfflineAc
     if (a == NULL || jti == NULL) {
         return null_argument();
     }
-    code = tamga_activator_lock(a, &lock);
+    code = tamga_activator_lock(a, false, &lock);
     if (code != TAMGA_OK) {
         return code;
     }

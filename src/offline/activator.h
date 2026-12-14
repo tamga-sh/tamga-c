@@ -68,13 +68,14 @@ TAMGA_NODISCARD TamgaErrorCode tamga_activator_load(const TamgaOfflineActivator 
 
 /* The exclusive lock every read-modify-write holds from its load to its store
  * (A27). The built-in file backend takes the directory's advisory lock; a custom
- * backend serialises itself (the lock is then a no-op). Wait is bounded. */
+ * backend serialises itself (the lock is then a no-op). Wait is bounded. With `create_dir`
+ * false a state directory that does not exist yet is not made (nothing to protect). */
 typedef struct TamgaActivatorLock {
     TamgaOfflineFsLock *fs;
 } TamgaActivatorLock;
 
 TAMGA_NODISCARD TamgaErrorCode tamga_activator_lock(const TamgaOfflineActivator *activator,
-                                                    TamgaActivatorLock *lock);
+                                                    bool create_dir, TamgaActivatorLock *lock);
 void tamga_activator_unlock(TamgaActivatorLock *lock);
 
 /* Counts the write, seals and stores. */
