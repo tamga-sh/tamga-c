@@ -18,6 +18,10 @@
 #include "util/buf.h"
 #include "util/json.h"
 
+#if defined(TAMGA_FUZZ_ENTRY)
+#include "offline/bundle_fuzz.h"
+#endif
+
 static const char TAMGA_BUNDLE_ALG[] = "base64+ml-dsa-87";
 static const char TAMGA_BUNDLE_RESOURCE_TYPE[] = "offline-bundles";
 
@@ -366,9 +370,6 @@ TamgaErrorCode tamga_offline_bundle_open(const char *text, size_t len,
  * shipped one: the payload reader with the signature taken away. Behind a real
  * signature a fuzzer cannot reach it, and it is the code that reads attacker-shaped
  * JSON the moment an issuer's key signs something odd. */
-TamgaErrorCode tamga_offline_bundle_read_payload_unsigned(const char *json, size_t len,
-                                                          TamgaOfflineBundle **out);
-
 TamgaErrorCode tamga_offline_bundle_read_payload_unsigned(const char *json, size_t len,
                                                           TamgaOfflineBundle **out) {
     TamgaOfflineBundle *bundle;

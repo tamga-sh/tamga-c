@@ -7,12 +7,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "offline/bundle.h"
+#include "offline/bundle_fuzz.h"
 #include "tamga.h"
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
-TamgaErrorCode tamga_offline_bundle_read_payload_unsigned(const char *json, size_t len,
-                                                          TamgaOfflineBundle **out);
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     TamgaOfflineBundle *bundle = NULL;
