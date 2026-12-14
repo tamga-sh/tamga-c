@@ -3196,7 +3196,18 @@ TAMGA_API TamgaErrorCode tamga_client_update_machine(TamgaClient *client, const 
                                                      const char *attributes_json,
                                                      TamgaResponse **out_response);
 
-/** `DELETE /machines/{id}`. */
+/**
+ * `DELETE /machines/{id}`.
+ *
+ * Made with a licence key, a delete is a seat transfer, and a policy's
+ * `max_transfers_per_year` can refuse it: `422 TRANSFER_LIMIT_EXCEEDED` (and `0`
+ * refuses every licence-key deactivation). That has no dedicated code here, so
+ * it comes back as `TAMGA_ERR_API` with the server's string on
+ * tamga_response_error_code() -- surfaced, never treated as "already gone".
+ * A machine that was never used and is deleted within about fifteen minutes of
+ * its creation (what tamga_client_activate_machine()'s rollback does) is not
+ * charged as a transfer.
+ */
 TAMGA_API TamgaErrorCode tamga_client_delete_machine(TamgaClient *client, const char *machine_id,
                                                      TamgaResponse **out_response);
 
@@ -4120,7 +4131,12 @@ TAMGA_API TamgaErrorCode tamga_offline_activator_pending_request(TamgaOfflineAct
                                                                  TamgaOfflineRequest **out);
 
 /** Forgets the pending request (for example after the page said it expired). A
- *  bundle answering it is refused afterwards. Does nothing without one. */
+ *  bundle answering it is refused afterwards. Does nothing without one.
+ *
+ *  This is the first step after the page answers `OFFLINE_REQUEST_EXPIRED` or
+ *  `OFFLINE_REPLAY_EXPIRED`, or an import fails because the bundle itself has
+ *  expired; the second is tamga_offline_activator_create_request() for a new
+ *  request. */
 TAMGA_API TamgaErrorCode tamga_offline_activator_discard_pending(TamgaOfflineActivator *activator);
 
 /**
@@ -4135,6 +4151,14 @@ TAMGA_API TamgaErrorCode tamga_offline_activator_discard_pending(TamgaOfflineAct
  * `OFFLINE_NO_PENDING_REQUEST`, `OFFLINE_NONCE_MISMATCH`,
  * `OFFLINE_ALREADY_INSTALLED`, `OFFLINE_BUNDLE_OUTDATED`, `FILE_NOT_YET_VALID`
  * and the file verifier's own errors.
+ *
+ * `TAMGA_ERR_FILE_NOT_YET_VALID` on a freshly issued bundle means the device
+ * clock is more than 60 s behind real time: correct the clock and import the
+ * same bundle again.
+ *
+ * Installing an activation or renewal removes every pending deactivation
+ * receipt for the bundle's machine in the same locked write, since the receipt
+ * claims the device disabled itself; other machines' receipts stay.
  */
 TAMGA_API TamgaErrorCode tamga_offline_activator_import_bundle(TamgaOfflineActivator *activator,
                                                                const char *bundle, size_t len,
@@ -4189,8 +4213,11 @@ TAMGA_API TamgaErrorCode tamga_offline_activator_create_deactivation_receipt(
 TAMGA_API TamgaErrorCode tamga_offline_activator_pending_receipts(TamgaOfflineActivator *activator,
                                                                   TamgaOfflineReceiptList **out);
 
-/** Drops the receipt of bundle `jti` once the page accepted it. Does nothing for
- *  an id with no receipt; the bundle stays revoked either way. */
+/** Drops the receipt of bundle `jti` once the page accepted it, or when the page
+ *  answered it with a 404 (the seat is already gone) or another non-retryable
+ *  4xx: such a receipt can never succeed, and uncleared receipts count toward
+ *  the sixteen `TAMGA_ERR_OFFLINE_RECEIPT_LIMIT` allows. Does nothing for an id
+ *  with no receipt; the bundle stays revoked either way. */
 TAMGA_API TamgaErrorCode tamga_offline_activator_clear_deactivation_receipt(
     TamgaOfflineActivator *activator, const char *jti);
 
