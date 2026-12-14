@@ -39,6 +39,11 @@
 #include <time.h>
 #include <unistd.h>
 
+#if defined(TAMGA_FS_FAULT_SEAM)
+/* Test builds only: lets a whitebox test make the system calls below fail. */
+#include "support/offline_fs_fault_seam.h"
+#endif
+
 #include "offline/state.h"
 #include "tamga_mem.h"
 #include "util/hex.h"

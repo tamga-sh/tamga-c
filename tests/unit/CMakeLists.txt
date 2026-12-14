@@ -72,3 +72,22 @@ tamga_configure_hardware(test_unit_alloc_failure)
 tamga_configure_offline(test_unit_alloc_failure)
 tamga_add_test(test_unit_api     api_test.c)
 tamga_add_test(test_unit_docs    docs_test.c)
+
+# Whitebox, POSIX only: the state file backend with its system calls (write,
+# fsync, rename, read, fstat, flock) and its allocator made to fail. The seam
+# header is compiled in only here (TAMGA_FS_FAULT_SEAM); the library never sees it.
+if(NOT WIN32)
+    tamga_add_whitebox_test(test_unit_offline_fs_faults offline_fs_fault_test.c
+        DEPS ${CMAKE_SOURCE_DIR}/src/offline/file_backend_posix.c
+             ${CMAKE_SOURCE_DIR}/src/util/hex.c
+             ${CMAKE_SOURCE_DIR}/src/util/random.c
+             ${CMAKE_SOURCE_DIR}/src/util/buf.c
+             ${CMAKE_SOURCE_DIR}/src/tamga_error.c
+             ${CMAKE_SOURCE_DIR}/tests/support/failing_alloc.c
+             ${CMAKE_SOURCE_DIR}/tests/support/offline_fs_faults.c)
+    target_compile_definitions(test_unit_offline_fs_faults PRIVATE TAMGA_FS_FAULT_SEAM=1
+                                                                  _XOPEN_SOURCE=700)
+    if(APPLE)
+        target_compile_definitions(test_unit_offline_fs_faults PRIVATE _DARWIN_C_SOURCE)
+    endif()
+endif()
