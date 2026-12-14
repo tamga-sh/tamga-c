@@ -9,6 +9,7 @@
 #include <stdbool.h>
 #include <string.h>
 
+#include "offline/offline_fs_util.h"
 #include "offline/offline_mem_backend.h"
 #include "offline/offline_test_util.h"
 #include "offline/state.h"

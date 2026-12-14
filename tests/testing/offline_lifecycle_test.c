@@ -1,0 +1,725 @@
+/*
+ * The offline activator's long-lived behaviour: handing the seat back, the
+ * deactivation receipts, the rollback guard, request expiry, recovery from a
+ * broken record and the configuration checks.
+ */
+#include "offline_fixture.h"
+
+#define JTI_A "01936f3e-0000-7000-8000-00000000f001"
+#define JTI_B "01936f3e-0000-7000-8000-00000000f002"
+#define JTI_C "01936f3e-0000-7000-8000-00000000f003"
+
+static void make_jti(char out[37], unsigned n) {
+    (void)snprintf(out, 37u, "01936f3e-0000-7000-8000-0000000f%04x", n);
+}
+
+/* Activates with bundle id `jti` at the fixture's current clock. */
+static bool activate_now(Fx *f, const char *jti) {
+    return fx_install(f, f->now, jti);
+}
+
+TT_TEST(handing_the_seat_back_disables_the_licence_and_remembers_the_bundle) {
+    Fx f;
+    TamgaOfflineReceipt *r = NULL;
+    TamgaOfflineStatus status = {sizeof(TamgaOfflineStatus),
+                                 TAMGA_OFFLINE_STATE_NONE,
+                                 TAMGA_OFFLINE_ACTIVATE,
+                                 false,
+                                 0,
+                                 false};
+    TamgaOfflineRequest *req = NULL;
+    char *old_bundle;
+
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(activate_now(&f, JTI_A));
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_deactivation_receipt(f.act, &r), TAMGA_OK);
+    TT_ASSERT_EQ_STR(tamga_offline_receipt_jti(r), JTI_A);
+    TT_ASSERT(strstr(tamga_offline_request_file_name(tamga_offline_receipt_request(r)),
+                     "deactivate") != NULL);
+    TT_ASSERT_EQ_INT(tamga_offline_request_kind(tamga_offline_receipt_request(r)),
+                     TAMGA_OFFLINE_DEACTIVATE);
+    TT_ASSERT_EQ_INT(tamga_offline_receipt_created_at(r), FX_T0);
+    tamga_offline_receipt_free(r);
+
+    TT_ASSERT_EQ_INT(tamga_offline_activator_status(f.act, &status), TAMGA_OK);
+    TT_ASSERT_EQ_INT(status.state, TAMGA_OFFLINE_STATE_TOMBSTONED);
+    TT_ASSERT(status.receipt_outstanding);
+    TT_ASSERT_EQ_INT(fx_verify(&f), TAMGA_ERR_STATE_MISSING);
+
+    /* The bundle cannot be put back: tombstones are checked before the pending
+     * request, so "revoked" is reachable. */
+    TT_ASSERT_EQ_INT(
+        tamga_offline_activator_create_request(f.act, TAMGA_OFFLINE_ACTIVATE, NULL, &req),
+        TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_status(f.act, &status), TAMGA_OK);
+    TT_ASSERT_EQ_INT(status.state, TAMGA_OFFLINE_STATE_PENDING);
+    TT_ASSERT(status.receipt_outstanding);
+    old_bundle = fx_mint(&f, NULL, req, "activate", f.now, f.now + FX_TTL, JTI_A, NULL);
+    TT_ASSERT_EQ_INT(fx_import(&f, old_bundle), TAMGA_ERR_OFFLINE_BUNDLE_REVOKED);
+    tamga_string_free(old_bundle);
+    tamga_offline_request_free(req);
+    fx_close(&f);
+}
+
+TT_TEST(every_receipt_survives_a_second_activation_and_deactivation) {
+    Fx f;
+    TamgaOfflineReceipt *r = NULL;
+    TamgaOfflineReceiptList *list = NULL;
+
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(activate_now(&f, JTI_A));
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_deactivation_receipt(f.act, &r), TAMGA_OK);
+    tamga_offline_receipt_free(r);
+    f.now += 10;
+    TT_ASSERT(activate_now(&f, JTI_B));
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_deactivation_receipt(f.act, &r), TAMGA_OK);
+    tamga_offline_receipt_free(r);
+
+    TT_ASSERT_EQ_INT(tamga_offline_activator_pending_receipts(f.act, &list), TAMGA_OK);
+    TT_ASSERT_EQ_SIZE(tamga_offline_receipt_list_count(list), 2u);
+    TT_ASSERT_EQ_STR(tamga_offline_receipt_jti(tamga_offline_receipt_list_at(list, 0u)), JTI_A);
+    TT_ASSERT_EQ_STR(tamga_offline_receipt_jti(tamga_offline_receipt_list_at(list, 1u)), JTI_B);
+    TT_ASSERT_NULL(tamga_offline_receipt_list_at(list, 2u));
+    tamga_offline_receipt_list_free(list);
+
+    /* With nothing installed the latest comes back again. */
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_deactivation_receipt(f.act, &r), TAMGA_OK);
+    TT_ASSERT_EQ_STR(tamga_offline_receipt_jti(r), JTI_B);
+    tamga_offline_receipt_free(r);
+
+    TT_ASSERT_EQ_INT(tamga_offline_activator_clear_deactivation_receipt(f.act, JTI_A), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_clear_deactivation_receipt(f.act, JTI_A), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_pending_receipts(f.act, &list), TAMGA_OK);
+    TT_ASSERT_EQ_SIZE(tamga_offline_receipt_list_count(list), 1u);
+    tamga_offline_receipt_list_free(list);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_clear_deactivation_receipt(f.act, JTI_B), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_deactivation_receipt(f.act, &r),
+                     TAMGA_ERR_STATE_MISSING);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_clear_deactivation_receipt(f.act, "nope"),
+                     TAMGA_ERR_OFFLINE_REQUEST_INVALID);
+    fx_close(&f);
+}
+
+TT_TEST(a_seventeenth_receipt_is_refused_and_the_install_left_alone) {
+    Fx f;
+    TamgaOfflineReceipt *r = NULL;
+    unsigned i;
+    char jti[37];
+
+    TT_ASSERT(fx_open(&f));
+    for (i = 0u; i < 16u; i++) {
+        make_jti(jti, i + 1u);
+        TT_ASSERT(activate_now(&f, jti));
+        TT_ASSERT_EQ_INT(tamga_offline_activator_create_deactivation_receipt(f.act, &r), TAMGA_OK);
+        tamga_offline_receipt_free(r);
+        f.now += 5;
+    }
+    make_jti(jti, 99u);
+    TT_ASSERT(activate_now(&f, jti));
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_deactivation_receipt(f.act, &r),
+                     TAMGA_ERR_OFFLINE_RECEIPT_LIMIT);
+    TT_ASSERT_NULL(r);
+    TT_ASSERT_EQ_INT(fx_verify(&f), TAMGA_OK);
+    fx_close(&f);
+}
+
+TT_TEST(a_renewal_waiting_for_a_seat_that_was_handed_back_is_dropped) {
+    Fx f;
+    TamgaOfflineRequest *req = NULL;
+    TamgaOfflineReceipt *r = NULL;
+    TamgaOfflineStatus status = {sizeof(TamgaOfflineStatus),
+                                 TAMGA_OFFLINE_STATE_NONE,
+                                 TAMGA_OFFLINE_ACTIVATE,
+                                 false,
+                                 0,
+                                 false};
+
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(activate_now(&f, JTI_A));
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_request(f.act, TAMGA_OFFLINE_RENEW, NULL, &req),
+                     TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_deactivation_receipt(f.act, &r), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_status(f.act, &status), TAMGA_OK);
+    TT_ASSERT_EQ_INT(status.state, TAMGA_OFFLINE_STATE_TOMBSTONED);
+    tamga_offline_receipt_free(r);
+    tamga_offline_request_free(req);
+    fx_close(&f);
+}
+
+static void remint_in(Fx *f, int64_t age, bool expect_new) {
+    TamgaOfflineReceiptList *list = NULL;
+    TamgaOfflineReceipt *r = NULL;
+    char first_nonce[44];
+    const TamgaOfflineReceipt *shown;
+
+    OT_CHECK(activate_now(f, JTI_A));
+    OT_CHECK(tamga_offline_activator_create_deactivation_receipt(f->act, &r) == TAMGA_OK);
+    (void)snprintf(first_nonce, sizeof(first_nonce), "%s",
+                   tamga_offline_request_nonce(tamga_offline_receipt_request(r)));
+    tamga_offline_receipt_free(r);
+    f->now += age;
+    OT_CHECK(tamga_offline_activator_pending_receipts(f->act, &list) == TAMGA_OK);
+    shown = tamga_offline_receipt_list_at(list, 0u);
+    OT_CHECK(shown != NULL);
+    if (shown != NULL) {
+        OT_CHECK(strcmp(tamga_offline_receipt_jti(shown), JTI_A) == 0);
+        OT_CHECK((strcmp(tamga_offline_request_nonce(tamga_offline_receipt_request(shown)),
+                         first_nonce) != 0) == expect_new);
+        OT_CHECK(tamga_offline_receipt_created_at(shown) == (expect_new ? f->now : FX_T0));
+    }
+    tamga_offline_receipt_list_free(list);
+}
+
+TT_TEST(a_receipt_shown_again_after_seven_days_is_made_anew) {
+    Fx f;
+
+    /* A21 */
+    TT_ASSERT(fx_open(&f));
+    remint_in(&f, 7 * FX_DAY, false);
+    fx_close(&f);
+    TT_ASSERT(fx_open(&f));
+    remint_in(&f, 7 * FX_DAY + 1, true);
+    fx_close(&f);
+}
+
+TT_TEST(the_latest_receipt_is_made_anew_when_shown_again_and_the_new_one_is_stored) {
+    Fx f;
+    TamgaOfflineReceipt *first = NULL;
+    TamgaOfflineReceipt *again = NULL;
+    TamgaOfflineReceipt *stored = NULL;
+    char nonce[44];
+
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(activate_now(&f, JTI_A));
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_deactivation_receipt(f.act, &first), TAMGA_OK);
+    f.now += 8 * FX_DAY;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_deactivation_receipt(f.act, &again), TAMGA_OK);
+    TT_ASSERT_EQ_STR(tamga_offline_receipt_jti(again), JTI_A);
+    TT_ASSERT(strcmp(tamga_offline_request_nonce(tamga_offline_receipt_request(first)),
+                     tamga_offline_request_nonce(tamga_offline_receipt_request(again))) != 0);
+    TT_ASSERT_EQ_INT(tamga_offline_receipt_created_at(again), f.now);
+    (void)snprintf(nonce, sizeof(nonce), "%s",
+                   tamga_offline_request_nonce(tamga_offline_receipt_request(again)));
+    /* Stored: showing it a third time changes nothing. */
+    f.now += 10;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_deactivation_receipt(f.act, &stored), TAMGA_OK);
+    TT_ASSERT_EQ_STR(tamga_offline_request_nonce(tamga_offline_receipt_request(stored)), nonce);
+    tamga_offline_receipt_free(first);
+    tamga_offline_receipt_free(again);
+    tamga_offline_receipt_free(stored);
+    fx_close(&f);
+}
+
+TT_TEST(the_clock_may_trail_the_high_water_mark_by_the_tolerance_and_no_more) {
+    Fx f;
+
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(activate_now(&f, JTI_A));
+    f.now = FX_T0 + 1000;
+    TT_ASSERT_EQ_INT(fx_verify(&f), TAMGA_OK);
+    /* The mark is now 1000; the default tolerance is 300. */
+    f.now = FX_T0 + 700;
+    TT_ASSERT_EQ_INT(fx_verify(&f), TAMGA_OK);
+    f.now = FX_T0 + 699;
+    TT_ASSERT_EQ_INT(fx_verify(&f), TAMGA_ERR_CLOCK_ROLLBACK);
+    {
+        int64_t t = 0;
+
+        TT_ASSERT_EQ_INT(tamga_offline_activator_trusted_now(f.act, &t), TAMGA_ERR_CLOCK_ROLLBACK);
+        f.now = FX_T0 + 700;
+        TT_ASSERT_EQ_INT(tamga_offline_activator_trusted_now(f.act, &t), TAMGA_OK);
+        TT_ASSERT_EQ_INT(t, FX_T0 + 1000);
+    }
+    fx_close(&f);
+}
+
+TT_TEST(a_renewal_imported_with_the_clock_behind_recovers_from_a_stuck_rollback) {
+    Fx f;
+    TamgaOfflineRequest *req = NULL;
+    char *renewal;
+
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(activate_now(&f, JTI_A));
+    f.now = FX_T0 + 100000;
+    TT_ASSERT_EQ_INT(fx_verify(&f), TAMGA_OK);
+    f.now = FX_T0 + 500;
+    TT_ASSERT_EQ_INT(fx_verify(&f), TAMGA_ERR_CLOCK_ROLLBACK);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_request(f.act, TAMGA_OFFLINE_RENEW, NULL, &req),
+                     TAMGA_OK);
+    renewal = fx_mint(&f, NULL, req, "renew", f.now, f.now + FX_TTL, JTI_B, NULL);
+    TT_ASSERT_EQ_INT(fx_import(&f, renewal), TAMGA_OK);
+    TT_ASSERT_EQ_INT(fx_verify(&f), TAMGA_OK);
+    tamga_string_free(renewal);
+    tamga_offline_request_free(req);
+    fx_close(&f);
+}
+
+TT_TEST(a_bundle_issued_more_than_a_minute_ahead_of_the_clock_is_not_yet_valid) {
+    Fx f;
+    TamgaOfflineRequest *req = NULL;
+    char *ahead;
+    char *edge;
+
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT_EQ_INT(
+        tamga_offline_activator_create_request(f.act, TAMGA_OFFLINE_ACTIVATE, NULL, &req),
+        TAMGA_OK);
+    ahead = fx_mint(&f, NULL, req, "activate", FX_T0 + 61, FX_T0 + 61 + FX_TTL, JTI_A, NULL);
+    edge = fx_mint(&f, NULL, req, "activate", FX_T0 + 60, FX_T0 + 60 + FX_TTL, JTI_A, NULL);
+    TT_ASSERT_EQ_INT(fx_import(&f, ahead), TAMGA_ERR_FILE_NOT_YET_VALID);
+    TT_ASSERT_EQ_INT(fx_import(&f, edge), TAMGA_OK);
+    tamga_string_free(ahead);
+    tamga_string_free(edge);
+    tamga_offline_request_free(req);
+    fx_close(&f);
+}
+
+TT_TEST(the_installed_bundle_stops_verifying_when_its_files_expire) {
+    Fx f;
+
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(activate_now(&f, JTI_A));
+    f.now = FX_T0 + FX_TTL - 1;
+    TT_ASSERT_EQ_INT(fx_verify(&f), TAMGA_OK);
+    f.now = FX_T0 + FX_TTL + 1000; /* past the verifier's clock-skew allowance */
+    TT_ASSERT_EQ_INT(fx_verify(&f), TAMGA_ERR_EXPIRED);
+    fx_close(&f);
+}
+
+TT_TEST(the_high_water_mark_is_persisted_at_most_once_a_minute_and_a_failure_is_returned) {
+    Fx f;
+    unsigned stores;
+
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(activate_now(&f, JTI_A));
+    stores = f.mem.stores;
+    f.now = FX_T0 + 59;
+    TT_ASSERT_EQ_INT(fx_verify(&f), TAMGA_OK);
+    TT_ASSERT_EQ_INT(f.mem.stores, stores);
+    f.now = FX_T0 + 60;
+    TT_ASSERT_EQ_INT(fx_verify(&f), TAMGA_OK);
+    TT_ASSERT_EQ_INT(f.mem.stores, stores + 1u);
+    f.now = FX_T0 + 119;
+    TT_ASSERT_EQ_INT(fx_verify(&f), TAMGA_OK);
+    TT_ASSERT_EQ_INT(f.mem.stores, stores + 1u);
+
+    /* Fail closed: a mark that could not be written is an error, not a shrug. */
+    f.now = FX_T0 + 200;
+    f.mem.fail_store = true;
+    {
+        TamgaOfflineVerified *v = NULL;
+
+        TT_ASSERT_EQ_INT(tamga_offline_activator_verify_installed(f.act, &v),
+                         TAMGA_ERR_STATE_BACKEND);
+        TT_ASSERT_NULL(v);
+        TT_ASSERT(strstr(tamga_last_error_message(), "disk full") != NULL);
+    }
+    fx_close(&f);
+}
+
+TT_TEST(verifying_reads_the_clock_once) {
+    Fx f;
+
+    /* A20 */
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(activate_now(&f, JTI_A));
+    f.clock_reads = 0u;
+    TT_ASSERT_EQ_INT(fx_verify(&f), TAMGA_OK);
+    TT_ASSERT_EQ_INT(f.clock_reads, 1u);
+    fx_close(&f);
+}
+
+static void corrupt(Fx *f) {
+    f->mem.bytes[f->mem.len / 2u] ^= 0x01u;
+}
+
+TT_TEST(a_damaged_record_is_tampered_and_only_a_new_activation_recovers) {
+    Fx f;
+    TamgaOfflineRequest *req = NULL;
+    TamgaOfflineReceiptList *list = NULL;
+    TamgaOfflineStatus status = {sizeof(TamgaOfflineStatus),
+                                 TAMGA_OFFLINE_STATE_NONE,
+                                 TAMGA_OFFLINE_ACTIVATE,
+                                 false,
+                                 0,
+                                 false};
+    TamgaOfflineReceipt *r = NULL;
+
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(activate_now(&f, JTI_A));
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_deactivation_receipt(f.act, &r), TAMGA_OK);
+    tamga_offline_receipt_free(r);
+    corrupt(&f);
+    TT_ASSERT_EQ_INT(fx_verify(&f), TAMGA_ERR_STATE_TAMPERED);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_status(f.act, &status), TAMGA_ERR_STATE_TAMPERED);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_pending_receipts(f.act, &list),
+                     TAMGA_ERR_STATE_TAMPERED);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_request(f.act, TAMGA_OFFLINE_RENEW, NULL, &req),
+                     TAMGA_ERR_STATE_TAMPERED);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_discard_pending(f.act), TAMGA_ERR_STATE_TAMPERED);
+    TT_ASSERT_EQ_INT(
+        tamga_offline_activator_create_request(f.act, TAMGA_OFFLINE_ACTIVATE, NULL, &req),
+        TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_status(f.act, &status), TAMGA_OK);
+    TT_ASSERT_EQ_INT(status.state, TAMGA_OFFLINE_STATE_PENDING);
+    /* The reset loses the receipts and the handed-back ids, as documented. */
+    TT_ASSERT(!status.receipt_outstanding);
+    tamga_offline_request_free(req);
+    fx_close(&f);
+}
+
+TT_TEST(a_changed_licence_key_or_device_cannot_open_the_record) {
+    Fx f;
+
+    /* A24: indistinguishable from damage, and recovered the same way (A1). */
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(activate_now(&f, JTI_A));
+    TT_ASSERT_EQ_INT(fx_reopen(&f, NULL, NULL, "another-licence-key"), TAMGA_OK);
+    TT_ASSERT_EQ_INT(fx_verify(&f), TAMGA_ERR_STATE_TAMPERED);
+    TT_ASSERT_EQ_INT(fx_reopen(&f, NULL, "another-device", NULL), TAMGA_OK);
+    TT_ASSERT_EQ_INT(fx_verify(&f), TAMGA_ERR_STATE_TAMPERED);
+    fx_close(&f);
+}
+
+TT_TEST(a_backend_that_says_invalid_is_tampered_and_one_that_fails_is_a_backend_error) {
+    Fx f;
+    TamgaOfflineRequest *req = NULL;
+
+    TT_ASSERT(fx_open(&f));
+    f.mem.force_load = true;
+    f.mem.forced_load_status = TAMGA_OFFLINE_STATE_INVALID;
+    TT_ASSERT_EQ_INT(fx_verify(&f), TAMGA_ERR_STATE_TAMPERED);
+    f.mem.forced_load_status = TAMGA_OFFLINE_STATE_ERROR;
+    TT_ASSERT_EQ_INT(fx_verify(&f), TAMGA_ERR_STATE_BACKEND);
+    /* Only tampering recovers; a failing backend does not reset anything. */
+    TT_ASSERT_EQ_INT(
+        tamga_offline_activator_create_request(f.act, TAMGA_OFFLINE_ACTIVATE, NULL, &req),
+        TAMGA_ERR_STATE_BACKEND);
+    f.mem.force_load = false;
+    f.mem.fail_store = true;
+    TT_ASSERT_EQ_INT(
+        tamga_offline_activator_create_request(f.act, TAMGA_OFFLINE_ACTIVATE, NULL, &req),
+        TAMGA_ERR_STATE_BACKEND);
+    TT_ASSERT_NULL(req);
+    fx_close(&f);
+}
+
+TT_TEST(a_request_made_while_the_clock_ran_ahead_is_not_live) {
+    Fx f;
+    TamgaOfflineRequest *ahead = NULL;
+    TamgaOfflineRequest *fresh = NULL;
+    TamgaOfflineRequest *pending = NULL;
+    TamgaOfflineStatus status = {sizeof(TamgaOfflineStatus),
+                                 TAMGA_OFFLINE_STATE_NONE,
+                                 TAMGA_OFFLINE_ACTIVATE,
+                                 false,
+                                 0,
+                                 false};
+    char *bundle;
+
+    /* A23 */
+    TT_ASSERT(fx_open(&f));
+    f.now = FX_T0 + 1000;
+    TT_ASSERT_EQ_INT(
+        tamga_offline_activator_create_request(f.act, TAMGA_OFFLINE_ACTIVATE, NULL, &ahead),
+        TAMGA_OK);
+    f.now = FX_T0 + 700;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_status(f.act, &status), TAMGA_OK);
+    TT_ASSERT_EQ_INT(status.state, TAMGA_OFFLINE_STATE_PENDING);
+    f.now = FX_T0 + 699;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_status(f.act, &status), TAMGA_OK);
+    TT_ASSERT_EQ_INT(status.state, TAMGA_OFFLINE_STATE_NONE);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_pending_request(f.act, &pending),
+                     TAMGA_ERR_OFFLINE_NO_PENDING_REQUEST);
+    bundle = fx_mint(&f, NULL, ahead, "activate", f.now, f.now + FX_TTL, JTI_A, NULL);
+    TT_ASSERT_EQ_INT(fx_import(&f, bundle), TAMGA_ERR_OFFLINE_NO_PENDING_REQUEST);
+    TT_ASSERT_EQ_INT(
+        tamga_offline_activator_create_request(f.act, TAMGA_OFFLINE_ACTIVATE, NULL, &fresh),
+        TAMGA_OK);
+    TT_ASSERT(strcmp(tamga_offline_request_nonce(ahead), tamga_offline_request_nonce(fresh)) != 0);
+    tamga_string_free(bundle);
+    tamga_offline_request_free(ahead);
+    tamga_offline_request_free(fresh);
+    fx_close(&f);
+}
+
+TT_TEST(a_pending_request_expires_after_thirty_days) {
+    Fx f;
+    TamgaOfflineRequest *req = NULL;
+    TamgaOfflineRequest *again = NULL;
+    TamgaOfflineRequest *next = NULL;
+
+    /* A5b */
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT_EQ_INT(
+        tamga_offline_activator_create_request(f.act, TAMGA_OFFLINE_ACTIVATE, NULL, &req),
+        TAMGA_OK);
+    f.now = FX_T0 + 30 * FX_DAY;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_pending_request(f.act, &again), TAMGA_OK);
+    tamga_offline_request_free(again);
+    f.now = FX_T0 + 30 * FX_DAY + 1;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_pending_request(f.act, &again),
+                     TAMGA_ERR_OFFLINE_NO_PENDING_REQUEST);
+    TT_ASSERT_EQ_INT(
+        tamga_offline_activator_create_request(f.act, TAMGA_OFFLINE_ACTIVATE, NULL, &next),
+        TAMGA_OK);
+    TT_ASSERT(strcmp(tamga_offline_request_nonce(req), tamga_offline_request_nonce(next)) != 0);
+    tamga_offline_request_free(req);
+    tamga_offline_request_free(next);
+    fx_close(&f);
+}
+
+TT_TEST(a_request_of_the_other_kind_replaces_the_pending_one) {
+    Fx f;
+    TamgaOfflineRequest *renew = NULL;
+    TamgaOfflineRequest *pending = NULL;
+
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(activate_now(&f, JTI_A));
+    TT_ASSERT_EQ_INT(
+        tamga_offline_activator_create_request(f.act, TAMGA_OFFLINE_RENEW, NULL, &renew), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_pending_request(f.act, &pending), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_offline_request_kind(pending), TAMGA_OFFLINE_RENEW);
+    tamga_offline_request_free(pending);
+    tamga_offline_request_free(renew);
+    fx_close(&f);
+}
+
+TT_TEST(a_deactivation_cannot_be_asked_for_as_a_plain_request) {
+    Fx f;
+    TamgaOfflineRequest *req = NULL;
+
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT_EQ_INT(
+        tamga_offline_activator_create_request(f.act, TAMGA_OFFLINE_DEACTIVATE, NULL, &req),
+        TAMGA_ERR_OFFLINE_REQUEST_INVALID);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_request(f.act, (TamgaOfflineKind)9, NULL, &req),
+                     TAMGA_ERR_OFFLINE_REQUEST_INVALID);
+    fx_close(&f);
+}
+
+TT_TEST(no_error_message_holds_the_licence_key) {
+    Fx f;
+    TamgaOfflineRequest *req = NULL;
+    TamgaOfflineVerified *v = NULL;
+    TamgaOfflineReceipt *r = NULL;
+    TamgaErrorCode codes[6];
+    char messages[6][512];
+    size_t i;
+
+    TT_ASSERT(fx_open(&f));
+    codes[0] = tamga_offline_activator_import_bundle(f.act, "junk", 4u, &v);
+    (void)snprintf(messages[0], sizeof(messages[0]), "%s", tamga_last_error_message());
+    codes[1] = tamga_offline_activator_create_deactivation_receipt(f.act, &r);
+    (void)snprintf(messages[1], sizeof(messages[1]), "%s", tamga_last_error_message());
+    codes[2] = tamga_offline_activator_create_request(f.act, TAMGA_OFFLINE_RENEW, NULL, &req);
+    (void)snprintf(messages[2], sizeof(messages[2]), "%s", tamga_last_error_message());
+    f.mem.fail_store = true;
+    codes[3] = tamga_offline_activator_create_request(f.act, TAMGA_OFFLINE_ACTIVATE, NULL, &req);
+    (void)snprintf(messages[3], sizeof(messages[3]), "%s", tamga_last_error_message());
+    f.mem.fail_store = false;
+    f.mem.force_load = true;
+    f.mem.forced_load_status = TAMGA_OFFLINE_STATE_INVALID;
+    codes[4] = fx_verify(&f);
+    (void)snprintf(messages[4], sizeof(messages[4]), "%s", tamga_last_error_message());
+    codes[5] = tamga_offline_activator_discard_pending(f.act);
+    (void)snprintf(messages[5], sizeof(messages[5]), "%s", tamga_last_error_message());
+    for (i = 0u; i < 6u; i++) {
+        TT_ASSERT(codes[i] != TAMGA_OK);
+        TT_ASSERT(strstr(messages[i], f.license_key) == NULL);
+    }
+    fx_close(&f);
+}
+
+/* --- the file backend through the activator ----------------------------------------- */
+
+TT_TEST(the_default_file_backend_keeps_the_record_in_a_private_file) {
+    Fx f;
+    char dir[512];
+    TamgaOfflineConfig cfg;
+    TamgaOfflineActivator *act = NULL;
+    TamgaOfflineRequest *req = NULL;
+    TamgaOfflineStatus status = {sizeof(TamgaOfflineStatus),
+                                 TAMGA_OFFLINE_STATE_NONE,
+                                 TAMGA_OFFLINE_ACTIVATE,
+                                 false,
+                                 0,
+                                 false};
+
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(ot_make_temp_dir(dir, sizeof(dir)));
+    tamga_offline_config_init(&cfg);
+    cfg.account_id = TAMGA_TESTING_DEFAULT_ACCOUNT_ID;
+    cfg.product_id = TAMGA_TESTING_DEFAULT_PRODUCT_ID;
+    cfg.license_key = f.license_key;
+    cfg.fingerprint = f.fingerprint;
+    cfg.trusted_keys = f.keys;
+    cfg.state_dir = dir;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_new(&cfg, &act), TAMGA_OK);
+    TT_ASSERT_EQ_INT(
+        tamga_offline_activator_create_request(act, TAMGA_OFFLINE_ACTIVATE, NULL, &req), TAMGA_OK);
+    tamga_offline_activator_free(act);
+    act = NULL;
+    /* A second process sees the same pending request. */
+    TT_ASSERT_EQ_INT(tamga_offline_activator_new(&cfg, &act), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_status(act, &status), TAMGA_OK);
+    TT_ASSERT_EQ_INT(status.state, TAMGA_OFFLINE_STATE_PENDING);
+    tamga_offline_activator_free(act);
+    tamga_offline_request_free(req);
+    ot_remove_tree(dir);
+    fx_close(&f);
+}
+
+/* --- configuration -------------------------------------------------------------------- */
+
+static void base_config(Fx *f, TamgaOfflineConfig *cfg) {
+    tamga_offline_config_init(cfg);
+    cfg->account_id = TAMGA_TESTING_DEFAULT_ACCOUNT_ID;
+    cfg->product_id = TAMGA_TESTING_DEFAULT_PRODUCT_ID;
+    cfg->license_key = f->license_key;
+    cfg->fingerprint = f->fingerprint;
+    cfg->trusted_keys = f->keys;
+    cfg->state_backend = &f->backend;
+}
+
+TT_TEST(an_unusable_configuration_is_refused_with_its_own_code) {
+    Fx f;
+    TamgaOfflineConfig cfg;
+    TamgaOfflineActivator *act = NULL;
+    TamgaSigningKeySet *empty = NULL;
+    TamgaVerifyOptions other;
+    TamgaVerifyOptions same;
+    TamgaOfflineStateBackend half;
+
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT_EQ_INT(tamga_signing_key_set_new(&empty), TAMGA_OK);
+
+    base_config(&f, &cfg);
+    cfg.trusted_keys = empty; /* A10: nothing could ever be accepted */
+    TT_ASSERT_EQ_INT(tamga_offline_activator_new(&cfg, &act), TAMGA_ERR_OFFLINE_CONFIG_INVALID);
+    base_config(&f, &cfg);
+    cfg.trusted_keys = NULL;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_new(&cfg, &act), TAMGA_ERR_OFFLINE_CONFIG_INVALID);
+    base_config(&f, &cfg);
+    cfg.account_id = "not-a-uuid";
+    TT_ASSERT_EQ_INT(tamga_offline_activator_new(&cfg, &act), TAMGA_ERR_OFFLINE_CONFIG_INVALID);
+    base_config(&f, &cfg);
+    cfg.product_id = NULL;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_new(&cfg, &act), TAMGA_ERR_OFFLINE_CONFIG_INVALID);
+    base_config(&f, &cfg);
+    cfg.license_key = "";
+    TT_ASSERT_EQ_INT(tamga_offline_activator_new(&cfg, &act), TAMGA_ERR_OFFLINE_CONFIG_INVALID);
+    base_config(&f, &cfg);
+    cfg.license_key = NULL;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_new(&cfg, &act), TAMGA_ERR_OFFLINE_CONFIG_INVALID);
+    base_config(&f, &cfg);
+    cfg.license_id = "nope";
+    TT_ASSERT_EQ_INT(tamga_offline_activator_new(&cfg, &act), TAMGA_ERR_OFFLINE_CONFIG_INVALID);
+    base_config(&f, &cfg);
+    cfg.fingerprint = NULL;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_new(&cfg, &act), TAMGA_ERR_OFFLINE_CONFIG_INVALID);
+    base_config(&f, &cfg);
+    cfg.fingerprint = "";
+    TT_ASSERT_EQ_INT(tamga_offline_activator_new(&cfg, &act), TAMGA_ERR_OFFLINE_CONFIG_INVALID);
+    base_config(&f, &cfg);
+    cfg.rollback_tolerance_secs = 59;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_new(&cfg, &act), TAMGA_ERR_OFFLINE_CONFIG_INVALID);
+    cfg.rollback_tolerance_secs = 3601;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_new(&cfg, &act), TAMGA_ERR_OFFLINE_CONFIG_INVALID);
+    cfg.rollback_tolerance_secs = 60;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_new(&cfg, &act), TAMGA_OK);
+    tamga_offline_activator_free(act);
+    act = NULL;
+    cfg.rollback_tolerance_secs = 3600;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_new(&cfg, &act), TAMGA_OK);
+    tamga_offline_activator_free(act);
+    act = NULL;
+    base_config(&f, &cfg);
+    cfg.page_base_url = "https://x.test/p?q=1";
+    TT_ASSERT_EQ_INT(tamga_offline_activator_new(&cfg, &act), TAMGA_ERR_OFFLINE_CONFIG_INVALID);
+    cfg.page_base_url = "ftp://x.test/p";
+    TT_ASSERT_EQ_INT(tamga_offline_activator_new(&cfg, &act), TAMGA_ERR_OFFLINE_CONFIG_INVALID);
+    cfg.page_base_url = "https://x.test/a b";
+    TT_ASSERT_EQ_INT(tamga_offline_activator_new(&cfg, &act), TAMGA_ERR_OFFLINE_CONFIG_INVALID);
+    base_config(&f, &cfg);
+    tamga_offline_state_backend_init(&half);
+    cfg.state_backend = &half;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_new(&cfg, &act), TAMGA_ERR_OFFLINE_CONFIG_INVALID);
+
+    /* verify options that name another product are a configuration error */
+    base_config(&f, &cfg);
+    tamga_verify_options_init(&other);
+    other.expected_product_id = "01936f3e-0000-7000-8000-00000000d999";
+    cfg.verify_options = &other;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_new(&cfg, &act), TAMGA_ERR_OFFLINE_CONFIG_INVALID);
+    tamga_verify_options_init(&same);
+    same.expected_product_id = TAMGA_TESTING_DEFAULT_PRODUCT_ID;
+    cfg.verify_options = &same;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_new(&cfg, &act), TAMGA_OK);
+    tamga_offline_activator_free(act);
+
+    /* an unset struct_size */
+    base_config(&f, &cfg);
+    cfg.struct_size = 0u;
+    act = NULL;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_new(&cfg, &act), TAMGA_ERR_OFFLINE_CONFIG_INVALID);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_new(NULL, &act), TAMGA_ERR_NULL_ARGUMENT);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_new(&cfg, NULL), TAMGA_ERR_NULL_ARGUMENT);
+    tamga_signing_key_set_free(empty);
+    fx_close(&f);
+}
+
+TT_TEST(the_licence_key_in_the_activator_is_a_copy) {
+    Fx f;
+    TamgaOfflineConfig cfg;
+    TamgaOfflineActivator *act = NULL;
+    char key[] = "A-LICENCE-KEY-IN-A-MUTABLE-BUFFER";
+    TamgaOfflineStatus status = {sizeof(TamgaOfflineStatus),
+                                 TAMGA_OFFLINE_STATE_NONE,
+                                 TAMGA_OFFLINE_ACTIVATE,
+                                 false,
+                                 0,
+                                 false};
+    TamgaOfflineRequest *req = NULL;
+
+    TT_ASSERT(fx_open(&f));
+    base_config(&f, &cfg);
+    cfg.license_key = key;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_new(&cfg, &act), TAMGA_OK);
+    TT_ASSERT_EQ_INT(
+        tamga_offline_activator_create_request(act, TAMGA_OFFLINE_ACTIVATE, NULL, &req), TAMGA_OK);
+    memset(key, 'x', strlen(key));
+    TT_ASSERT_EQ_INT(tamga_offline_activator_status(act, &status), TAMGA_OK);
+    TT_ASSERT_EQ_INT(status.state, TAMGA_OFFLINE_STATE_PENDING);
+    tamga_offline_request_free(req);
+    tamga_offline_activator_free(act);
+    tamga_offline_activator_free(NULL);
+    fx_close(&f);
+}
+
+int main(void) {
+    TT_RUN(handing_the_seat_back_disables_the_licence_and_remembers_the_bundle);
+    TT_RUN(every_receipt_survives_a_second_activation_and_deactivation);
+    TT_RUN(a_seventeenth_receipt_is_refused_and_the_install_left_alone);
+    TT_RUN(a_renewal_waiting_for_a_seat_that_was_handed_back_is_dropped);
+    TT_RUN(a_receipt_shown_again_after_seven_days_is_made_anew);
+    TT_RUN(the_latest_receipt_is_made_anew_when_shown_again_and_the_new_one_is_stored);
+    TT_RUN(the_clock_may_trail_the_high_water_mark_by_the_tolerance_and_no_more);
+    TT_RUN(a_renewal_imported_with_the_clock_behind_recovers_from_a_stuck_rollback);
+    TT_RUN(a_bundle_issued_more_than_a_minute_ahead_of_the_clock_is_not_yet_valid);
+    TT_RUN(the_installed_bundle_stops_verifying_when_its_files_expire);
+    TT_RUN(the_high_water_mark_is_persisted_at_most_once_a_minute_and_a_failure_is_returned);
+    TT_RUN(verifying_reads_the_clock_once);
+    TT_RUN(a_damaged_record_is_tampered_and_only_a_new_activation_recovers);
+    TT_RUN(a_changed_licence_key_or_device_cannot_open_the_record);
+    TT_RUN(a_backend_that_says_invalid_is_tampered_and_one_that_fails_is_a_backend_error);
+    TT_RUN(a_request_made_while_the_clock_ran_ahead_is_not_live);
+    TT_RUN(a_pending_request_expires_after_thirty_days);
+    TT_RUN(a_request_of_the_other_kind_replaces_the_pending_one);
+    TT_RUN(a_deactivation_cannot_be_asked_for_as_a_plain_request);
+    TT_RUN(no_error_message_holds_the_licence_key);
+    TT_RUN(the_default_file_backend_keeps_the_record_in_a_private_file);
+    TT_RUN(an_unusable_configuration_is_refused_with_its_own_code);
+    TT_RUN(the_licence_key_in_the_activator_is_a_copy);
+    return TT_SUMMARY();
+}
