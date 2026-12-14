@@ -972,6 +972,83 @@ TT_TEST(a_verification_overtaken_by_a_renewal_verifies_the_renewal_once_more) {
     fx_close(&f);
 }
 
+/* Two renewals chained across one verify_installed call: the first lands after the
+ * call's load, the second after the retry's load. */
+typedef struct ChainedRenewals {
+    Fx *fx;
+    int seen;
+    int fired;
+    TamgaErrorCode codes[2];
+} ChainedRenewals;
+
+static void chained_renewals_hook(void *context) {
+    static const int fire_at[2] = {1, 3};
+    static const char *const jtis[2] = {JTI_B, JTI_C};
+    ChainedRenewals *chain = (ChainedRenewals *)context;
+    Fx *fx = chain->fx;
+    TamgaOfflineConfig cfg;
+    TamgaOfflineActivator *other = NULL;
+    TamgaOfflineRequest *req = NULL;
+    TamgaOfflineVerified *v = NULL;
+    char *bundle;
+
+    chain->seen++;
+    if (chain->fired >= 2) {
+        return;
+    }
+    if (chain->seen != fire_at[chain->fired]) {
+        fx->mem.after_load = chained_renewals_hook; /* one-shot: re-arm to count the next load */
+        fx->mem.after_load_context = chain;
+        return;
+    }
+    base_config(fx, &cfg);
+    cfg.clock = fx_clock;
+    cfg.clock_user_data = fx;
+    OT_CHECK(tamga_offline_activator_new(&cfg, &other) == TAMGA_OK);
+    OT_CHECK(tamga_offline_activator_create_request(other, TAMGA_OFFLINE_RENEW, NULL, &req) ==
+             TAMGA_OK);
+    bundle = fx_mint(fx, NULL, req, "renew", fx->now, fx->now + FX_TTL, jtis[chain->fired], NULL);
+    OT_CHECK(bundle != NULL);
+    if (bundle != NULL) {
+        chain->codes[chain->fired] =
+            tamga_offline_activator_import_bundle(other, bundle, strlen(bundle), &v);
+    }
+    tamga_offline_verified_free(v);
+    tamga_string_free(bundle);
+    tamga_offline_request_free(req);
+    tamga_offline_activator_free(other);
+    chain->fired++;
+    fx->now += 100; /* the retry must also be due to persist its mark */
+    fx->mem.after_load = chained_renewals_hook;
+    fx->mem.after_load_context = chain;
+}
+
+TT_TEST(a_verification_overtaken_twice_asks_for_another_call_instead_of_looping) {
+    Fx f;
+    ChainedRenewals chain;
+    TamgaOfflineVerified *v = NULL;
+
+    /* A34c: the single retry is overtaken as well. That is not "nothing installed". */
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(activate_now(&f, JTI_A));
+    memset(&chain, 0, sizeof(chain));
+    chain.fx = &f;
+    f.now = FX_T0 + 100;
+    f.mem.after_load = chained_renewals_hook;
+    f.mem.after_load_context = &chain;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_verify_installed(f.act, &v), TAMGA_ERR_STATE_BACKEND);
+    TT_ASSERT_NULL(v);
+    TT_ASSERT(strstr(tamga_last_error_message(), "call again") != NULL);
+    TT_ASSERT_EQ_INT(chain.codes[0], TAMGA_OK);
+    TT_ASSERT_EQ_INT(chain.codes[1], TAMGA_OK);
+    f.mem.after_load = NULL;
+    /* The next call simply verifies what is installed now. */
+    TT_ASSERT_EQ_INT(tamga_offline_activator_verify_installed(f.act, &v), TAMGA_OK);
+    TT_ASSERT_EQ_STR(tamga_offline_verified_jti(v), JTI_C);
+    tamga_offline_verified_free(v);
+    fx_close(&f);
+}
+
 #if !defined(_WIN32)
 TT_TEST(calls_that_cannot_write_never_create_the_state_directory) {
     Fx f;
@@ -1582,6 +1659,7 @@ int main(void) {
     TT_RUN(no_error_message_holds_the_licence_key);
     TT_RUN(a_verification_never_writes_back_a_record_loaded_before_a_concurrent_update);
     TT_RUN(a_verification_overtaken_by_a_renewal_verifies_the_renewal_once_more);
+    TT_RUN(a_verification_overtaken_twice_asks_for_another_call_instead_of_looping);
     TT_RUN(the_default_file_backend_keeps_the_record_in_a_private_file);
 #if !defined(_WIN32)
     TT_RUN(calls_that_cannot_write_never_create_the_state_directory);

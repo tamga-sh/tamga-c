@@ -643,6 +643,12 @@ TamgaErrorCode tamga_offline_activator_verify_installed(TamgaOfflineActivator *a
          * new one from the fresh record. One retry, never a loop. */
         overtaken = false;
         code = verify_installed_once(a, out, &overtaken);
+        if (overtaken) {
+            /* A34c: overtaken again. The record is not missing; it keeps changing
+             * under this call, and the answer to that is another call. */
+            code = tamga_error_set(TAMGA_ERR_STATE_BACKEND,
+                                   "offline state changed again; call again");
+        }
     }
     return code;
 }
