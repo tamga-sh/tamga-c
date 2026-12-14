@@ -22,6 +22,10 @@ typedef struct OtMem {
     bool fail_store;
     unsigned loads;
     unsigned stores;
+    /* Runs once, right after the next successful load has handed its copy over:
+     * the moment another process could write the record. Cleared before it runs. */
+    void (*after_load)(void *context);
+    void *after_load_context;
 } OtMem;
 
 TT_MAYBE_UNUSED static TamgaOfflineStateStatus ot_mem_load(void *user,
@@ -38,6 +42,12 @@ TT_MAYBE_UNUSED static TamgaOfflineStateStatus ot_mem_load(void *user,
     }
     if (tamga_offline_state_result_set_bytes(result, mem->bytes, mem->len) != TAMGA_OK) {
         return TAMGA_OFFLINE_STATE_ERROR;
+    }
+    if (mem->after_load != NULL) {
+        void (*hook)(void *) = mem->after_load;
+
+        mem->after_load = NULL;
+        hook(mem->after_load_context);
     }
     return TAMGA_OFFLINE_STATE_OK;
 }

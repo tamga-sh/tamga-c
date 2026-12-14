@@ -5,7 +5,13 @@
  */
 #include "offline_fixture.h"
 
+#include "offline/backend.h"
 #include "util/base64.h"
+
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #define JTI_A "01936f3e-0000-7000-8000-00000000f001"
 #define JTI_B "01936f3e-0000-7000-8000-00000000f002"
@@ -695,6 +701,62 @@ TT_TEST(a_retired_key_set_built_through_the_public_constructor_works_as_document
     fx_close(&f);
 }
 
+static void base_config(Fx *f, TamgaOfflineConfig *cfg);
+
+/* A second activator on the same record: another process of the same app. */
+typedef struct Rival {
+    Fx *fx;
+    TamgaOfflineStatus status;
+    TamgaErrorCode code;
+} Rival;
+
+static void rival_hands_the_seat_back(void *context) {
+    Rival *rival = (Rival *)context;
+    TamgaOfflineConfig cfg;
+    TamgaOfflineActivator *other = NULL;
+    TamgaOfflineReceipt *r = NULL;
+
+    base_config(rival->fx, &cfg);
+    cfg.clock = fx_clock;
+    cfg.clock_user_data = rival->fx;
+    OT_CHECK(tamga_offline_activator_new(&cfg, &other) == TAMGA_OK);
+    rival->code = tamga_offline_activator_create_deactivation_receipt(other, &r);
+    tamga_offline_receipt_free(r);
+    tamga_offline_activator_free(other);
+}
+
+TT_TEST(a_verification_never_writes_back_a_record_loaded_before_a_concurrent_update) {
+    Fx f;
+    Rival rival;
+    TamgaOfflineStatus status = {sizeof(TamgaOfflineStatus),
+                                 TAMGA_OFFLINE_STATE_NONE,
+                                 TAMGA_OFFLINE_ACTIVATE,
+                                 false,
+                                 0,
+                                 false};
+    TamgaOfflineReceiptList *list = NULL;
+    TamgaOfflineVerified *v = NULL;
+
+    /* A27: the other process lands between verify's load and its save. */
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(activate_now(&f, JTI_A));
+    memset(&rival, 0, sizeof(rival));
+    rival.fx = &f;
+    f.now = FX_T0 + 100; /* the 60 s persist interval has passed */
+    f.mem.after_load = rival_hands_the_seat_back;
+    f.mem.after_load_context = &rival;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_verify_installed(f.act, &v), TAMGA_ERR_STATE_MISSING);
+    TT_ASSERT_NULL(v);
+    TT_ASSERT_EQ_INT(rival.code, TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_status(f.act, &status), TAMGA_OK);
+    TT_ASSERT_EQ_INT(status.state, TAMGA_OFFLINE_STATE_TOMBSTONED);
+    TT_ASSERT(status.receipt_outstanding);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_pending_receipts(f.act, &list), TAMGA_OK);
+    TT_ASSERT_EQ_SIZE(tamga_offline_receipt_list_count(list), 1u);
+    tamga_offline_receipt_list_free(list);
+    fx_close(&f);
+}
+
 /* --- the file backend through the activator ----------------------------------------- */
 
 TT_TEST(the_default_file_backend_keeps_the_record_in_a_private_file) {
@@ -733,6 +795,82 @@ TT_TEST(the_default_file_backend_keeps_the_record_in_a_private_file) {
     ot_remove_tree(dir);
     fx_close(&f);
 }
+
+#if !defined(_WIN32)
+/* A30: what the owner's recovery (`create_request(activate)` after STATE_TAMPERED)
+ * does when the state path holds something other than a record. */
+typedef enum { PLANT_LINK, PLANT_DIR, PLANT_FIFO } Plant;
+
+static void plant(const char *path, Plant kind, const char *dir) {
+    char target[640];
+    FILE *f;
+
+    switch (kind) {
+    case PLANT_LINK:
+        (void)snprintf(target, sizeof(target), "%s/elsewhere", dir);
+        f = fopen(target, "wb");
+        OT_CHECK(f != NULL);
+        if (f != NULL) {
+            (void)fputs("precious", f);
+            (void)fclose(f);
+        }
+        OT_CHECK(symlink(target, path) == 0);
+        break;
+    case PLANT_DIR:
+        OT_CHECK(mkdir(path, 0700) == 0);
+        break;
+    case PLANT_FIFO:
+        OT_CHECK(mkfifo(path, 0600) == 0);
+        break;
+    }
+}
+
+static void recovery_attempt(Plant kind, bool should_recover) {
+    Fx f;
+    char dir[512];
+    char path[640];
+    char message[512];
+    TamgaOfflineConfig cfg;
+    TamgaOfflineActivator *act = NULL;
+    TamgaOfflineRequest *req = NULL;
+    TamgaOfflineVerified *v = NULL;
+    struct stat st;
+
+    OT_CHECK(fx_open(&f));
+    OT_CHECK(ot_make_temp_dir(dir, sizeof(dir)));
+    (void)snprintf(path, sizeof(path), "%s/" TAMGA_OFFLINE_STATE_FILE_NAME, dir);
+    plant(path, kind, dir);
+    base_config(&f, &cfg);
+    cfg.state_backend = NULL;
+    cfg.state_dir = dir;
+    OT_CHECK(tamga_offline_activator_new(&cfg, &act) == TAMGA_OK);
+    OT_CHECK(tamga_offline_activator_verify_installed(act, &v) == TAMGA_ERR_STATE_TAMPERED);
+    if (should_recover) {
+        OT_CHECK(tamga_offline_activator_create_request(act, TAMGA_OFFLINE_ACTIVATE, NULL, &req) ==
+                 TAMGA_OK);
+        OT_CHECK(lstat(path, &st) == 0 && S_ISREG(st.st_mode));
+    } else {
+        OT_CHECK(tamga_offline_activator_create_request(act, TAMGA_OFFLINE_ACTIVATE, NULL, &req) ==
+                 TAMGA_ERR_STATE_BACKEND);
+        (void)snprintf(message, sizeof(message), "%s", tamga_last_error_message());
+        OT_CHECK(strstr(message, TAMGA_OFFLINE_STATE_FILE_NAME) != NULL);
+        OT_CHECK(lstat(path, &st) == 0 && !S_ISREG(st.st_mode));
+    }
+    tamga_offline_request_free(req);
+    tamga_offline_activator_free(act);
+    ot_remove_tree(dir);
+    fx_close(&f);
+}
+
+TT_TEST(a_planted_symlink_is_replaced_by_the_recovery_and_its_target_left_alone) {
+    recovery_attempt(PLANT_LINK, true);
+}
+
+TT_TEST(a_planted_directory_or_fifo_fails_the_recovery_with_the_path_and_is_never_deleted) {
+    recovery_attempt(PLANT_DIR, false);
+    recovery_attempt(PLANT_FIFO, false);
+}
+#endif
 
 /* --- configuration -------------------------------------------------------------------- */
 
@@ -886,7 +1024,12 @@ int main(void) {
     TT_RUN(the_installed_bundle_is_stored_canonically_not_as_imported);
     TT_RUN(a_retired_key_set_built_through_the_public_constructor_works_as_documented);
     TT_RUN(no_error_message_holds_the_licence_key);
+    TT_RUN(a_verification_never_writes_back_a_record_loaded_before_a_concurrent_update);
     TT_RUN(the_default_file_backend_keeps_the_record_in_a_private_file);
+#if !defined(_WIN32)
+    TT_RUN(a_planted_symlink_is_replaced_by_the_recovery_and_its_target_left_alone);
+    TT_RUN(a_planted_directory_or_fifo_fails_the_recovery_with_the_path_and_is_never_deleted);
+#endif
     TT_RUN(an_unusable_configuration_is_refused_with_its_own_code);
     TT_RUN(the_licence_key_in_the_activator_is_a_copy);
     return TT_SUMMARY();
