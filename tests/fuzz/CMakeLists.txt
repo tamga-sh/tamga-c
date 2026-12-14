@@ -43,6 +43,9 @@ target_link_options(tamga_fuzz_lib PUBLIC -fsanitize=address,undefined)
 # Same reason as the whitebox tests: this compiles the library's sources, so
 # it is a static consumer and must say so.
 target_compile_definitions(tamga_fuzz_lib PUBLIC TAMGA_STATIC_LIB=1)
+# Entry points that bypass a signature or a tag so a fuzzer can reach the parser behind
+# it (src/offline/bundle.c). The shipped library never defines this.
+target_compile_definitions(tamga_fuzz_lib PRIVATE TAMGA_FUZZ_ENTRY=1)
 tamga_configure_http(tamga_fuzz_lib)
 tamga_configure_hardware(tamga_fuzz_lib)
 tamga_configure_offline(tamga_fuzz_lib)
@@ -75,3 +78,5 @@ tamga_add_fuzzer(fuzz_hw_parsers hw_parsers_fuzz.c)
 tamga_add_fuzzer(fuzz_offline_bundle offline_bundle_fuzz.c)
 tamga_add_fuzzer(fuzz_offline_request offline_request_fuzz.c)
 tamga_add_fuzzer(fuzz_offline_state offline_state_fuzz.c)
+tamga_add_fuzzer(fuzz_offline_bundle_payload offline_bundle_payload_fuzz.c)
+tamga_add_fuzzer(fuzz_offline_state_plain offline_state_plain_fuzz.c)

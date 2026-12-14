@@ -3970,7 +3970,9 @@ TAMGA_API TamgaErrorCode tamga_offline_default_state_dir(const char *account_id,
 
 /** A source of the current time, as Unix seconds, for tests and for devices
  *  with a better clock than the system's. Return a negative value when the time
- *  is unknown; the call that needed it then fails. */
+ *  is unknown; the call that needed it then fails. It may run while the state
+ *  directory is locked, so it must be quick and must not call back into the
+ *  activator or wait on another thread that does. */
 typedef int64_t (*TamgaOfflineClockFn)(void *user_data);
 
 /**
@@ -4037,7 +4039,11 @@ TAMGA_API void tamga_offline_config_init(TamgaOfflineConfig *config);
  * write there is a read-modify-write under an exclusive advisory lock on the
  * state directory (waiting at most 10 seconds, then `TAMGA_ERR_STATE_BACKEND`),
  * so no update is lost. A custom backend must serialise its own load/store
- * pairs the same way. Release it with tamga_offline_activator_free().
+ * pairs the same way. A call that has to write but cannot take the lock within
+ * those 10 seconds fails closed with `TAMGA_ERR_STATE_BACKEND` and changes
+ * nothing; that includes tamga_offline_activator_verify_installed() when it is
+ * due to record the time (about once a minute). The call is safe to repeat.
+ * Release it with tamga_offline_activator_free().
  */
 typedef struct TamgaOfflineActivator TamgaOfflineActivator;
 
@@ -4132,6 +4138,10 @@ TAMGA_API TamgaErrorCode tamga_offline_activator_import_bundle(TamgaOfflineActiv
  * is raised on a fresh copy of the record under the lock, and success is only
  * reported while the same bundle is still installed and not handed back;
  * otherwise `TAMGA_ERR_OFFLINE_BUNDLE_REVOKED` or `TAMGA_ERR_STATE_MISSING`.
+ * When a renewal replaces the bundle mid-call the new one is verified once more; if
+ * another renewal lands during that retry too, the call returns
+ * `TAMGA_ERR_STATE_BACKEND` ("offline state changed again; call again") rather than
+ * loop or claim nothing is installed.
  *
  * `TAMGA_ERR_STATE_TAMPERED`: the record cannot be opened -- damaged, edited,
  * or opened with a different licence key or fingerprint than it was sealed

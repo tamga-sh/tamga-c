@@ -361,6 +361,45 @@ TamgaErrorCode tamga_offline_bundle_open(const char *text, size_t len,
     return TAMGA_OK;
 }
 
+#if defined(TAMGA_FUZZ_ENTRY)
+/* Compiled only into the fuzz library (tests/fuzz/CMakeLists.txt), never into the
+ * shipped one: the payload reader with the signature taken away. Behind a real
+ * signature a fuzzer cannot reach it, and it is the code that reads attacker-shaped
+ * JSON the moment an issuer's key signs something odd. */
+TamgaErrorCode tamga_offline_bundle_read_payload_unsigned(const char *json, size_t len,
+                                                          TamgaOfflineBundle **out);
+
+TamgaErrorCode tamga_offline_bundle_read_payload_unsigned(const char *json, size_t len,
+                                                          TamgaOfflineBundle **out) {
+    TamgaOfflineBundle *bundle;
+    TamgaJson *payload;
+    const char *parse_error = NULL;
+    Failure failure;
+
+    if (json == NULL || out == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "a required argument was null");
+    }
+    *out = NULL;
+    payload = tamga_json_parse_unique(json, len, &parse_error);
+    if (payload == NULL) {
+        return finish(tamga_json_error_is_out_of_memory(parse_error) ? FAIL_MEMORY : FAIL_INVALID);
+    }
+    bundle = (TamgaOfflineBundle *)tamga_calloc(1u, sizeof(*bundle));
+    if (bundle == NULL) {
+        tamga_json_free(payload);
+        return finish(FAIL_MEMORY);
+    }
+    failure = read_payload(payload, bundle);
+    tamga_json_free(payload);
+    if (failure != FAIL_NONE) {
+        tamga_offline_bundle_free(bundle);
+        return finish(failure);
+    }
+    *out = bundle;
+    return TAMGA_OK;
+}
+#endif
+
 void tamga_offline_bundle_free(TamgaOfflineBundle *bundle) {
     if (bundle == NULL) {
         return;

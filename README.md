@@ -1072,9 +1072,19 @@ if (status.state == TAMGA_OFFLINE_STATE_INSTALLED) {
   (`tamga_offline_default_state_dir()`, or `state_dir`; made absolute when the
   activator is built). Writes are atomic and run under an exclusive lock on a
   sibling lock file, so two processes cannot lose each other's updates; a file
-  system that cannot lock fails with a clear error instead. To keep the record
-  in a keychain or database pass `state_backend`; it must serialise its own
-  load/store pairs.
+  system that cannot lock fails with a clear error instead. The wait is at
+  most ten seconds, after which the call fails with `TAMGA_ERR_STATE_BACKEND`
+  and changes nothing; `tamga_offline_activator_verify_installed()` is one of
+  them about once a minute, because it records the time it trusted, so it fails
+  closed rather than report success it could not record. A clock callback runs
+  under that lock and must not call back into the activator. The directory is
+  created private (0700 on POSIX) but an existing one keeps its owner, mode and
+  access list as they are -- on Windows the profile's inherited ACL -- so point
+  `state_dir` at one only that user can write; the sealed record is
+  authenticated, but anyone who can write the directory can delete or roll it
+  back. The directory itself is synced after a write on a best-effort basis
+  (some file systems refuse it). To keep the record in a keychain or database
+  pass `state_backend`; it must serialise its own load/store pairs.
 - **Residual risks.** Whoever can restore an older copy of the state file can
   also restore the older high-water mark with it: the rollback check stops a
   clock set back, not a disk image. A device that was never connected cannot
