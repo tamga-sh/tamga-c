@@ -215,6 +215,8 @@ const char *tamga_error_name(TamgaErrorCode code) {
         return "TAMGA_ERR_OFFLINE_REQUEST_INVALID";
     case TAMGA_ERR_OFFLINE_CONFIG_INVALID:
         return "TAMGA_ERR_OFFLINE_CONFIG_INVALID";
+    case TAMGA_ERR_OFFLINE_REQUEST_TOO_LARGE:
+        return "TAMGA_ERR_OFFLINE_REQUEST_TOO_LARGE";
     default:
         return "TAMGA_ERR_UNKNOWN";
     }

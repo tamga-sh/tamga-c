@@ -542,6 +542,19 @@ handles both: it returns the limit code directly on a rejected creation, and
 undoes an accepted-then-over-limit one. `tamga_validation_code_from_error()`
 folds the first vocabulary onto the second so one branch covers both.
 
+**Online deactivation can be refused with `TRANSFER_LIMIT_EXCEEDED`.**
+`tamga_client_delete_machine()` (`DELETE /machines/{id}`) made with a licence key
+is a seat transfer, and the policy's `max_transfers_per_year` bounds those:
+past it the server answers `422 TRANSFER_LIMIT_EXCEEDED` (and `0` refuses every
+licence-key deactivation). The SDK has no dedicated code for it, so the call
+returns `TAMGA_ERR_API` with the server's string on
+`tamga_response_error_code()`; read it, do not treat the failure as "already
+gone". A machine that was activated and never used, then deleted within about
+fifteen minutes -- which is what `tamga_client_activate_machine()`'s own
+rollback does -- is not charged as a transfer. If that rollback delete fails
+for any reason, the activation reports `TAMGA_ERR_ACTIVATION_ROLLBACK_FAILED`
+rather than success.
+
 **`memory` and `disk` are megabytes.** Not bytes. The server sums them into
 the licence's running memory and disk totals, which the limits are checked
 against — reporting 16 GiB as `17179869184` instead of `16384` inflates that
@@ -1071,10 +1084,45 @@ if (status.state == TAMGA_OFFLINE_STATE_INSTALLED) {
 - **A clock that ran backwards** gives `TAMGA_ERR_CLOCK_ROLLBACK`. The device
   remembers the latest time it has seen; correct the clock, or import a renewal
   (`TAMGA_OFFLINE_RENEW`), which resets the mark.
+- **A clock behind real time** by more than 60 seconds cannot import a freshly
+  issued bundle: the bundle is dated in the device's future and the import fails
+  with `TAMGA_ERR_FILE_NOT_YET_VALID`. Correct the device clock and import the
+  same bundle again; nothing was consumed, and a replay of the request on the
+  page returns the same bundle.
+- **A request the page refuses as expired.** The page refuses a request older
+  than 30 days (`OFFLINE_REQUEST_EXPIRED`) and answers `OFFLINE_REPLAY_EXPIRED`
+  when the request was already answered but the bundle issued for it has expired
+  as well; an import of such a bundle fails the same way. In either case call
+  `tamga_offline_activator_discard_pending()` and then
+  `tamga_offline_activator_create_request()` for a new request: the old request
+  can never be answered again.
 - **Handing the seat back.** `tamga_offline_activator_create_deactivation_receipt()`
   removes the bundle, remembers it as revoked and returns a receipt to carry to
   the page. Receipts survive restarts (`tamga_offline_activator_pending_receipts()`)
-  and are re-made when older than seven days.
+  and are re-made when older than seven days. A receipt stays until you clear it
+  with `tamga_offline_activator_clear_deactivation_receipt()` -- do that once the
+  page accepted it, **and also when the page answered it with a 404 (the seat is
+  already gone) or any other non-retryable 4xx**: such a receipt can never
+  succeed, and uncleared receipts count toward the sixteen that
+  `TAMGA_ERR_OFFLINE_RECEIPT_LIMIT` allows. Importing an activation or renewal
+  bundle for a machine removes that machine's pending receipts in the same
+  locked write as the install, because a receipt says "this device disabled
+  itself" and the import makes that false; receipts for other machines stay. A
+  receipt the page refuses with `TRANSFER_LIMIT_EXCEEDED` (the policy's yearly
+  seat-transfer limit) is a refusal, not a transient failure.
+- **The default state file** is `offline-state-c-v1.bin` in the state directory
+  (`<data>/tamga/<account>/<product>/`). Each SDK in the family names its own
+  file, so two SDKs on one host for the same account and product do not read or
+  overwrite each other's record. An explicit `state_dir` keeps the same file
+  name inside it; a `state_backend` is unaffected.
+- **Errors raised locally.** A request that cannot be built -- a member
+  that fails validation, a bad argument -- is `TAMGA_ERR_OFFLINE_CONFIG_INVALID`,
+  and one that comes out over 1536 bytes is `TAMGA_ERR_OFFLINE_REQUEST_TOO_LARGE`
+  (shorten the machine text). `TAMGA_ERR_OFFLINE_REQUEST_INVALID` is the name of
+  the page's own refusal; this SDK keeps its value in the ABI but never returns
+  it. `TAMGA_ERR_FINGERPRINT_MISMATCH` is also what the page answers (422) for a
+  deactivation whose fingerprint differs from the machine's, with the same
+  meaning.
 - **Cost.** `verify_installed()` authenticates the record, checks three
   ML-DSA-87 signatures and decrypts both files: a few milliseconds, depending on
   the hardware. Call it at start-up and when the clock may have moved far.

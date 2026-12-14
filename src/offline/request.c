@@ -260,8 +260,9 @@ bool tamga_offline_nonce_is_canonical(const char *nonce, size_t len) {
            raw_len == TAMGA_OFFLINE_NONCE_BYTES;
 }
 
+/* A local failure to build the request: never the server's OFFLINE_REQUEST_INVALID. */
 static TamgaErrorCode invalid(const char *what) {
-    return tamga_error_set(TAMGA_ERR_OFFLINE_REQUEST_INVALID, "the offline request is invalid: %s",
+    return tamga_error_set(TAMGA_ERR_OFFLINE_CONFIG_INVALID, "the offline request is invalid: %s",
                            what);
 }
 
@@ -594,7 +595,10 @@ TamgaErrorCode tamga_offline_request_encode(const TamgaOfflineRequestInputs *in,
     }
     if (text_len > TAMGA_OFFLINE_MAX_REQUEST_BYTES) {
         tamga_free(text_str);
-        return invalid("the request is longer than 1536 bytes; shorten the machine text");
+        return tamga_error_set(
+            TAMGA_ERR_OFFLINE_REQUEST_TOO_LARGE,
+            "the offline request is invalid: the request is longer than 1536 bytes; shorten the "
+            "machine text");
     }
     code = tamga_offline_request_wrap(in->kind, text_str, in->nonce, account, in->fingerprint,
                                       page_base_url, out);

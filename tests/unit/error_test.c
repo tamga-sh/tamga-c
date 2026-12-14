@@ -74,6 +74,8 @@ TT_TEST(error_names_cover_every_declared_code) {
                      "TAMGA_ERR_OFFLINE_REQUEST_INVALID");
     TT_ASSERT_EQ_STR(tamga_error_name(TAMGA_ERR_OFFLINE_CONFIG_INVALID),
                      "TAMGA_ERR_OFFLINE_CONFIG_INVALID");
+    TT_ASSERT_EQ_STR(tamga_error_name(TAMGA_ERR_OFFLINE_REQUEST_TOO_LARGE),
+                     "TAMGA_ERR_OFFLINE_REQUEST_TOO_LARGE");
     TT_ASSERT_EQ_STR(tamga_error_name((TamgaErrorCode)9999), "TAMGA_ERR_UNKNOWN");
 }
 
