@@ -516,6 +516,21 @@ TT_TEST(machine_numbers_must_fit_and_not_be_negative) {
     tamga_offline_request_free(req);
 }
 
+TT_TEST(machine_info_must_say_how_large_it_is) {
+    TamgaOfflineMachineInfo machine;
+    TamgaOfflineRequestInputs in = basic_inputs(&machine);
+    TamgaOfflineRequest *req = NULL;
+
+    /* CC-L2: a struct that was never initialised is read as garbage otherwise. */
+    machine.struct_size = 0u;
+    TT_ASSERT(rejected(&in));
+    machine.struct_size = sizeof(machine) - 1u;
+    TT_ASSERT(rejected(&in));
+    machine.struct_size = sizeof(machine);
+    TT_ASSERT_EQ_INT(encode(&in, &req), TAMGA_OK);
+    tamga_offline_request_free(req);
+}
+
 TT_TEST(the_fingerprint_descriptor_is_checked_like_machine_text) {
     TamgaOfflineMachineInfo machine;
     TamgaOfflineRequestInputs in = basic_inputs(&machine);
@@ -744,6 +759,7 @@ int main(void) {
     TT_RUN(machine_text_rejects_control_format_and_separator_characters);
     TT_RUN(machine_text_accepts_ordinary_unicode_and_the_byte_limit);
     TT_RUN(machine_numbers_must_fit_and_not_be_negative);
+    TT_RUN(machine_info_must_say_how_large_it_is);
     TT_RUN(the_fingerprint_descriptor_is_checked_like_machine_text);
     TT_RUN(identifiers_must_be_uuids_in_any_accepted_spelling);
     TT_RUN(the_nonce_must_be_the_canonical_43_characters);

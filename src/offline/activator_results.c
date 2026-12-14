@@ -18,32 +18,32 @@ void tamga_offline_verified_free(TamgaOfflineVerified *verified) {
 
 const struct TamgaLicenseFile *
 tamga_offline_verified_license(const TamgaOfflineVerified *verified) {
-    return verified->license;
+    return verified != NULL ? verified->license : NULL;
 }
 
 const struct TamgaMachineFile *
 tamga_offline_verified_machine(const TamgaOfflineVerified *verified) {
-    return verified->machine;
+    return verified != NULL ? verified->machine : NULL;
 }
 
 TamgaOfflineKind tamga_offline_verified_kind(const TamgaOfflineVerified *verified) {
-    return verified->kind;
+    return verified != NULL ? verified->kind : TAMGA_OFFLINE_ACTIVATE;
 }
 
 const char *tamga_offline_verified_jti(const TamgaOfflineVerified *verified) {
-    return verified->jti;
+    return verified != NULL ? verified->jti : NULL;
 }
 
 const char *tamga_offline_verified_kid(const TamgaOfflineVerified *verified) {
-    return verified->kid;
+    return verified != NULL ? verified->kid : NULL;
 }
 
 int64_t tamga_offline_verified_issued_at(const TamgaOfflineVerified *verified) {
-    return verified->iat;
+    return verified != NULL ? verified->iat : 0;
 }
 
 bool tamga_offline_verified_expires_at(const TamgaOfflineVerified *verified, int64_t *out) {
-    if (!verified->has_exp) {
+    if (verified == NULL || !verified->has_exp) {
         return false;
     }
     if (out != NULL) {
@@ -53,7 +53,7 @@ bool tamga_offline_verified_expires_at(const TamgaOfflineVerified *verified, int
 }
 
 int64_t tamga_offline_verified_trusted_now(const TamgaOfflineVerified *verified) {
-    return verified->trusted_now;
+    return verified != NULL ? verified->trusted_now : 0;
 }
 
 void tamga_offline_receipt_free(TamgaOfflineReceipt *receipt) {
@@ -65,15 +65,15 @@ void tamga_offline_receipt_free(TamgaOfflineReceipt *receipt) {
 }
 
 const char *tamga_offline_receipt_jti(const TamgaOfflineReceipt *receipt) {
-    return receipt->jti;
+    return receipt != NULL ? receipt->jti : NULL;
 }
 
 const TamgaOfflineRequest *tamga_offline_receipt_request(const TamgaOfflineReceipt *receipt) {
-    return receipt->request;
+    return receipt != NULL ? receipt->request : NULL;
 }
 
 int64_t tamga_offline_receipt_created_at(const TamgaOfflineReceipt *receipt) {
-    return receipt->created;
+    return receipt != NULL ? receipt->created : 0;
 }
 
 void tamga_offline_receipt_list_free(TamgaOfflineReceiptList *list) {
@@ -90,10 +90,10 @@ void tamga_offline_receipt_list_free(TamgaOfflineReceiptList *list) {
 }
 
 size_t tamga_offline_receipt_list_count(const TamgaOfflineReceiptList *list) {
-    return list->count;
+    return list != NULL ? list->count : 0u;
 }
 
 const TamgaOfflineReceipt *tamga_offline_receipt_list_at(const TamgaOfflineReceiptList *list,
                                                          size_t index) {
-    return (index < list->count) ? list->items[index] : NULL;
+    return (list != NULL && index < list->count) ? list->items[index] : NULL;
 }

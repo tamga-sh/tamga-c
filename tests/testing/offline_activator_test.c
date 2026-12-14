@@ -411,7 +411,29 @@ TT_TEST(a_bundle_whose_files_disagree_with_its_envelope_is_the_opaque_error) {
     fx_close(&f);
 }
 
+TT_TEST(the_result_accessors_tolerate_a_null_handle) {
+    int64_t out = 42;
+
+    /* CC-L1: the request accessors already did; a caller that ignored a failed call must
+     * not crash on the handle it never got. */
+    TT_ASSERT_NULL(tamga_offline_verified_license(NULL));
+    TT_ASSERT_NULL(tamga_offline_verified_machine(NULL));
+    TT_ASSERT_EQ_INT(tamga_offline_verified_kind(NULL), TAMGA_OFFLINE_ACTIVATE);
+    TT_ASSERT_NULL(tamga_offline_verified_jti(NULL));
+    TT_ASSERT_NULL(tamga_offline_verified_kid(NULL));
+    TT_ASSERT(tamga_offline_verified_issued_at(NULL) == 0);
+    TT_ASSERT_FALSE(tamga_offline_verified_expires_at(NULL, &out));
+    TT_ASSERT(out == 42);
+    TT_ASSERT(tamga_offline_verified_trusted_now(NULL) == 0);
+    TT_ASSERT_NULL(tamga_offline_receipt_jti(NULL));
+    TT_ASSERT_NULL(tamga_offline_receipt_request(NULL));
+    TT_ASSERT(tamga_offline_receipt_created_at(NULL) == 0);
+    TT_ASSERT_EQ_SIZE(tamga_offline_receipt_list_count(NULL), 0u);
+    TT_ASSERT_NULL(tamga_offline_receipt_list_at(NULL, 0u));
+}
+
 int main(void) {
+    TT_RUN(the_result_accessors_tolerate_a_null_handle);
     TT_RUN(an_activation_round_trips_from_request_to_a_verified_bundle);
     TT_RUN(the_sealed_state_never_holds_the_licence_key_or_the_bundle_in_the_clear);
     TT_RUN(asking_again_returns_the_same_request_and_a_discard_forgets_it);
