@@ -423,7 +423,8 @@ static TamgaErrorCode install(const TamgaOfflineActivator *a, TamgaOfflineState 
 }
 
 static TamgaErrorCode import_bundle_locked(TamgaOfflineActivator *a, const char *text, size_t len,
-                                           TamgaOfflineVerified **out) {
+                                           TamgaOfflineVerified **out, bool write,
+                                           WriteNeed *need) {
     TamgaOfflineState state;
     TamgaOfflineBundle *bundle = NULL;
     TamgaOfflineVerified *verified = NULL;
@@ -468,7 +469,12 @@ static TamgaErrorCode import_bundle_locked(TamgaOfflineActivator *a, const char 
     if (code == TAMGA_OK) {
         trusted = max_i64(now, bundle->iat);
         code = verify_files(a, bundle, trusted, &verified);
-        if (code == TAMGA_OK) {
+        if (code == TAMGA_OK && !write) {
+            /* Only reachable when a request appeared after the peek: do it again under the lock. */
+            *need = WRITE_REQUIRED;
+            tamga_offline_verified_free(verified);
+            verified = NULL;
+        } else if (code == TAMGA_OK) {
             code = install(a, &state, bundle, trusted);
         }
     }
@@ -483,9 +489,29 @@ bundle_only:
     return code;
 }
 
+/* Whether an unlocked read of the record finds a request still waiting. Any
+ * trouble reads as "no": the unlocked pass then reports the real error. */
+static bool has_live_pending(TamgaOfflineActivator *a) {
+    TamgaOfflineState state;
+    bool present = false;
+    int64_t now = 0;
+    bool live = false;
+
+    if (tamga_activator_now(a, &now) != TAMGA_OK) {
+        return false;
+    }
+    if (tamga_activator_load(a, &state, &present) == TAMGA_OK) {
+        live = tamga_offline_live_pending(&state, live_now(&state, now)) != NULL;
+    }
+    tamga_offline_state_clear(&state);
+    tamga_error_clear();
+    return live;
+}
+
 TamgaErrorCode tamga_offline_activator_import_bundle(TamgaOfflineActivator *a, const char *text,
                                                      size_t len, TamgaOfflineVerified **out) {
     TamgaActivatorLock lock;
+    WriteNeed need = WRITE_NONE;
     TamgaErrorCode code;
 
     tamga_error_clear();
@@ -493,11 +519,21 @@ TamgaErrorCode tamga_offline_activator_import_bundle(TamgaOfflineActivator *a, c
         return null_argument();
     }
     *out = NULL;
+    /* A35: with no live pending request the import can only refuse, so it runs
+     * without the lock and without touching the disk; the refusal keeps its place
+     * in the documented order of errors. */
+    if (!has_live_pending(a)) {
+        code = import_bundle_locked(a, text, len, out, false, &need);
+        if (need == WRITE_NONE) {
+            return code;
+        }
+        *out = NULL;
+    }
     code = tamga_activator_lock(a, false, &lock);
     if (code != TAMGA_OK) {
         return code;
     }
-    code = import_bundle_locked(a, text, len, out);
+    code = import_bundle_locked(a, text, len, out, true, &need);
     tamga_activator_unlock(&lock);
     return code;
 }

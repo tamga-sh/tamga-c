@@ -1216,6 +1216,53 @@ TT_TEST(a_stale_receipt_listed_after_a_concurrent_hand_back_does_not_stall) {
     stale_receipt_with_a_concurrent_hand_back(true);
 }
 
+TT_TEST(an_import_with_no_pending_request_touches_nothing_on_disk) {
+    Fx f;
+    char base[512];
+    char dir[640];
+    char lockfile[760];
+    TamgaOfflineRequest *req = NULL;
+    TamgaOfflineVerified *v = NULL;
+    char *bundle;
+
+    /* A35: a refusing import creates neither the directory nor the lock file. */
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(ot_make_temp_dir(base, sizeof(base)));
+    (void)snprintf(dir, sizeof(dir), "%s/state", base);
+    (void)snprintf(lockfile, sizeof(lockfile), "%s/.offline-state-v1.lock", dir);
+    TT_ASSERT_EQ_INT(
+        tamga_offline_activator_create_request(f.act, TAMGA_OFFLINE_ACTIVATE, NULL, &req),
+        TAMGA_OK);
+    bundle = fx_mint(&f, NULL, req, "activate", FX_T0, FX_T0 + FX_TTL, JTI_A, NULL);
+    TT_ASSERT_NOT_NULL(bundle);
+    tamga_offline_request_free(req);
+
+    /* No directory: a fresh activator over a path that does not exist. */
+    TT_ASSERT(fx_use_dir(&f, dir));
+    TT_ASSERT_EQ_INT(tamga_offline_activator_import_bundle(f.act, bundle, strlen(bundle), &v),
+                     TAMGA_ERR_OFFLINE_NO_PENDING_REQUEST);
+    TT_ASSERT(!file_exists(dir));
+
+    /* An existing directory with a record but no pending request. */
+    TT_ASSERT_EQ_INT(mkdir(dir, 0700), 0);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_import_bundle(f.act, bundle, strlen(bundle), &v),
+                     TAMGA_ERR_OFFLINE_NO_PENDING_REQUEST);
+    TT_ASSERT(!file_exists(lockfile));
+    TT_ASSERT(activate_now(&f, JTI_B));
+    TT_ASSERT_EQ_INT(unlink(lockfile), 0);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_import_bundle(f.act, bundle, strlen(bundle), &v),
+                     TAMGA_ERR_OFFLINE_NO_PENDING_REQUEST);
+    TT_ASSERT(!file_exists(lockfile));
+    /* A malformed bundle still gives its own, earlier error. */
+    TT_ASSERT_EQ_INT(tamga_offline_activator_import_bundle(f.act, "junk", 4u, &v),
+                     TAMGA_ERR_OFFLINE_BUNDLE_INVALID);
+    TT_ASSERT(!file_exists(lockfile));
+
+    tamga_string_free(bundle);
+    ot_remove_tree(base);
+    fx_close(&f);
+}
+
 TT_TEST(calls_that_will_not_write_take_no_lock_and_leave_no_lock_file) {
     Fx f;
     char base[512];
@@ -1540,6 +1587,7 @@ int main(void) {
     TT_RUN(calls_that_cannot_write_never_create_the_state_directory);
     TT_RUN(receipts_are_returned_when_the_state_lock_cannot_be_taken_and_nothing_is_persisted);
     TT_RUN(calls_that_will_not_write_take_no_lock_and_leave_no_lock_file);
+    TT_RUN(an_import_with_no_pending_request_touches_nothing_on_disk);
     TT_RUN(a_stale_receipt_re_shown_after_a_concurrent_hand_back_does_not_stall);
     TT_RUN(a_stale_receipt_listed_after_a_concurrent_hand_back_does_not_stall);
     TT_RUN(a_planted_symlink_is_replaced_by_the_recovery_and_its_target_left_alone);
