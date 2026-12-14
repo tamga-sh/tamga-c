@@ -4,9 +4,11 @@
  */
 #include "offline_test_util.h"
 
+#include "crypto/sha256.h"
 #include "offline/request.h"
 #include "tamga_mem.h"
 #include "util/base64.h"
+#include "util/hex.h"
 
 #define ACCOUNT "01936f3e-0000-7000-8000-00000000a001"
 #define PRODUCT "01936f3e-0000-7000-8000-00000000d001"
@@ -89,10 +91,10 @@ static void inputs_from_vector(const TamgaJson *src, TamgaOfflineMachineInfo *ma
         machine->has_disk = true;
         machine->disk = number;
     }
-    in->kind = strcmp(kind, "renew") == 0
-                   ? TAMGA_OFFLINE_RENEW
-                   : (strcmp(kind, "deactivate") == 0 ? TAMGA_OFFLINE_DEACTIVATE
-                                                      : TAMGA_OFFLINE_ACTIVATE);
+    in->kind =
+        strcmp(kind, "renew") == 0
+            ? TAMGA_OFFLINE_RENEW
+            : (strcmp(kind, "deactivate") == 0 ? TAMGA_OFFLINE_DEACTIVATE : TAMGA_OFFLINE_ACTIVATE);
     in->account_id = ot_str(src, "account_id");
     in->product_id = ot_str(src, "product_id");
     in->license_id = tamga_json_is_null(license) ? NULL : tamga_json_as_string(license, NULL);
@@ -106,6 +108,23 @@ static void inputs_from_vector(const TamgaJson *src, TamgaOfflineMachineInfo *ma
         in->iat = number;
     }
     in->sdk = ot_str(src, "sdk");
+}
+
+TT_TEST(the_request_vector_file_is_the_committed_one) {
+    size_t len = 0u;
+    char *text = ot_read_fixture("offline/offline-request-v1.json", &len);
+    unsigned char digest[TAMGA_SHA256_DIGEST_LEN];
+    char hex[(2u * TAMGA_SHA256_DIGEST_LEN) + 1u];
+
+    TT_ASSERT_NOT_NULL(text);
+    if (text == NULL) {
+        return;
+    }
+    tamga_sha256(text, len, digest);
+    tamga_hex_encode(digest, sizeof(digest), hex);
+    /* PROVENANCE.md records the same value. */
+    TT_ASSERT_EQ_STR(hex, "1cb9793433e4b3b94ab0297e28e149255a47914adb8817965d8926829d42ec14");
+    free(text);
 }
 
 TT_TEST(every_valid_vector_builds_the_same_request) {
@@ -133,8 +152,7 @@ TT_TEST(every_valid_vector_builds_the_same_request) {
         }
         inputs_from_vector(src, &machine, &in);
         if (tamga_offline_request_encode(&in, NULL, &req) != TAMGA_OK) {
-            (void)fprintf(stderr, "case %s did not build: %s\n", name,
-                          tamga_last_error_message());
+            (void)fprintf(stderr, "case %s did not build: %s\n", name, tamga_last_error_message());
             TT_ASSERT(false);
             continue;
         }
@@ -238,9 +256,8 @@ TT_TEST(digest_file_name_file_bytes_and_url) {
 
     TT_ASSERT_EQ_INT(tamga_offline_request_encode(&in, "https://offline.example.test", &with_url),
                      TAMGA_OK);
-    (void)snprintf(expected_url, sizeof(expected_url), "https://offline.example.test/" ACCOUNT
-                                                       "/activate#r=%s",
-                   with_url->text);
+    (void)snprintf(expected_url, sizeof(expected_url),
+                   "https://offline.example.test/" ACCOUNT "/activate#r=%s", with_url->text);
     TT_ASSERT_NOT_NULL(with_url->url);
     TT_ASSERT_EQ_STR(with_url->url, expected_url);
     TT_ASSERT_EQ_INT(tamga_offline_request_encode(&in, "https://offline.example.test///", &slash),
@@ -297,11 +314,9 @@ TT_TEST(wrap_derives_the_same_companions_from_a_stored_text) {
     TamgaOfflineRequest *built = NULL;
     TamgaOfflineRequest *wrapped = NULL;
 
-    TT_ASSERT_EQ_INT(tamga_offline_request_encode(&in, "https://x.example.test", &built),
-                     TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_offline_request_encode(&in, "https://x.example.test", &built), TAMGA_OK);
     TT_ASSERT_EQ_INT(tamga_offline_request_wrap(built->kind, built->text, built->nonce, ACCOUNT,
-                                                in.fingerprint, "https://x.example.test",
-                                                &wrapped),
+                                                in.fingerprint, "https://x.example.test", &wrapped),
                      TAMGA_OK);
     TT_ASSERT_EQ_STR(wrapped->text, built->text);
     TT_ASSERT_EQ_STR(wrapped->digest, built->digest);
@@ -373,9 +388,11 @@ TT_TEST(the_sdk_identifier_is_name_slash_version_of_ordinary_text) {
     TamgaOfflineRequestInputs in = basic_inputs(&machine);
     TamgaOfflineRequest *req = NULL;
     char sdk[80];
-    static const char *const BAD[] = {"tamga-c",       "tamga-c/",   "/1.0.0",  " /1",
-                                      "tamga-c/ ",     "tamga/\xC2\xA0\xE3\x80\x80", "",           "a/\xEF\xBB\xBF", "a\n/1",
-                                      "a/1\xE2\x80\xAE"};
+    static const char *const BAD[] = {"tamga-c",   "tamga-c/",
+                                      "/1.0.0",    " /1",
+                                      "tamga-c/ ", "tamga/\xC2\xA0\xE3\x80\x80",
+                                      "",          "a/\xEF\xBB\xBF",
+                                      "a\n/1",     "a/1\xE2\x80\xAE"};
     size_t i;
 
     in.sdk = "tamga-c/1.9.0";
@@ -406,28 +423,28 @@ TT_TEST(machine_text_rejects_control_format_and_separator_characters) {
         "a\x7f"
         "b",
         "a\xC2\x85"
-        "b",                      /* U+0085, Cc */
+        "b", /* U+0085, Cc */
         "a\xE2\x80\x8B"
-        "b",                      /* zero-width space, Cf */
+        "b", /* zero-width space, Cf */
         "a\xE2\x80\xAE"
-        "b",                      /* right-to-left override, Cf */
+        "b", /* right-to-left override, Cf */
         "a\xC2\xAD"
-        "b",                      /* soft hyphen, Cf */
+        "b", /* soft hyphen, Cf */
         "\xEF\xBB\xBF"
-        "a",                      /* byte order mark, Cf */
+        "a", /* byte order mark, Cf */
         "a\xE2\x80\xA8"
-        "b",                      /* line separator, Zl */
+        "b", /* line separator, Zl */
         "a\xE2\x80\xA9"
-        "b",                      /* paragraph separator, Zp */
+        "b", /* paragraph separator, Zp */
         "   ",
-        "\xC2\xA0\xC2\xA0",       /* no-break spaces only */
-        "\xE3\x80\x80",           /* ideographic space only */
+        "\xC2\xA0\xC2\xA0", /* no-break spaces only */
+        "\xE3\x80\x80",     /* ideographic space only */
         "",
-        "a\xC0\x80",              /* overlong NUL */
-        "a\xED\xA0\x80",          /* a surrogate */
-        "a\xF4\x90\x80\x80",      /* above U+10FFFF */
-        "a\x80",                  /* stray continuation byte */
-        "a\xE2\x80",              /* truncated sequence */
+        "a\xC0\x80",         /* overlong NUL */
+        "a\xED\xA0\x80",     /* a surrogate */
+        "a\xF4\x90\x80\x80", /* above U+10FFFF */
+        "a\x80",             /* stray continuation byte */
+        "a\xE2\x80",         /* truncated sequence */
     };
     size_t field;
     size_t i;
@@ -545,7 +562,8 @@ TT_TEST(identifiers_must_be_uuids_in_any_accepted_spelling) {
     TT_ASSERT(rejected(&in));
     in.machine_id = NULL;
     /* The simple form is accepted and written hyphenated. */
-    in.account_id = "01936f3e000070008000" "00000000a001";
+    in.account_id = "01936f3e000070008000"
+                    "00000000a001";
     TT_ASSERT_EQ_INT(encode(&in, &req), TAMGA_OK);
     payload = decoded_payload(req->text);
     TT_ASSERT_NOT_NULL(payload);
@@ -713,6 +731,7 @@ TT_TEST(whitespace_only_text_is_refused_but_text_with_a_letter_is_not) {
 }
 
 int main(void) {
+    TT_RUN(the_request_vector_file_is_the_committed_one);
     TT_RUN(every_valid_vector_builds_the_same_request);
     TT_RUN(members_are_in_contract_order_and_unset_ones_are_omitted);
     TT_RUN(a_renewal_names_its_licence_and_machine);
