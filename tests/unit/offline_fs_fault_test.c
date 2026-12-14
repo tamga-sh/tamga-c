@@ -112,6 +112,25 @@ TT_TEST(a_failed_stat_or_read_is_a_named_backend_error) {
     ot_remove_tree(dir);
 }
 
+TT_TEST(a_regular_state_file_that_fails_to_open_is_a_backend_error_never_tampered) {
+    char dir[512];
+    char state[640];
+    char msg[MSG];
+    static const int errnos[] = {ENXIO, ENODEV, EOPNOTSUPP};
+    size_t i;
+
+    /* A30b: a flaky mount must not send the owner to the recovery that overwrites the record. */
+    paths(dir, sizeof(dir), state, sizeof(state));
+    TT_ASSERT_EQ_INT(store(dir, state, msg), TAMGA_OFFLINE_STATE_OK);
+    for (i = 0u; i < sizeof(errnos) / sizeof(errnos[0]); i++) {
+        fs_fault_arm(FS_FAULT_OPEN, 1u, errnos[i]);
+        TT_ASSERT_EQ_INT(load(state, msg), TAMGA_OFFLINE_STATE_ERROR);
+        TT_ASSERT_NOT_NULL(strstr(msg, "cannot open"));
+        fs_fault_disarm();
+    }
+    ot_remove_tree(dir);
+}
+
 TT_TEST(a_file_system_that_cannot_lock_fails_closed_with_a_clear_error) {
     char dir[512];
     char state[640];
@@ -184,6 +203,7 @@ TT_TEST(every_allocation_the_backend_makes_can_fail_cleanly) {
 
 int main(void) {
     TT_RUN(a_failed_write_fsync_or_rename_is_a_named_backend_error_and_leaves_no_temp_file);
+    TT_RUN(a_regular_state_file_that_fails_to_open_is_a_backend_error_never_tampered);
     TT_RUN(a_failed_stat_or_read_is_a_named_backend_error);
     TT_RUN(a_file_system_that_cannot_lock_fails_closed_with_a_clear_error);
     TT_RUN(every_allocation_the_backend_makes_can_fail_cleanly);

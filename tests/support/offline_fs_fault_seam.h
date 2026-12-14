@@ -17,6 +17,7 @@
 
 typedef enum FsFaultOp {
     FS_FAULT_NONE = 0,
+    FS_FAULT_OPEN,
     FS_FAULT_FSTAT,
     FS_FAULT_READ,
     FS_FAULT_READ_EOF, /* read() reports end of file early instead of failing */
@@ -30,6 +31,7 @@ typedef enum FsFaultOp {
 void fs_fault_arm(FsFaultOp op, unsigned nth, int err);
 void fs_fault_disarm(void);
 
+int fs_fault_open(const char *path, int flags, ...);
 int fs_fault_fstat(int fd, struct stat *st);
 ssize_t fs_fault_read(int fd, void *buf, size_t n);
 ssize_t fs_fault_write(int fd, const void *buf, size_t n);
@@ -37,12 +39,14 @@ int fs_fault_fsync(int fd);
 int fs_fault_rename(const char *from, const char *to);
 int fs_fault_flock(int fd, int op);
 
+#undef open
 #undef fstat
 #undef read
 #undef write
 #undef fsync
 #undef rename
 #undef flock
+#define open fs_fault_open
 #define fstat(fd, st) fs_fault_fstat((fd), (st))
 #define read(fd, buf, n) fs_fault_read((fd), (buf), (n))
 #define write(fd, buf, n) fs_fault_write((fd), (buf), (n))

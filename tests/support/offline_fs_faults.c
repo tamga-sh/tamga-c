@@ -2,8 +2,11 @@
 #include "support/offline_fs_fault_seam.h"
 
 #include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 
+#undef open
 #undef fstat
 #undef read
 #undef write
@@ -35,6 +38,23 @@ static int fires(FsFaultOp op) {
     }
     g_op = FS_FAULT_NONE;
     return 1;
+}
+
+int fs_fault_open(const char *path, int flags, ...) {
+    mode_t mode = 0;
+
+    if ((flags & O_CREAT) != 0) {
+        va_list ap;
+
+        va_start(ap, flags);
+        mode = (mode_t)va_arg(ap, int);
+        va_end(ap);
+    }
+    if (fires(FS_FAULT_OPEN)) {
+        errno = g_err;
+        return -1;
+    }
+    return open(path, flags, mode);
 }
 
 int fs_fault_fstat(int fd, struct stat *st) {

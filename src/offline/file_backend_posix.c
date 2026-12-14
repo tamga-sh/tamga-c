@@ -97,11 +97,20 @@ TamgaOfflineStateStatus tamga_offline_fs_load(const char *path, unsigned char **
             say(message, cap, "%s: the state path is a symbolic link", path);
             return TAMGA_OFFLINE_STATE_INVALID;
         }
-        if (errno == ENXIO || errno == EOPNOTSUPP) {
+        if (errno == ENXIO || errno == EOPNOTSUPP || errno == ENODEV) {
             /* open() refuses a socket (ENXIO on Linux, EOPNOTSUPP on macOS) and a
-             * FIFO nobody writes to. */
-            say(message, cap, "%s: the state path is not a regular file", path);
-            return TAMGA_OFFLINE_STATE_INVALID;
+             * FIFO nobody writes to. Only an entry that is confirmed not to be a
+             * regular file is tampered: a regular file that fails to open this way
+             * (a flaky network or FUSE mount) is a backend error, because tampered
+             * sends the owner to a recovery that overwrites the record. */
+            struct stat entry;
+            int open_errno = errno;
+
+            if (lstat(path, &entry) == 0 && !S_ISREG(entry.st_mode)) {
+                say(message, cap, "%s: the state path is not a regular file", path);
+                return TAMGA_OFFLINE_STATE_INVALID;
+            }
+            errno = open_errno;
         }
         say(message, cap, "cannot open %s: %s", path, strerror(errno));
         return TAMGA_OFFLINE_STATE_ERROR;
