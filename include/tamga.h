@@ -3835,7 +3835,9 @@ typedef enum TamgaOfflineKind {
 /**
  * Optional facts about the machine, copied onto the machine the server
  * creates. Unset members are left out of the request. Call
- * tamga_offline_machine_info_init() first; `cores`, `memory` and `disk` count
+ * tamga_offline_machine_info_init() first -- a zero-initialised struct has no
+ * `struct_size` and is refused with `TAMGA_ERR_OFFLINE_REQUEST_INVALID`;
+ * `cores`, `memory` and `disk` count
  * only when their `has_` flag is set, and a negative one is refused.
  * `memory` and `disk` are megabytes, as on the online API.
  *
