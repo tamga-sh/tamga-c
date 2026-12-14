@@ -205,6 +205,7 @@ TT_TEST(a_bundle_for_another_account_product_or_device_is_refused) {
     char *bundle;
     char *other_account;
     char *other_product;
+    char *unknown_kind;
     TamgaOfflineVerified *v = NULL;
 
     TT_ASSERT(fx_open(&f));
@@ -215,11 +216,14 @@ TT_TEST(a_bundle_for_another_account_product_or_device_is_refused) {
     other_account = fx_mint(
         &f, NULL, req, "activate", FX_T0, FX_T0 + FX_TTL, JTI_A,
         "{\"data\":{\"attributes\":{\"account_id\":\"01936f3e-0000-7000-8000-00000000a999\"}}}");
+    unknown_kind = fx_mint(&f, NULL, req, "activate", FX_T0, FX_T0 + FX_TTL, JTI_A,
+                           "{\"data\":{\"attributes\":{\"kind\":\"upgrade\"}}}");
     other_product = fx_mint(
         &f, NULL, req, "activate", FX_T0, FX_T0 + FX_TTL, JTI_A,
         "{\"data\":{\"attributes\":{\"product_id\":\"01936f3e-0000-7000-8000-00000000d999\"}}}");
     TT_ASSERT_EQ_INT(fx_import(&f, other_account), TAMGA_ERR_OFFLINE_BUNDLE_INVALID);
-    TT_ASSERT_EQ_INT(fx_import(&f, other_product), TAMGA_ERR_PRODUCT_MISMATCH);
+    TT_ASSERT_EQ_INT(fx_import(&f, other_product), TAMGA_ERR_OFFLINE_BUNDLE_INVALID);
+    TT_ASSERT_EQ_INT(fx_import(&f, unknown_kind), TAMGA_ERR_OFFLINE_BUNDLE_INVALID);
     TT_ASSERT_EQ_INT(fx_reopen(&f, NULL, "another-device", NULL), TAMGA_OK);
     TT_ASSERT_EQ_INT(tamga_offline_activator_import_bundle(f.act, bundle, strlen(bundle), &v),
                      TAMGA_ERR_FINGERPRINT_MISMATCH);
@@ -227,6 +231,7 @@ TT_TEST(a_bundle_for_another_account_product_or_device_is_refused) {
     tamga_string_free(bundle);
     tamga_string_free(other_account);
     tamga_string_free(other_product);
+    tamga_string_free(unknown_kind);
     tamga_offline_request_free(req);
     fx_close(&f);
 }

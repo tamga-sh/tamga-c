@@ -248,7 +248,9 @@ static TamgaErrorCode check_identity(const TamgaOfflineActivator *a, const Tamga
         return bundle_invalid();
     }
     if (strcmp(b->product_id, a->product_id) != 0) {
-        return tamga_error_set(TAMGA_ERR_PRODUCT_MISMATCH, "the bundle is for another product");
+        /* A37: a signed bundle for another product is as unusable as one for
+         * another account, and answers the same way. */
+        return bundle_invalid();
     }
     if (!secrets_equal(b->fingerprint, a->fingerprint)) {
         return tamga_error_set(TAMGA_ERR_FINGERPRINT_MISMATCH,
@@ -618,6 +620,14 @@ static TamgaErrorCode remint_if_stale(const TamgaOfflineActivator *a,
     return TAMGA_OK;
 }
 
+/* A36: a receipt must always be readable, so a re-mint that cannot be written
+ * is shown anyway; the next call that can write keeps it. */
+static void persist_reminted(const TamgaOfflineActivator *a, TamgaOfflineState *state) {
+    if (tamga_activator_save(a, state) != TAMGA_OK) {
+        tamga_error_clear();
+    }
+}
+
 static TamgaErrorCode hand_back(const TamgaOfflineActivator *a, TamgaOfflineState *state,
                                 int64_t now, TamgaOfflineReceipt **out) {
     TamgaOfflineStoredReceipt stored;
@@ -691,9 +701,9 @@ static TamgaErrorCode create_deactivation_receipt_locked(TamgaOfflineActivator *
             code = tamga_error_set(TAMGA_ERR_STATE_MISSING, "nothing is installed to hand back");
         } else {
             last = &state.receipts[state.receipt_count - 1u];
-            code = remint_if_stale(a, last, now, &changed);
+            code = remint_if_stale(a, last, live_now(&state, now), &changed);
             if (code == TAMGA_OK && changed) {
-                code = tamga_activator_save(a, &state);
+                persist_reminted(a, &state);
             }
             if (code == TAMGA_OK) {
                 code = make_receipt(a, last, out);
@@ -744,10 +754,10 @@ static TamgaErrorCode pending_receipts_locked(TamgaOfflineActivator *a,
     }
     code = tamga_activator_load(a, &state, &present);
     for (i = 0u; code == TAMGA_OK && i < state.receipt_count; i++) {
-        code = remint_if_stale(a, &state.receipts[i], now, &changed);
+        code = remint_if_stale(a, &state.receipts[i], live_now(&state, now), &changed);
     }
     if (code == TAMGA_OK && changed) {
-        code = tamga_activator_save(a, &state);
+        persist_reminted(a, &state);
     }
     if (code == TAMGA_OK) {
         list = (TamgaOfflineReceiptList *)tamga_calloc(1u, sizeof(*list));

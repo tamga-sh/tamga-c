@@ -4103,8 +4103,10 @@ TAMGA_API TamgaErrorCode tamga_offline_activator_discard_pending(TamgaOfflineAct
  * checked against live keys before a byte of the bundle is decoded, and
  * everything wrong with a bundle up to its shape is one opaque
  * `TAMGA_ERR_OFFLINE_BUNDLE_INVALID`. The order and the errors after it are in
- * docs/sdk.md section 19.5: identity (`PRODUCT_MISMATCH`,
- * `FINGERPRINT_MISMATCH`, `LICENSE_MISMATCH`), then `OFFLINE_BUNDLE_REVOKED`,
+ * docs/sdk.md section 19.5: identity (`FINGERPRINT_MISMATCH`,
+ * `LICENSE_MISMATCH`; a bundle of another account or product, or of an unknown
+ * kind, is the same `OFFLINE_BUNDLE_INVALID` -- its message may say which once
+ * the signature held), then `OFFLINE_BUNDLE_REVOKED`,
  * `OFFLINE_NO_PENDING_REQUEST`, `OFFLINE_NONCE_MISMATCH`,
  * `OFFLINE_ALREADY_INSTALLED`, `OFFLINE_BUNDLE_OUTDATED`, `FILE_NOT_YET_VALID`
  * and the file verifier's own errors.

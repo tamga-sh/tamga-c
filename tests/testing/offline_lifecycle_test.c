@@ -190,6 +190,57 @@ TT_TEST(a_receipt_shown_again_after_seven_days_is_made_anew) {
     fx_close(&f);
 }
 
+static void raise_high_water_to(TamgaOfflineState *state, void *arg) {
+    state->high_water = *(const int64_t *)arg;
+}
+
+TT_TEST(a_receipt_is_made_anew_against_the_trusted_time_not_the_system_clock) {
+    Fx f;
+    TamgaOfflineReceiptList *list = NULL;
+    TamgaOfflineReceipt *r = NULL;
+    int64_t mark = FX_T0 + 8 * FX_DAY;
+
+    /* A36: a clock set back must not keep a stale receipt alive. */
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(activate_now(&f, JTI_A));
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_deactivation_receipt(f.act, &r), TAMGA_OK);
+    tamga_offline_receipt_free(r);
+    TT_ASSERT(fx_edit_state(&f, raise_high_water_to, &mark));
+    f.now = FX_T0 + 1 * FX_DAY;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_pending_receipts(f.act, &list), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_offline_receipt_created_at(tamga_offline_receipt_list_at(list, 0u)),
+                     mark);
+    tamga_offline_receipt_list_free(list);
+    fx_close(&f);
+}
+
+TT_TEST(a_receipt_that_cannot_be_persisted_is_still_shown) {
+    Fx f;
+    TamgaOfflineReceiptList *list = NULL;
+    TamgaOfflineReceipt *r = NULL;
+    TamgaOfflineReceipt *again = NULL;
+    const TamgaOfflineReceipt *shown;
+
+    /* A36: the owner must always be able to read the receipt. */
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(activate_now(&f, JTI_A));
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_deactivation_receipt(f.act, &r), TAMGA_OK);
+    tamga_offline_receipt_free(r);
+    f.now = FX_T0 + 8 * FX_DAY;
+    f.mem.fail_store = true;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_pending_receipts(f.act, &list), TAMGA_OK);
+    TT_ASSERT_EQ_SIZE(tamga_offline_receipt_list_count(list), 1u);
+    shown = tamga_offline_receipt_list_at(list, 0u);
+    TT_ASSERT_EQ_STR(tamga_offline_receipt_jti(shown), JTI_A);
+    TT_ASSERT_EQ_INT(tamga_offline_receipt_created_at(shown), f.now);
+    tamga_offline_receipt_list_free(list);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_deactivation_receipt(f.act, &again), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_offline_receipt_created_at(again), f.now);
+    tamga_offline_receipt_free(again);
+    f.mem.fail_store = false;
+    fx_close(&f);
+}
+
 TT_TEST(the_latest_receipt_is_made_anew_when_shown_again_and_the_new_one_is_stored) {
     Fx f;
     TamgaOfflineReceipt *first = NULL;
@@ -1213,6 +1264,8 @@ int main(void) {
     TT_RUN(a_seventeenth_receipt_is_refused_and_the_install_left_alone);
     TT_RUN(a_renewal_waiting_for_a_seat_that_was_handed_back_is_dropped);
     TT_RUN(a_receipt_shown_again_after_seven_days_is_made_anew);
+    TT_RUN(a_receipt_is_made_anew_against_the_trusted_time_not_the_system_clock);
+    TT_RUN(a_receipt_that_cannot_be_persisted_is_still_shown);
     TT_RUN(the_latest_receipt_is_made_anew_when_shown_again_and_the_new_one_is_stored);
     TT_RUN(the_clock_may_trail_the_high_water_mark_by_the_tolerance_and_no_more);
     TT_RUN(a_renewal_imported_with_the_clock_behind_recovers_from_a_stuck_rollback);
