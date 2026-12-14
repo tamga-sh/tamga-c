@@ -95,7 +95,8 @@ TamgaOfflineStateStatus tamga_offline_fs_load(const char *path, unsigned char **
         say(message, cap, "%s: %s", path, describe_kind(opened.st_mode));
         return TAMGA_OFFLINE_STATE_INVALID;
     }
-    if (opened.st_size < 0 || (unsigned long long)opened.st_size > TAMGA_OFFLINE_MAX_STATE_BYTES) {
+    if (opened.st_size < 0 ||
+        (unsigned long long)opened.st_size > (unsigned long long)TAMGA_OFFLINE_MAX_STATE_BYTES) {
         (void)close(fd);
         say(message, cap, "%s: the state file is larger than 2 MiB", path);
         return TAMGA_OFFLINE_STATE_INVALID;

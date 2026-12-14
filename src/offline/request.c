@@ -203,6 +203,13 @@ const char *tamga_offline_kind_name(TamgaOfflineKind kind) {
     }
 }
 
+static char url_safe_char(char c) {
+    if (c == '+') {
+        return '-';
+    }
+    return (c == '/') ? '_' : c;
+}
+
 TamgaErrorCode tamga_offline_new_nonce(char out[TAMGA_OFFLINE_NONCE_LEN + 1u]) {
     unsigned char bytes[TAMGA_OFFLINE_NONCE_BYTES];
     char encoded[(((TAMGA_OFFLINE_NONCE_BYTES + 2u) / 3u) * 4u) + 1u];
@@ -215,7 +222,7 @@ TamgaErrorCode tamga_offline_new_nonce(char out[TAMGA_OFFLINE_NONCE_LEN + 1u]) {
     tamga_base64_encode(bytes, sizeof(bytes), encoded);
     tamga_secure_zero(bytes, sizeof(bytes));
     for (i = 0u; i < TAMGA_OFFLINE_NONCE_LEN; i++) {
-        out[i] = (encoded[i] == '+') ? '-' : ((encoded[i] == '/') ? '_' : encoded[i]);
+        out[i] = url_safe_char(encoded[i]);
     }
     out[TAMGA_OFFLINE_NONCE_LEN] = '\0';
     return TAMGA_OK;
@@ -561,8 +568,7 @@ TamgaErrorCode tamga_offline_request_encode(const TamgaOfflineRequestInputs *in,
     tamga_buf_init(&text);
     tamga_buf_append_str(&text, TAMGA_OFFLINE_REQUEST_PREFIX);
     for (i = 0u; b64[i] != '\0' && b64[i] != '='; i++) {
-        tamga_buf_append_byte(
-            &text, (unsigned char)((b64[i] == '+') ? '-' : ((b64[i] == '/') ? '_' : b64[i])));
+        tamga_buf_append_byte(&text, (unsigned char)url_safe_char(b64[i]));
     }
     tamga_free(b64);
     text_str = tamga_buf_detach_string(&text, &text_len);

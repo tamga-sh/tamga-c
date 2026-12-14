@@ -21,15 +21,15 @@
 #define TAMGA_OFFLINE_MAX_TOLERANCE_SECS 3600
 /* A pending request older than this is gone; one made this far ahead of now was
  * made while the clock ran fast and is not live either (A23). */
-#define TAMGA_OFFLINE_PENDING_TTL_SECS (30 * 24 * 60 * 60)
-#define TAMGA_OFFLINE_PENDING_AHEAD_SECS 300
+#define TAMGA_OFFLINE_PENDING_TTL_SECS ((int64_t)30 * 24 * 60 * 60)
+#define TAMGA_OFFLINE_PENDING_AHEAD_SECS ((int64_t)300)
 /* A bundle's iat may trail its request's creation by this much (clock slack). */
 #define TAMGA_OFFLINE_PENDING_CLOCK_SLACK_SECS 300
 /* A bundle issued this far ahead of the trusted time is "not yet valid". */
 #define TAMGA_OFFLINE_ISSUED_AT_SKEW_SECS 60
 #define TAMGA_OFFLINE_PERSIST_INTERVAL_SECS 60
 /* The page refuses requests older than 30 days; a receipt is re-minted at 7 (A21). */
-#define TAMGA_OFFLINE_RECEIPT_REMINT_SECS (7 * 24 * 60 * 60)
+#define TAMGA_OFFLINE_RECEIPT_REMINT_SECS ((int64_t)7 * 24 * 60 * 60)
 
 #define TAMGA_OFFLINE_SCHEME_MAX 32u
 

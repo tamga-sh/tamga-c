@@ -631,6 +631,10 @@ static TamgaErrorCode make_receipt(const TamgaOfflineActivator *a,
     }
     memcpy(receipt->jti, stored->jti, sizeof(receipt->jti));
     receipt->created = stored->created;
+    if (out == NULL) {
+        tamga_offline_receipt_free(receipt);
+        return null_argument();
+    }
     *out = receipt;
     return TAMGA_OK;
 }
@@ -838,10 +842,11 @@ static TamgaErrorCode pending_receipts_locked(TamgaOfflineActivator *a,
     if (code == TAMGA_OK) {
         list = (TamgaOfflineReceiptList *)tamga_calloc(1u, sizeof(*list));
         if (list == NULL) {
-            code = oom();
+            tamga_offline_state_clear(&state);
+            return oom();
         }
     }
-    if (code == TAMGA_OK && state.receipt_count > 0u) {
+    if (code == TAMGA_OK && list != NULL && state.receipt_count > 0u) {
         list->items =
             (TamgaOfflineReceipt **)tamga_calloc(state.receipt_count, sizeof(*list->items));
         if (list->items == NULL) {

@@ -26,7 +26,7 @@
 #define TAMGA_OFFLINE_MAX_TOMBSTONES 16u
 #define TAMGA_OFFLINE_MAX_RECEIPTS 16u
 /* The sealed record's own bound; the file backend refuses anything larger. */
-#define TAMGA_OFFLINE_MAX_STATE_BYTES (2u * 1024u * 1024u)
+#define TAMGA_OFFLINE_MAX_STATE_BYTES ((size_t)2u * 1024u * 1024u)
 #define TAMGA_OFFLINE_SEAL_NONCE_LEN 12u
 #define TAMGA_OFFLINE_SEAL_TAG_LEN 16u
 

@@ -22,7 +22,7 @@
 #define TAMGA_OFFLINE_BUNDLE_PEM_HEADER "-----BEGIN TAMGA OFFLINE BUNDLE-----"
 #define TAMGA_OFFLINE_BUNDLE_PEM_FOOTER "-----END TAMGA OFFLINE BUNDLE-----"
 /* A bundle is about 30 KB; anything near this is not one. */
-#define TAMGA_OFFLINE_MAX_BUNDLE_BYTES (1024u * 1024u)
+#define TAMGA_OFFLINE_MAX_BUNDLE_BYTES ((size_t)1024u * 1024u)
 
 /* The one message every failure up to the signature check, and every shape
  * failure after it, carries. */

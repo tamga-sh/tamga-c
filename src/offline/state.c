@@ -429,7 +429,7 @@ static Decode read_installed(const TamgaJson *o, TamgaOfflineState *s) {
         in.has_exp = true;
     }
     bundle = str_member(o, "bundle", &bundle_len);
-    if (bundle == NULL || bundle_len == 0u || bundle_len > 1024u * 1024u) {
+    if (bundle == NULL || bundle_len == 0u || bundle_len > (size_t)1024u * 1024u) {
         return DEC_BAD;
     }
     return tamga_offline_state_set_installed(s, &in, bundle, bundle_len) ? DEC_OK : DEC_MEMORY;

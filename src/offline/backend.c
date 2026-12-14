@@ -99,13 +99,21 @@ void tamga_offline_state_backend_init(TamgaOfflineStateBackend *backend) {
 
 /* --- the file backend -------------------------------------------------------- */
 
-static char *join_path(const char *dir, const char *name) {
-    size_t dir_len = strlen(dir);
+static bool is_separator(char c) {
+#if defined(_WIN32)
+    return c == '/' || c == '\\';
+#else
+    return c == '/';
+#endif
+}
+
+static char *join_path(const char *base, const char *name) {
+    size_t dir_len = strlen(base);
     size_t name_len = strlen(name);
     size_t total;
     char *path;
-    bool needs_sep =
-        dir_len > 0u && dir[dir_len - 1u] != TAMGA_PATH_SEP && dir[dir_len - 1u] != '/';
+    const char sep[2] = {TAMGA_PATH_SEP, '\0'};
+    bool needs_sep = dir_len > 0u && !is_separator(base[dir_len - 1u]);
 
     if (!tamga_checked_add(dir_len, name_len, &total) || !tamga_checked_add(total, 2u, &total)) {
         return NULL;
@@ -114,11 +122,7 @@ static char *join_path(const char *dir, const char *name) {
     if (path == NULL) {
         return NULL;
     }
-    memcpy(path, dir, dir_len);
-    if (needs_sep) {
-        path[dir_len++] = TAMGA_PATH_SEP;
-    }
-    memcpy(path + dir_len, name, name_len + 1u);
+    (void)snprintf(path, total, "%s%s%s", base, needs_sep ? sep : "", name);
     return path;
 }
 

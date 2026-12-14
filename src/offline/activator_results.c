@@ -85,7 +85,7 @@ void tamga_offline_receipt_list_free(TamgaOfflineReceiptList *list) {
     for (i = 0u; i < list->count; i++) {
         tamga_offline_receipt_free(list->items[i]);
     }
-    tamga_free(list->items);
+    tamga_free((void *)list->items);
     tamga_free(list);
 }
 
