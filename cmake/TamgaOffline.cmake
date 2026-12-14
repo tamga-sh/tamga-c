@@ -1,4 +1,5 @@
-# The offline-activation file backend (src/offline/file_backend_posix.c) uses
+# The offline-activation file backend (src/offline/file_backend_posix.c) and the
+# random source (src/util/random.c) use
 # POSIX 2008 calls -- O_NOFOLLOW, O_CLOEXEC, fsync, lstat, openat -- and flock,
 # which glibc and Apple's libc hide under a strict -std=c11 unless a feature-test
 # macro asks for them. The macro is
@@ -22,9 +23,13 @@ function(tamga_configure_offline TARGET)
         # where flock lives.
         set(TAMGA_OFFLINE_DEFINITIONS _XOPEN_SOURCE=700 _DEFAULT_SOURCE=1)
     else()
-        set(TAMGA_OFFLINE_DEFINITIONS _POSIX_C_SOURCE=200809L)
+        # The BSDs declare all of it by default; _POSIX_C_SOURCE would hide flock.
+        return()
     endif()
-    set_source_files_properties(${TAMGA_OFFLINE_ROOT}/src/offline/file_backend_posix.c
+    # random.c needs getrandom, which sits behind the same glibc default set.
+    set_source_files_properties(
+        ${TAMGA_OFFLINE_ROOT}/src/offline/file_backend_posix.c
+        ${TAMGA_OFFLINE_ROOT}/src/util/random.c
         TARGET_DIRECTORY ${TARGET}
         PROPERTIES COMPILE_DEFINITIONS "${TAMGA_OFFLINE_DEFINITIONS}")
 endfunction()

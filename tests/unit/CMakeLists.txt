@@ -3,6 +3,12 @@
 tamga_add_test(test_unit_buf     buf_test.c)
 tamga_add_test(test_unit_base64  base64_test.c)
 tamga_add_test(test_unit_hex     hex_test.c)
+# Needs setrlimit and open, which glibc hides under a strict -std=c11.
+tamga_add_test(test_unit_random  random_test.c)
+target_compile_definitions(test_unit_random PRIVATE _XOPEN_SOURCE=700)
+if(APPLE)
+    target_compile_definitions(test_unit_random PRIVATE _DARWIN_C_SOURCE)
+endif()
 tamga_add_test(test_unit_uuid    uuid_test.c)
 tamga_add_test(test_unit_rfc3339 rfc3339_test.c)
 tamga_add_test(test_unit_mem     mem_test.c)
