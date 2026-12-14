@@ -3800,6 +3800,93 @@ TAMGA_API const char *tamga_response_artifact_download_url(const TamgaResponse *
  */
 TAMGA_API TamgaErrorCode tamga_client_health(TamgaClient *client, TamgaResponse **out_response);
 
+/* ========================================================================
+ * Offline activation (module 21, docs/sdk.md section 19)
+ *
+ * A device that never reaches the API activates through a carried exchange:
+ * it writes a request (a QR code, a `.req` file or a link), the customer
+ * submits it on the offline activation page from any online browser, and
+ * carries the signed `.tamga` bundle back. Nothing here uses the network, and
+ * the types below are not thread safe: serialise calls on one activator.
+ * ====================================================================== */
+
+/** What a request asks for. The numbers are ABI. */
+typedef enum TamgaOfflineKind {
+    /** First activation of this device (or recovery of a lost state). */
+    TAMGA_OFFLINE_ACTIVATE = 0,
+    /** A fresh bundle for the installed one. */
+    TAMGA_OFFLINE_RENEW = 1,
+    /** Hand the seat back. */
+    TAMGA_OFFLINE_DEACTIVATE = 2
+} TamgaOfflineKind;
+
+/**
+ * Optional facts about the machine, copied onto the machine the server
+ * creates. Unset members are left out of the request. Call
+ * tamga_offline_machine_info_init() first; `cores`, `memory` and `disk` count
+ * only when their `has_` flag is set, and a negative one is refused.
+ * `memory` and `disk` are megabytes, as on the online API.
+ *
+ * The text members are 1 to 255 bytes of UTF-8 that is not whitespace only and
+ * holds no control, format (zero-width, bidi override, soft hyphen, byte order
+ * mark), line-separator or paragraph-separator character; anything else is
+ * `TAMGA_ERR_OFFLINE_REQUEST_INVALID`.
+ */
+typedef struct TamgaOfflineMachineInfo {
+    /** `sizeof(TamgaOfflineMachineInfo)` in the caller's build; set by init. */
+    size_t struct_size;
+    /** A display name, or NULL. */
+    const char *name;
+    /** The host name, or NULL. */
+    const char *hostname;
+    /** The platform, for example `linux`, or NULL. */
+    const char *platform;
+    bool has_cores;
+    bool has_memory;
+    bool has_disk;
+    /** CPU core count; at most 2147483647. */
+    int64_t cores;
+    /** Memory in megabytes. */
+    int64_t memory;
+    /** Disk in megabytes. */
+    int64_t disk;
+} TamgaOfflineMachineInfo;
+
+/** Sets `info` to "nothing known" with the right `struct_size`. */
+TAMGA_API void tamga_offline_machine_info_init(TamgaOfflineMachineInfo *info);
+
+/**
+ * An activation, renewal or deactivation request ready to be carried to the
+ * offline activation page. Opaque; read it with the accessors below and release
+ * it with tamga_offline_request_free(). Every accessor's result is owned by
+ * the request and valid until it is freed. The request is not a secret (the
+ * licence key is never in it), but it identifies the device.
+ */
+typedef struct TamgaOfflineRequest TamgaOfflineRequest;
+
+/** Releases a request. NULL is a no-op. */
+TAMGA_API void tamga_offline_request_free(TamgaOfflineRequest *request);
+/** What the request asks for. */
+TAMGA_API TamgaOfflineKind tamga_offline_request_kind(const TamgaOfflineRequest *request);
+/** The `tor1.` text, to show as a QR code or paste into the page. NUL
+ *  terminated, at most 1536 bytes. */
+TAMGA_API const char *tamga_offline_request_text(const TamgaOfflineRequest *request);
+/** The suggested file name, `tamga-<kind>-<8 hex>.req`. */
+TAMGA_API const char *tamga_offline_request_file_name(const TamgaOfflineRequest *request);
+/** The `.req` file: the text plus one newline. Not NUL terminated. */
+TAMGA_API const unsigned char *tamga_offline_request_file_bytes(const TamgaOfflineRequest *request,
+                                                                size_t *out_len);
+/**
+ * `<page_base_url>/<account_id>/activate#r=<text>`, or NULL when the activator
+ * was configured without a page base URL. The request travels in the fragment,
+ * so no server, proxy or `Referer` header sees it.
+ */
+TAMGA_API const char *tamga_offline_request_url(const TamgaOfflineRequest *request);
+/** The request's nonce: 43 base64url characters. */
+TAMGA_API const char *tamga_offline_request_nonce(const TamgaOfflineRequest *request);
+/** Lower-case hex SHA-256 of the text, 64 characters. */
+TAMGA_API const char *tamga_offline_request_digest(const TamgaOfflineRequest *request);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

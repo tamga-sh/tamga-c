@@ -56,6 +56,7 @@ endfunction()
 add_subdirectory(unit)
 add_subdirectory(integration)
 add_subdirectory(http)
+add_subdirectory(offline)
 
 # tests/c/ is the C ABI harness: public header only, shared library, the
 # frozen enum values and the exported symbols.

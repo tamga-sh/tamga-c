@@ -58,6 +58,9 @@ set(TAMGA_SOURCES
     src/checkout/machine_file.c
     src/proof.c
 
+    # --- offline activation (module 21) --------------------------------
+    src/offline/request.c
+
     # --- HTTP (transport-agnostic; backends are added by CMake) ----------
     src/http/transport.c
     src/http/client.c
