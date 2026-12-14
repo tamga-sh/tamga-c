@@ -325,7 +325,8 @@ falls back to no backend with a message rather than failing the build.
 `TAMGA_HARDWARE_FINGERPRINT` links `iphlpapi` and `advapi32` on Windows and the
 IOKit and CoreFoundation frameworks on macOS (all of them part of the OS); with
 it `OFF` the functions are still there and every source reports
-`not-on-this-platform`. None of these options add a dependency to the library. The one thing a
+`not-on-this-platform`. On Windows the library also links `bcrypt` (the system random
+source) whatever the options are. None of these options add a dependency to the library. The one thing a
 *contributor* needs beyond a C compiler and CMake is the pinned style and
 static-analysis tooling, which CI uses at exactly these versions:
 
@@ -335,6 +336,19 @@ python3 -m pip install -r requirements-dev.txt
 
 clang-format's output changes between major versions, so a system-installed
 one will disagree with the gate.
+
+### The exhaustive allocation walk
+
+`tests/unit/alloc_failure_test.c` fails an allocation at every point of each operation and
+checks for a leak and a wrong error code. The offline activator's operations make about a
+thousand allocations each and verify signatures, so on a pull request those walks sample
+every n-th allocation. Setting `TAMGA_ALLOC_WALK_EXHAUSTIVE=1` (exactly `1`) fails every
+one; it takes tens of minutes under a sanitizer, so CI runs it nightly and on demand
+(`.github/workflows/alloc-walk.yml`, "Run workflow") instead of on every change.
+
+```sh
+TAMGA_ALLOC_WALK_EXHAUSTIVE=1 ctest --test-dir build-asan -R alloc_failure --output-on-failure
+```
 
 ### Opening a pull request
 
@@ -1005,6 +1019,90 @@ hashing, and never written to disk. Nothing is executed: no `wmic`, `ioreg`,
 A patched binary can still send any string; detection protects against casual
 imaging and cloning and against integration mistakes. `examples/hardware_fingerprint.c`
 prints `<fingerprint hex> <source label>` for the machine it runs on.
+
+## Offline activation
+
+For a device that never reaches the network (air-gapped plants, ships, secure
+rooms). The device writes a **request**, the customer carries it to the Tamga
+activation page on any connected machine, and carries the **bundle** (`.tamga`)
+the page returns back. `examples/offline_activation.c` is the whole flow as one
+program; it reads the licence key from `TAMGA_LICENSE_KEY` or standard input,
+never from a command-line argument.
+
+```c
+TamgaOfflineConfig config;
+tamga_offline_config_init(&config);
+config.account_id = account_id;
+config.product_id = product_id;
+config.license_key = licence_key;       /* never logged, never in an error */
+config.hw_fingerprint = &fingerprint;   /* from tamga_hw_fingerprint_detect() */
+config.trusted_keys = keys;             /* compiled in, never fetched */
+
+TamgaOfflineActivator *activator = NULL;
+TamgaErrorCode code = tamga_offline_activator_new(&config, &activator);
+
+/* At every start: look first, do not mint a request blindly. */
+TamgaOfflineStatus status = {sizeof(status)};
+code = tamga_offline_activator_status(activator, &status);
+
+if (status.state == TAMGA_OFFLINE_STATE_INSTALLED) {
+    TamgaOfflineVerified *verified = NULL;
+    code = tamga_offline_activator_verify_installed(activator, &verified);
+    /* verified carries the licence and machine files; keep it, do not call
+     * verify_installed() per operation. */
+} else {
+    TamgaOfflineRequest *request = NULL;
+    code = tamga_offline_activator_create_request(activator, TAMGA_OFFLINE_ACTIVATE, NULL, &request);
+    /* Show tamga_offline_request_file_bytes(), later import the bundle: */
+    code = tamga_offline_activator_import_bundle(activator, bundle_text, bundle_len, &verified);
+}
+```
+
+- **Recovery from `TAMGA_ERR_STATE_TAMPERED`.** The stored record is sealed with
+  a key derived from the licence key, the account, the product and the machine
+  fingerprint. A damaged or edited record, and one opened with a *different*
+  licence key or fingerprint, fail the same way and cannot be told apart. The
+  one recovery is `tamga_offline_activator_create_request(TAMGA_OFFLINE_ACTIVATE)`:
+  it starts from an empty record. That forgets the rollback mark and every
+  deactivation receipt not yet carried to the page, so offer it deliberately.
+  A bundle the page refuses with the bare `TAMGA_ERR_OFFLINE_BUNDLE_INVALID`
+  has the same ambiguity: a mis-set licence key looks exactly like a damaged
+  bundle, and recovers the same way.
+- **A clock that ran backwards** gives `TAMGA_ERR_CLOCK_ROLLBACK`. The device
+  remembers the latest time it has seen; correct the clock, or import a renewal
+  (`TAMGA_OFFLINE_RENEW`), which resets the mark.
+- **Handing the seat back.** `tamga_offline_activator_create_deactivation_receipt()`
+  removes the bundle, remembers it as revoked and returns a receipt to carry to
+  the page. Receipts survive restarts (`tamga_offline_activator_pending_receipts()`)
+  and are re-made when older than seven days.
+- **Cost.** `verify_installed()` authenticates the record, checks three
+  ML-DSA-87 signatures and decrypts both files: a few milliseconds, depending on
+  the hardware. Call it at start-up and when the clock may have moved far.
+- **Key rotation.** A bundle is imported only against *live* keys, but an
+  installed one is re-checked against every key you ship, so a key retired
+  later does not brick a good install. Add a retired key with
+  `tamga_signing_key_set_add_retired_public_key()`.
+- **State.** The built-in backend is one sealed file in a private directory
+  (`tamga_offline_default_state_dir()`, or `state_dir`; made absolute when the
+  activator is built). Writes are atomic and run under an exclusive lock on a
+  sibling lock file, so two processes cannot lose each other's updates; a file
+  system that cannot lock fails with a clear error instead. The wait is at
+  most ten seconds, after which the call fails with `TAMGA_ERR_STATE_BACKEND`
+  and changes nothing; `tamga_offline_activator_verify_installed()` is one of
+  them about once a minute, because it records the time it trusted, so it fails
+  closed rather than report success it could not record. A clock callback runs
+  under that lock and must not call back into the activator. The directory is
+  created private (0700 on POSIX) but an existing one keeps its owner, mode and
+  access list as they are -- on Windows the profile's inherited ACL -- so point
+  `state_dir` at one only that user can write; the sealed record is
+  authenticated, but anyone who can write the directory can delete or roll it
+  back. The directory itself is synced after a write on a best-effort basis
+  (some file systems refuse it). To keep the record in a keychain or database
+  pass `state_backend`; it must serialise its own load/store pairs.
+- **Residual risks.** Whoever can restore an older copy of the state file can
+  also restore the older high-water mark with it: the rollback check stops a
+  clock set back, not a disk image. A device that was never connected cannot
+  learn of a revocation until a bundle or receipt passes through the page.
 
 ## Testing your integration
 

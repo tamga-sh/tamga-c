@@ -26,6 +26,10 @@
 #include "crypto/ml_dsa.h"
 #include "http/client.h"
 #include "http/response_signature.h"
+#include "offline/bundle.h"
+#include "offline/offline_seed.h"
+#include "offline/request.h"
+#include "offline/state.h"
 #include "support/failing_alloc.h"
 #include "tamga.h"
 #include "tamga_mem.h"
@@ -33,6 +37,7 @@
 #include "util/hw_internal.h"
 #include "util/json.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #define FILE_CAP 32768
@@ -235,9 +240,35 @@ static TamgaErrorCode verify_offline_proof(void) {
  * unperturbed run must return, so a fixture that stops loading is caught
  * here rather than silently turning the whole walk into a no-op.
  */
+static void walk_allocations_budget(const char *label, AllocOp op, TamgaErrorCode expect_ok,
+                                    unsigned long budget);
+
+/* Exactly "1": a stray TAMGA_ALLOC_WALK_EXHAUSTIVE=0 or an empty value must not switch the
+ * slow walk on. */
+static bool walk_is_exhaustive(void) {
+    const char *value = getenv("TAMGA_ALLOC_WALK_EXHAUSTIVE");
+
+    return value != NULL && strcmp(value, "1") == 0;
+}
+
 static void walk_allocations(const char *label, AllocOp op, TamgaErrorCode expect_ok) {
+    walk_allocations_budget(label, op, expect_ok, 0uL);
+}
+
+/* As walk_allocations, but an operation that makes more than `budget` allocations is
+ * sampled: every step-th one, from a phase that moves from walk to walk, so that
+ * between the walks the whole sequence is covered unevenly rather than not at all. The
+ * activator's operations each verify signatures (several milliseconds, three times over)
+ * and make a thousand allocations; failing every one of them costs minutes under a
+ * sanitizer. TAMGA_ALLOC_WALK_EXHAUSTIVE=1 fails every one regardless. A budget of 0
+ * means no sampling. */
+static void walk_allocations_budget(const char *label, AllocOp op, TamgaErrorCode expect_ok,
+                                    unsigned long budget) {
+    static unsigned long phase_counter = 0uL;
     unsigned long total;
     unsigned long n;
+    unsigned long step = 1uL;
+    unsigned long first = 1uL;
 
     tamga_test_alloc_reset();
     if (op() != expect_ok) {
@@ -261,7 +292,11 @@ static void walk_allocations(const char *label, AllocOp op, TamgaErrorCode expec
         return;
     }
 
-    for (n = 1uL; n <= total; n++) {
+    if (budget != 0uL && total > budget && !walk_is_exhaustive()) {
+        step = (total + budget - 1uL) / budget;
+        first = 1uL + (phase_counter++ % step);
+    }
+    for (n = first; n <= total; n += step) {
         TamgaErrorCode status;
 
         tamga_test_alloc_reset();
@@ -1179,6 +1214,665 @@ TT_TEST(hardware_detection_never_falls_to_a_weaker_source_when_an_allocation_fai
     walk_allocations("detect (SMBIOS walker and serial fallback)", hw_detect_smbios, TAMGA_OK);
 }
 
+/* --- offline activation: request, state, bundle and activator ---------------------------
+ *
+ * Setup goes through the library's own allocator, so it runs paused: an injected
+ * failure must land on the call under test, not on the fixture. */
+
+static void alloc_pause(void) {
+    tamga_test_alloc_paused = 1;
+}
+
+static void alloc_resume(void) {
+    tamga_test_alloc_paused = 0;
+}
+
+/* Allocations failed per activator operation unless the walk is made exhaustive. */
+#define WALK_BUDGET 120uL
+
+#define WALK_ACCOUNT "01936f3e-0000-7000-8000-00000000a001"
+#define WALK_PRODUCT "01936f3e-0000-7000-8000-00000000d001"
+#define WALK_LICENCE "01936f3e-0000-7000-8000-00000000b001"
+#define WALK_MACHINE "01936f3e-0000-7000-8000-00000000c001"
+#define WALK_JTI_1 "01936f3e-0000-7000-8000-00000000f001"
+#define WALK_JTI_2 "01936f3e-0000-7000-8000-00000000f002"
+#define WALK_FINGERPRINT "alloc-walk-fingerprint"
+#define WALK_SDK "tamga-c/alloc-walk"
+
+static TamgaErrorCode first_failure(TamgaErrorCode current, TamgaErrorCode next) {
+    return current != TAMGA_OK ? current : next;
+}
+
+static TamgaOfflineMachineInfo walk_machine_info(void) {
+    TamgaOfflineMachineInfo info;
+
+    tamga_offline_machine_info_init(&info);
+    info.name = "build agent";
+    info.hostname = "agent-01";
+    info.platform = "linux";
+    info.has_cores = true;
+    info.cores = 8;
+    info.has_memory = true;
+    info.memory = 16384;
+    info.has_disk = true;
+    info.disk = 512000;
+    return info;
+}
+
+static TamgaOfflineRequestInputs walk_request_inputs(const TamgaOfflineMachineInfo *machine,
+                                                     const char *nonce) {
+    TamgaOfflineRequestInputs in;
+
+    memset(&in, 0, sizeof(in));
+    in.kind = TAMGA_OFFLINE_RENEW;
+    in.account_id = WALK_ACCOUNT;
+    in.product_id = WALK_PRODUCT;
+    in.license_id = WALK_LICENCE;
+    in.machine_id = WALK_MACHINE;
+    in.fingerprint = WALK_FINGERPRINT;
+    in.scheme = "tamga-hw-v1";
+    in.source = "dmi";
+    in.machine = machine;
+    in.nonce = nonce;
+    in.iat = 1764460800;
+    in.sdk = WALK_SDK;
+    return in;
+}
+
+static TamgaErrorCode op_request_encode(void) {
+    TamgaOfflineMachineInfo machine = walk_machine_info();
+    char nonce[TAMGA_OFFLINE_NONCE_LEN + 1u];
+    TamgaOfflineRequestInputs in;
+    TamgaOfflineRequest *request = NULL;
+    TamgaErrorCode code;
+
+    alloc_pause();
+    code = tamga_offline_new_nonce(nonce);
+    alloc_resume();
+    if (code != TAMGA_OK) {
+        return code;
+    }
+    in = walk_request_inputs(&machine, nonce);
+    code = tamga_offline_request_encode(&in, "https://tamga.example/offline", &request);
+    if (code == TAMGA_OK && (request == NULL || tamga_offline_request_text(request) == NULL)) {
+        code = TAMGA_ERR_STATE_BACKEND;
+    }
+    tamga_offline_request_free(request);
+    return code;
+}
+
+static TamgaErrorCode op_request_wrap(void) {
+    TamgaOfflineMachineInfo machine = walk_machine_info();
+    char nonce[TAMGA_OFFLINE_NONCE_LEN + 1u];
+    TamgaOfflineRequestInputs in;
+    TamgaOfflineRequest *source = NULL;
+    TamgaOfflineRequest *wrapped = NULL;
+    TamgaErrorCode code;
+
+    alloc_pause();
+    code = tamga_offline_new_nonce(nonce);
+    in = walk_request_inputs(&machine, nonce);
+    code = first_failure(code, tamga_offline_request_encode(&in, NULL, &source));
+    alloc_resume();
+    if (code != TAMGA_OK) {
+        tamga_offline_request_free(source);
+        return code;
+    }
+    code = tamga_offline_request_wrap(TAMGA_OFFLINE_RENEW, tamga_offline_request_text(source),
+                                      nonce, WALK_ACCOUNT, WALK_FINGERPRINT,
+                                      "https://tamga.example/offline", &wrapped);
+    tamga_offline_request_free(wrapped);
+    alloc_pause();
+    tamga_offline_request_free(source);
+    alloc_resume();
+    return code;
+}
+
+/* A record that uses every member the encoding has. */
+static bool walk_fill_state(TamgaOfflineState *state) {
+    char nonce[TAMGA_OFFLINE_NONCE_LEN + 1u];
+    TamgaOfflinePending pending;
+    TamgaOfflineStoredReceipt receipt;
+    TamgaOfflineInstalled installed;
+    size_t i;
+
+    if (tamga_offline_new_nonce(nonce) != TAMGA_OK) {
+        return false;
+    }
+    memset(&pending, 0, sizeof(pending));
+    pending.kind = TAMGA_OFFLINE_RENEW;
+    memcpy(pending.nonce, nonce, sizeof(nonce));
+    memset(pending.digest, 'a', TAMGA_OFFLINE_DIGEST_LEN);
+    pending.created = 1764460800;
+    pending.has_license_id = true;
+    memcpy(pending.license_id, WALK_LICENCE, sizeof(WALK_LICENCE));
+    pending.has_machine_id = true;
+    memcpy(pending.machine_id, WALK_MACHINE, sizeof(WALK_MACHINE));
+    if (!tamga_offline_state_set_pending(state, &pending, "tor1.pending-request-text")) {
+        return false;
+    }
+    for (i = 0u; i < 2u; i++) {
+        memset(&receipt, 0, sizeof(receipt));
+        memcpy(receipt.jti, i == 0u ? WALK_JTI_1 : WALK_JTI_2, sizeof(WALK_JTI_1));
+        memcpy(receipt.nonce, nonce, sizeof(nonce));
+        memset(receipt.digest, 'b', TAMGA_OFFLINE_DIGEST_LEN);
+        receipt.created = 1764460800 + (int64_t)i;
+        memcpy(receipt.license_id, WALK_LICENCE, sizeof(WALK_LICENCE));
+        memcpy(receipt.machine_id, WALK_MACHINE, sizeof(WALK_MACHINE));
+        if (!tamga_offline_state_add_receipt(state, &receipt, "tor1.receipt-request-text")) {
+            return false;
+        }
+    }
+    memset(&installed, 0, sizeof(installed));
+    memcpy(installed.jti, WALK_JTI_1, sizeof(WALK_JTI_1));
+    installed.iat = 1764460800;
+    installed.has_exp = true;
+    installed.exp = 1764460800 + 3600;
+    memcpy(installed.license_id, WALK_LICENCE, sizeof(WALK_LICENCE));
+    memcpy(installed.machine_id, WALK_MACHINE, sizeof(WALK_MACHINE));
+    if (!tamga_offline_state_set_installed(state, &installed, "-----BEGIN-----", 15u)) {
+        return false;
+    }
+    tamga_offline_state_tombstone(state, WALK_JTI_2);
+    state->high_water = 1764460900;
+    state->writes = 7u;
+    return true;
+}
+
+static TamgaErrorCode op_state_encode(void) {
+    TamgaOfflineState state;
+    char *json = NULL;
+    size_t json_len = 0u;
+    TamgaErrorCode code;
+
+    tamga_offline_state_init(&state);
+    alloc_pause();
+    code = walk_fill_state(&state) ? TAMGA_OK : TAMGA_ERR_STATE_BACKEND;
+    alloc_resume();
+    if (code == TAMGA_OK) {
+        code = tamga_offline_state_encode(&state, &json, &json_len);
+    }
+    tamga_secure_free(json, json_len);
+    tamga_offline_state_clear(&state);
+    return code;
+}
+
+static TamgaErrorCode op_state_decode(void) {
+    TamgaOfflineState state;
+    TamgaOfflineState decoded;
+    char *json = NULL;
+    size_t json_len = 0u;
+    TamgaErrorCode code;
+
+    tamga_offline_state_init(&state);
+    tamga_offline_state_init(&decoded);
+    alloc_pause();
+    code = walk_fill_state(&state) ? TAMGA_OK : TAMGA_ERR_STATE_BACKEND;
+    code = first_failure(code, tamga_offline_state_encode(&state, &json, &json_len));
+    alloc_resume();
+    if (code == TAMGA_OK) {
+        code = tamga_offline_state_decode(json, json_len, &decoded);
+    }
+    tamga_secure_free(json, json_len);
+    tamga_offline_state_clear(&state);
+    tamga_offline_state_clear(&decoded);
+    return code;
+}
+
+static TamgaErrorCode op_state_seal(void) {
+    TamgaOfflineState state;
+    TamgaOfflineSealer sealer;
+    unsigned char *sealed = NULL;
+    size_t sealed_len = 0u;
+    TamgaErrorCode code;
+
+    tamga_offline_state_init(&state);
+    alloc_pause();
+    code = walk_fill_state(&state) ? TAMGA_OK : TAMGA_ERR_STATE_BACKEND;
+    code = first_failure(code, tamga_offline_sealer_init(&sealer, "key", WALK_ACCOUNT, WALK_PRODUCT,
+                                                         WALK_FINGERPRINT));
+    alloc_resume();
+    if (code == TAMGA_OK) {
+        code = tamga_offline_seal(&sealer, &state, &sealed, &sealed_len);
+    }
+    tamga_secure_free(sealed, sealed_len);
+    tamga_offline_sealer_wipe(&sealer);
+    tamga_offline_state_clear(&state);
+    return code;
+}
+
+static TamgaErrorCode op_state_unseal(void) {
+    TamgaOfflineState state;
+    TamgaOfflineState opened;
+    TamgaOfflineSealer sealer;
+    unsigned char *sealed = NULL;
+    size_t sealed_len = 0u;
+    TamgaErrorCode code;
+
+    tamga_offline_state_init(&state);
+    tamga_offline_state_init(&opened);
+    alloc_pause();
+    code = walk_fill_state(&state) ? TAMGA_OK : TAMGA_ERR_STATE_BACKEND;
+    code = first_failure(code, tamga_offline_sealer_init(&sealer, "key", WALK_ACCOUNT, WALK_PRODUCT,
+                                                         WALK_FINGERPRINT));
+    code = first_failure(code, tamga_offline_seal(&sealer, &state, &sealed, &sealed_len));
+    alloc_resume();
+    if (code == TAMGA_OK) {
+        code = tamga_offline_unseal(&sealer, sealed, sealed_len, &opened);
+    }
+    tamga_secure_free(sealed, sealed_len);
+    tamga_offline_sealer_wipe(&sealer);
+    tamga_offline_state_clear(&state);
+    tamga_offline_state_clear(&opened);
+    return code;
+}
+
+/* The first bundle in the shared vectors that installs, with what its activator
+ * needs. The document lives for the whole run and is not part of any walk. */
+typedef struct WalkVector {
+    TamgaJson *doc;
+    const TamgaJson *keys;
+    const char *bundle;
+    OtIdentity id;
+    const char *nonce;
+    const char *digest;
+    int64_t iat;
+} WalkVector;
+
+static WalkVector g_vector;
+
+static bool walk_vector_load(void) {
+    const TamgaJson *cases;
+    size_t i;
+
+    g_vector.doc = ot_load_json("offline/offline-bundle-v1.json");
+    if (g_vector.doc == NULL) {
+        return false;
+    }
+    cases = tamga_json_object_get(g_vector.doc, "cases");
+    for (i = 0u; i < tamga_json_array_len(cases); i++) {
+        const TamgaJson *c = tamga_json_array_at(cases, i);
+        const TamgaJson *payload = tamga_json_object_get(c, "payload");
+        const TamgaJson *attrs =
+            tamga_json_object_get(tamga_json_object_get(payload, "data"), "attributes");
+
+        if (strcmp(ot_str(c, "expect"), "ok") != 0 ||
+            strcmp(ot_str(attrs, "kind"), "activate") != 0) {
+            continue;
+        }
+        g_vector.keys = tamga_json_object_get(c, "trusted_keys");
+        g_vector.bundle = ot_str(c, "bundle");
+        g_vector.id.license_key = ot_str(g_vector.doc, "licence_key");
+        g_vector.id.fingerprint = ot_str(g_vector.doc, "fingerprint");
+        g_vector.id.account_id = ot_str(attrs, "account_id");
+        g_vector.id.product_id = ot_str(attrs, "product_id");
+        g_vector.nonce = ot_str(attrs, "request_nonce");
+        g_vector.digest = ot_str(attrs, "request_digest");
+        return tamga_json_as_int(
+            tamga_json_object_get(tamga_json_object_get(payload, "meta"), "iat"), &g_vector.iat);
+    }
+    return false;
+}
+
+/* The activator the walks use: a memory backend whose own allocations are not the
+ * subject (a real backend's failures are its own to report). */
+typedef struct WalkActivator {
+    OtMem mem;
+    TamgaOfflineStateBackend backend;
+    TamgaSigningKeySet *keys;
+    TamgaOfflineActivator *act;
+    int64_t now;
+} WalkActivator;
+
+static WalkActivator g_walk;
+
+static TamgaOfflineStateStatus walk_load(void *user, TamgaOfflineStateResult *result) {
+    TamgaOfflineStateStatus status;
+
+    alloc_pause();
+    status = ot_mem_load(user, result);
+    alloc_resume();
+    return status;
+}
+
+static int64_t walk_clock(void *user) {
+    return *(const int64_t *)user;
+}
+
+/* Builds an activator over a fresh memory record; with `pending` the vector's
+ * request is already waiting, with `import` its bundle is installed as well. */
+static TamgaErrorCode walk_open(bool pending, bool import) {
+    TamgaOfflineConfig cfg;
+    TamgaOfflineVerified *verified = NULL;
+    TamgaErrorCode code;
+    size_t i;
+
+    memset(&g_walk, 0, sizeof(g_walk));
+    ot_mem_backend(&g_walk.mem, &g_walk.backend);
+    g_walk.backend.load = walk_load;
+    code = tamga_signing_key_set_new(&g_walk.keys);
+    for (i = 0u; code == TAMGA_OK && i < tamga_json_array_len(g_vector.keys); i++) {
+        code = tamga_signing_key_set_add_public_key(
+            g_walk.keys, tamga_json_as_string(tamga_json_array_at(g_vector.keys, i), NULL));
+    }
+    if (code != TAMGA_OK) {
+        return code;
+    }
+    g_walk.now = g_vector.iat + 100;
+    tamga_offline_config_init(&cfg);
+    cfg.license_key = g_vector.id.license_key;
+    cfg.fingerprint = g_vector.id.fingerprint;
+    cfg.account_id = g_vector.id.account_id;
+    cfg.product_id = g_vector.id.product_id;
+    cfg.trusted_keys = g_walk.keys;
+    cfg.state_backend = &g_walk.backend;
+    cfg.clock = walk_clock;
+    cfg.clock_user_data = &g_walk.now;
+    if (pending || import) {
+        OtPendingSeed seed;
+
+        memset(&seed, 0, sizeof(seed));
+        seed.kind = TAMGA_OFFLINE_ACTIVATE;
+        seed.nonce = g_vector.nonce;
+        seed.digest = g_vector.digest;
+        seed.created = g_vector.iat - 10;
+        if (!ot_seed_pending(&g_walk.mem, &g_vector.id, &seed)) {
+            return TAMGA_ERR_STATE_BACKEND;
+        }
+    }
+    code = tamga_offline_activator_new(&cfg, &g_walk.act);
+    if (code == TAMGA_OK && import) {
+        code = tamga_offline_activator_import_bundle(g_walk.act, g_vector.bundle,
+                                                     strlen(g_vector.bundle), &verified);
+        tamga_offline_verified_free(verified);
+    }
+    return code;
+}
+
+static void walk_close(void) {
+    tamga_offline_activator_free(g_walk.act);
+    tamga_signing_key_set_free(g_walk.keys);
+    ot_mem_free(&g_walk.mem);
+    memset(&g_walk, 0, sizeof(g_walk));
+}
+
+static TamgaErrorCode op_bundle_open(void) {
+    TamgaSigningKeySet *keys = NULL;
+    TamgaOfflineBundle *bundle = NULL;
+    TamgaErrorCode code;
+    size_t i;
+
+    alloc_pause();
+    code = tamga_signing_key_set_new(&keys);
+    for (i = 0u; code == TAMGA_OK && i < tamga_json_array_len(g_vector.keys); i++) {
+        code = tamga_signing_key_set_add_public_key(
+            keys, tamga_json_as_string(tamga_json_array_at(g_vector.keys, i), NULL));
+    }
+    alloc_resume();
+    if (code == TAMGA_OK) {
+        code = tamga_offline_bundle_open(g_vector.bundle, strlen(g_vector.bundle), keys,
+                                         TAMGA_OFFLINE_KEYS_IMPORT, &bundle);
+    }
+    tamga_offline_bundle_free(bundle);
+    tamga_signing_key_set_free(keys);
+    return code;
+}
+
+static TamgaErrorCode op_activator_new(void) {
+    TamgaErrorCode code;
+
+    alloc_pause();
+    code = walk_open(false, false);
+    walk_close();
+    alloc_resume();
+    /* walk_open already built the activator once with injection off; the walk wants
+     * the construction itself under injection, so build it again here. */
+    {
+        TamgaOfflineConfig cfg;
+        TamgaOfflineActivator *act = NULL;
+        TamgaSigningKeySet *keys = NULL;
+        OtMem mem;
+        TamgaOfflineStateBackend backend;
+        int64_t now = g_vector.iat + 100;
+        size_t i;
+
+        memset(&mem, 0, sizeof(mem));
+        ot_mem_backend(&mem, &backend);
+        alloc_pause();
+        code = first_failure(code, tamga_signing_key_set_new(&keys));
+        for (i = 0u; code == TAMGA_OK && i < tamga_json_array_len(g_vector.keys); i++) {
+            code = tamga_signing_key_set_add_public_key(
+                keys, tamga_json_as_string(tamga_json_array_at(g_vector.keys, i), NULL));
+        }
+        alloc_resume();
+        tamga_offline_config_init(&cfg);
+        cfg.license_key = g_vector.id.license_key;
+        cfg.fingerprint = g_vector.id.fingerprint;
+        cfg.account_id = g_vector.id.account_id;
+        cfg.product_id = g_vector.id.product_id;
+        cfg.trusted_keys = keys;
+        cfg.state_backend = &backend;
+        cfg.clock = walk_clock;
+        cfg.clock_user_data = &now;
+        cfg.page_base_url = "https://tamga.example/offline";
+        if (code == TAMGA_OK) {
+            code = tamga_offline_activator_new(&cfg, &act);
+        }
+        tamga_offline_activator_free(act);
+        tamga_signing_key_set_free(keys);
+        ot_mem_free(&mem);
+    }
+    return code;
+}
+
+/* Runs `call` on an activator prepared under pause, then tears it down. */
+typedef TamgaErrorCode (*ActivatorCall)(TamgaOfflineActivator *act);
+
+static TamgaErrorCode with_activator(bool pending, bool import, ActivatorCall prepare,
+                                     ActivatorCall call) {
+    TamgaErrorCode code;
+
+    alloc_pause();
+    code = walk_open(pending, import);
+    if (code == TAMGA_OK && prepare != NULL) {
+        code = prepare(g_walk.act);
+    }
+    alloc_resume();
+    if (code == TAMGA_OK) {
+        code = call(g_walk.act);
+    }
+    alloc_pause();
+    walk_close();
+    alloc_resume();
+    return code;
+}
+
+static TamgaErrorCode call_import(TamgaOfflineActivator *act) {
+    TamgaOfflineVerified *verified = NULL;
+    TamgaErrorCode code = tamga_offline_activator_import_bundle(act, g_vector.bundle,
+                                                                strlen(g_vector.bundle), &verified);
+
+    if (code == TAMGA_OK && verified == NULL) {
+        code = TAMGA_ERR_STATE_BACKEND;
+    }
+    tamga_offline_verified_free(verified);
+    return code;
+}
+
+static TamgaErrorCode call_verify(TamgaOfflineActivator *act) {
+    TamgaOfflineVerified *verified = NULL;
+    TamgaErrorCode code = tamga_offline_activator_verify_installed(act, &verified);
+
+    if (code == TAMGA_OK && verified == NULL) {
+        code = TAMGA_ERR_STATE_BACKEND;
+    }
+    tamga_offline_verified_free(verified);
+    return code;
+}
+
+static TamgaErrorCode call_activate_request(TamgaOfflineActivator *act) {
+    TamgaOfflineMachineInfo machine = walk_machine_info();
+    TamgaOfflineRequest *request = NULL;
+    TamgaErrorCode code =
+        tamga_offline_activator_create_request(act, TAMGA_OFFLINE_ACTIVATE, &machine, &request);
+
+    tamga_offline_request_free(request);
+    return code;
+}
+
+static TamgaErrorCode call_renew_request(TamgaOfflineActivator *act) {
+    TamgaOfflineRequest *request = NULL;
+    TamgaErrorCode code =
+        tamga_offline_activator_create_request(act, TAMGA_OFFLINE_RENEW, NULL, &request);
+
+    tamga_offline_request_free(request);
+    return code;
+}
+
+static TamgaErrorCode call_pending_request(TamgaOfflineActivator *act) {
+    TamgaOfflineRequest *request = NULL;
+    TamgaErrorCode code = tamga_offline_activator_pending_request(act, &request);
+
+    tamga_offline_request_free(request);
+    return code;
+}
+
+static TamgaErrorCode call_deactivate(TamgaOfflineActivator *act) {
+    TamgaOfflineReceipt *receipt = NULL;
+    TamgaErrorCode code = tamga_offline_activator_create_deactivation_receipt(act, &receipt);
+
+    tamga_offline_receipt_free(receipt);
+    return code;
+}
+
+static TamgaErrorCode prepare_receipt(TamgaOfflineActivator *act) {
+    return call_deactivate(act);
+}
+
+static TamgaErrorCode prepare_stale_receipt(TamgaOfflineActivator *act) {
+    TamgaErrorCode code = call_deactivate(act);
+
+    g_walk.now += 8 * 24 * 60 * 60; /* past the seven-day re-mint */
+    return code;
+}
+
+static TamgaErrorCode call_receipts(TamgaOfflineActivator *act) {
+    TamgaOfflineReceiptList *list = NULL;
+    TamgaErrorCode code = tamga_offline_activator_pending_receipts(act, &list);
+
+    if (code == TAMGA_OK && tamga_offline_receipt_list_count(list) != 1u) {
+        code = TAMGA_ERR_STATE_BACKEND;
+    }
+    tamga_offline_receipt_list_free(list);
+    return code;
+}
+
+static TamgaErrorCode call_clear_receipt(TamgaOfflineActivator *act) {
+    TamgaOfflineReceiptList *list = NULL;
+    TamgaErrorCode code;
+    char jti[64];
+
+    alloc_pause();
+    code = tamga_offline_activator_pending_receipts(act, &list);
+    if (code == TAMGA_OK && tamga_offline_receipt_list_count(list) == 1u) {
+        (void)snprintf(jti, sizeof(jti), "%s",
+                       tamga_offline_receipt_jti(tamga_offline_receipt_list_at(list, 0u)));
+    } else {
+        code = first_failure(code, TAMGA_ERR_STATE_BACKEND);
+    }
+    tamga_offline_receipt_list_free(list);
+    alloc_resume();
+    if (code != TAMGA_OK) {
+        return code;
+    }
+    return tamga_offline_activator_clear_deactivation_receipt(act, jti);
+}
+
+static TamgaErrorCode call_status(TamgaOfflineActivator *act) {
+    TamgaOfflineStatus status = {sizeof(TamgaOfflineStatus),
+                                 TAMGA_OFFLINE_STATE_NONE,
+                                 TAMGA_OFFLINE_ACTIVATE,
+                                 false,
+                                 0,
+                                 false};
+    int64_t trusted = 0;
+    TamgaErrorCode code = tamga_offline_activator_status(act, &status);
+
+    return first_failure(code, tamga_offline_activator_trusted_now(act, &trusted));
+}
+
+static TamgaErrorCode op_import(void) {
+    return with_activator(true, false, NULL, call_import);
+}
+
+static TamgaErrorCode op_verify(void) {
+    return with_activator(false, true, NULL, call_verify);
+}
+
+static TamgaErrorCode op_activate_request(void) {
+    return with_activator(false, false, NULL, call_activate_request);
+}
+
+static TamgaErrorCode op_renew_request(void) {
+    return with_activator(false, true, NULL, call_renew_request);
+}
+
+static TamgaErrorCode op_pending_request(void) {
+    return with_activator(false, false, call_activate_request, call_pending_request);
+}
+
+static TamgaErrorCode op_deactivate(void) {
+    return with_activator(false, true, NULL, call_deactivate);
+}
+
+static TamgaErrorCode op_receipts(void) {
+    return with_activator(false, true, prepare_receipt, call_receipts);
+}
+
+static TamgaErrorCode op_receipts_remint(void) {
+    return with_activator(false, true, prepare_stale_receipt, call_receipts);
+}
+
+static TamgaErrorCode op_clear_receipt(void) {
+    return with_activator(false, true, prepare_receipt, call_clear_receipt);
+}
+
+static TamgaErrorCode op_status(void) {
+    return with_activator(false, true, NULL, call_status);
+}
+
+TT_TEST(offline_requests_survive_every_allocation_failure) {
+    walk_allocations("tamga_offline_request_encode", op_request_encode, TAMGA_OK);
+    walk_allocations("tamga_offline_request_wrap", op_request_wrap, TAMGA_OK);
+}
+
+TT_TEST(offline_state_survives_every_allocation_failure) {
+    walk_allocations("tamga_offline_state_encode", op_state_encode, TAMGA_OK);
+    walk_allocations("tamga_offline_state_decode", op_state_decode, TAMGA_OK);
+    walk_allocations("tamga_offline_seal", op_state_seal, TAMGA_OK);
+    walk_allocations("tamga_offline_unseal", op_state_unseal, TAMGA_OK);
+}
+
+TT_TEST(offline_bundle_open_survives_every_allocation_failure) {
+    walk_allocations("tamga_offline_bundle_open", op_bundle_open, TAMGA_OK);
+}
+
+TT_TEST(offline_activator_survives_every_allocation_failure) {
+    walk_allocations_budget("tamga_offline_activator_new", op_activator_new, TAMGA_OK, WALK_BUDGET);
+    walk_allocations_budget("import_bundle", op_import, TAMGA_OK, WALK_BUDGET);
+    walk_allocations_budget("verify_installed", op_verify, TAMGA_OK, WALK_BUDGET);
+    walk_allocations_budget("create_request (activate)", op_activate_request, TAMGA_OK,
+                            WALK_BUDGET);
+    walk_allocations_budget("create_request (renew)", op_renew_request, TAMGA_OK, WALK_BUDGET);
+    walk_allocations_budget("pending_request", op_pending_request, TAMGA_OK, WALK_BUDGET);
+    walk_allocations_budget("create_deactivation_receipt", op_deactivate, TAMGA_OK, WALK_BUDGET);
+    walk_allocations_budget("pending_receipts", op_receipts, TAMGA_OK, WALK_BUDGET);
+    walk_allocations_budget("pending_receipts (re-mint)", op_receipts_remint, TAMGA_OK,
+                            WALK_BUDGET);
+    walk_allocations_budget("clear_deactivation_receipt", op_clear_receipt, TAMGA_OK, WALK_BUDGET);
+    walk_allocations_budget("status and trusted_now", op_status, TAMGA_OK, WALK_BUDGET);
+}
+
 int main(void) {
     if (!load_hardening_keys()) {
         (void)fprintf(stderr, "could not read the hardening keys\n");
@@ -1195,5 +1889,14 @@ int main(void) {
     TT_RUN(request_builders_survive_every_allocation_failure);
     TT_RUN(the_added_endpoints_survive_every_allocation_failure);
     TT_RUN(hardware_detection_never_falls_to_a_weaker_source_when_an_allocation_fails);
+    if (!walk_vector_load()) {
+        (void)fprintf(stderr, "could not load the offline bundle vectors\n");
+        return 1;
+    }
+    TT_RUN(offline_requests_survive_every_allocation_failure);
+    TT_RUN(offline_state_survives_every_allocation_failure);
+    TT_RUN(offline_bundle_open_survives_every_allocation_failure);
+    TT_RUN(offline_activator_survives_every_allocation_failure);
+    tamga_json_free(g_vector.doc);
     return TT_SUMMARY();
 }

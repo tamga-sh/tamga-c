@@ -167,6 +167,19 @@ TamgaErrorCode tamga_signing_key_set_add_public_key(struct TamgaSigningKeySet *s
     return tamga_key_set_add_public_key(set, public_key);
 }
 
+TamgaErrorCode tamga_signing_key_set_add_retired_public_key(struct TamgaSigningKeySet *set,
+                                                            const char *public_key) {
+    tamga_error_clear();
+
+    if (set == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "set must not be null");
+    }
+    if (public_key == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "public_key must not be null");
+    }
+    return tamga_key_set_add_retired_public_key(set, public_key);
+}
+
 TamgaErrorCode tamga_signing_key_set_add_json(struct TamgaSigningKeySet *set, const char *json,
                                               uintptr_t json_len, uintptr_t *out_added,
                                               uintptr_t *out_skipped, uintptr_t *out_mismatched) {

@@ -18,6 +18,7 @@ set(TAMGA_SOURCES
     src/util/uuid.c
     src/util/rfc3339.c
     src/util/numeric.c
+    src/util/random.c
     src/util/json.c
     src/util/json_parse.c
     src/util/json_write.c
@@ -57,6 +58,15 @@ set(TAMGA_SOURCES
     src/checkout/machine_file.c
     src/proof.c
 
+    # --- offline activation (module 21) --------------------------------
+    src/offline/request.c
+    src/offline/bundle.c
+    src/offline/state.c
+    src/offline/backend.c
+    src/offline/activator.c
+    src/offline/activator_results.c
+    src/offline/activator_flow.c
+
     # --- HTTP (transport-agnostic; backends are added by CMake) ----------
     src/http/transport.c
     src/http/client.c
@@ -77,6 +87,14 @@ if(TAMGA_HARDWARE_FINGERPRINT)
     elseif(TAMGA_HW_MACOS)
         list(APPEND TAMGA_SOURCES src/util/hw_macos.c)
     endif()
+endif()
+
+# The state file's platform half: whole-file implementations selected here, like
+# the hardware readers below.
+if(WIN32)
+    list(APPEND TAMGA_SOURCES src/offline/file_backend_windows.c)
+else()
+    list(APPEND TAMGA_SOURCES src/offline/file_backend_posix.c)
 endif()
 
 list(TRANSFORM TAMGA_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")

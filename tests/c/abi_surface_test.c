@@ -86,6 +86,24 @@ _Static_assert(TAMGA_ERR_HW_INVALID_OPTIONS == 62, "appended ABI value changed")
 _Static_assert(TAMGA_ERR_HW_RESERVED_METADATA_KEY == 63, "appended ABI value changed");
 
 /*
+ * The offline-activation block, appended in 1.9.0 after the hardware block.
+ * Both ends pinned, for the same reason every block above pins its ends.
+ */
+_Static_assert(TAMGA_ERR_OFFLINE_BUNDLE_INVALID == 64, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_OFFLINE_NO_PENDING_REQUEST == 65, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_OFFLINE_NONCE_MISMATCH == 66, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_OFFLINE_BUNDLE_OUTDATED == 67, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_OFFLINE_BUNDLE_REVOKED == 68, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_OFFLINE_ALREADY_INSTALLED == 69, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_OFFLINE_RECEIPT_LIMIT == 70, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_CLOCK_ROLLBACK == 71, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_STATE_TAMPERED == 72, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_STATE_MISSING == 73, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_STATE_BACKEND == 74, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_OFFLINE_REQUEST_INVALID == 75, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_OFFLINE_CONFIG_INVALID == 76, "appended ABI value changed");
+
+/*
  * The source, strength and reason numbers are wire-adjacent: the labels are the
  * contract, but a binary compiled against an older header passes these numbers
  * across the ABI.
@@ -225,6 +243,50 @@ int main(void) {
         /* Appended in 1.8.0: the ML-DSA-87 offline proof. */
         (AnyFn)tamga_proof_options_init,
         (AnyFn)tamga_offline_proof_v3_verify,
+        /* Appended with offline activation (module 21). */
+        (AnyFn)tamga_offline_activator_clear_deactivation_receipt,
+        (AnyFn)tamga_offline_activator_create_deactivation_receipt,
+        (AnyFn)tamga_offline_activator_create_request,
+        (AnyFn)tamga_offline_activator_discard_pending,
+        (AnyFn)tamga_offline_activator_free,
+        (AnyFn)tamga_offline_activator_import_bundle,
+        (AnyFn)tamga_offline_activator_new,
+        (AnyFn)tamga_offline_activator_pending_receipts,
+        (AnyFn)tamga_offline_activator_pending_request,
+        (AnyFn)tamga_offline_activator_status,
+        (AnyFn)tamga_offline_activator_trusted_now,
+        (AnyFn)tamga_offline_activator_verify_installed,
+        (AnyFn)tamga_offline_config_init,
+        (AnyFn)tamga_offline_default_state_dir,
+        (AnyFn)tamga_offline_machine_info_init,
+        (AnyFn)tamga_offline_receipt_created_at,
+        (AnyFn)tamga_offline_receipt_free,
+        (AnyFn)tamga_offline_receipt_jti,
+        (AnyFn)tamga_offline_receipt_list_at,
+        (AnyFn)tamga_offline_receipt_list_count,
+        (AnyFn)tamga_offline_receipt_list_free,
+        (AnyFn)tamga_offline_receipt_request,
+        (AnyFn)tamga_offline_request_digest,
+        (AnyFn)tamga_offline_request_file_bytes,
+        (AnyFn)tamga_offline_request_file_name,
+        (AnyFn)tamga_offline_request_free,
+        (AnyFn)tamga_offline_request_kind,
+        (AnyFn)tamga_offline_request_nonce,
+        (AnyFn)tamga_offline_request_text,
+        (AnyFn)tamga_offline_request_url,
+        (AnyFn)tamga_offline_state_backend_init,
+        (AnyFn)tamga_offline_state_result_set_bytes,
+        (AnyFn)tamga_offline_state_result_set_message,
+        (AnyFn)tamga_offline_verified_expires_at,
+        (AnyFn)tamga_offline_verified_free,
+        (AnyFn)tamga_offline_verified_issued_at,
+        (AnyFn)tamga_offline_verified_jti,
+        (AnyFn)tamga_offline_verified_kid,
+        (AnyFn)tamga_offline_verified_kind,
+        (AnyFn)tamga_offline_verified_license,
+        (AnyFn)tamga_offline_verified_machine,
+        (AnyFn)tamga_offline_verified_trusted_now,
+        (AnyFn)tamga_signing_key_set_add_retired_public_key,
     };
     size_t i;
     int failures = 0;

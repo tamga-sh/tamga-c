@@ -1,0 +1,33 @@
+name: Exhaustive allocation walk
+
+# The pull-request jobs sample the offline activator's allocation walks, because failing
+# every allocation of an operation that verifies signatures takes tens of minutes under a
+# sanitizer. This job fails every one. It runs nightly and on demand, not on a pull request.
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  exhaustive-walk:
+    name: exhaustive allocation walk
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
+      - name: Configure
+        run: >
+          cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug
+          -DTAMGA_C_ENABLE_ASAN=ON -DTAMGA_WARNINGS_AS_ERRORS=ON
+          -DTAMGA_ENABLE_TEST_SIGNER=ON
+      - name: Build
+        run: cmake --build build-asan
+      - name: Walk every allocation
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+          TAMGA_ALLOC_WALK_EXHAUSTIVE: "1"
+        run: ctest --test-dir build-asan -R alloc_failure --output-on-failure --timeout 3300

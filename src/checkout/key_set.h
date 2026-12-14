@@ -61,6 +61,11 @@ void tamga_key_set_destroy(TamgaSigningKeySet *set);
 TAMGA_NODISCARD TamgaErrorCode tamga_key_set_add_public_key(TamgaSigningKeySet *set,
                                                             const char *public_key);
 
+/* As above, for a key the account has rotated away from: it vouches for what it
+ * signed before (a bundle already installed) but not for anything new. */
+TAMGA_NODISCARD TamgaErrorCode tamga_key_set_add_retired_public_key(TamgaSigningKeySet *set,
+                                                                    const char *public_key);
+
 /**
  * Adds every usable key in a `GET /signing-keys` document.
  *
@@ -133,6 +138,17 @@ size_t tamga_key_set_count(const TamgaSigningKeySet *set);
  * the format the caller asked to verify -- never anything the file declares.
  */
 TAMGA_NODISCARD TamgaErrorCode tamga_key_set_verify(
+    const TamgaSigningKeySet *set, TamgaSigningContext context, const unsigned char *message,
+    size_t message_len, const unsigned char *signature, size_t signature_len, const char *what);
+
+/**
+ * As tamga_key_set_verify(), trying only the live keys (see
+ * tamga_key_set_add_json()): a signature by a retired key is refused exactly
+ * like a forgery. For a bundle being imported, which a retired key can no
+ * longer have just issued; an installed bundle is checked against every key
+ * with tamga_key_set_verify(), so a rotation cannot brick it.
+ */
+TAMGA_NODISCARD TamgaErrorCode tamga_key_set_verify_live(
     const TamgaSigningKeySet *set, TamgaSigningContext context, const unsigned char *message,
     size_t message_len, const unsigned char *signature, size_t signature_len, const char *what);
 

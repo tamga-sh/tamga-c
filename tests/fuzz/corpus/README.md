@@ -72,3 +72,11 @@ choosing the parser (`fuzz_hw_parsers` reads it): `udev_*` from `linux-udev.json
 `descriptor_*` and `extents_*` from `windows-buffers.json`, `norm_*` from
 `normalise.json` (every kind, all five normalisers run on each), `uuidbytes_*`
 (two version bytes, then the 16 UUID bytes), and a few registry GUIDs as UTF-16.
+
+**Behind the signature and the tag.** `offline_bundle_payload/` holds the payloads of the
+shared bundle vectors (`fixtures/offline/offline-bundle-v1.json`) as bare JSON, and
+`offline_state_plain/` holds plaintext state records as the encoder writes them. Their
+harnesses (`fuzz_offline_bundle_payload`, `fuzz_offline_state_plain`) read them without the
+ML-DSA signature or the AES-GCM tag in front, through an entry point that exists only in the
+fuzz library (`TAMGA_FUZZ_ENTRY`), because the sealed and signed harnesses cannot get hostile
+JSON past those checks.

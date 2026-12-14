@@ -35,12 +35,14 @@
 /* 16 lower-case hex characters plus the terminator. */
 #define TAMGA_ML_DSA_KEY_ID_SIZE 17u
 
-/** The four signed formats, each with its own context string. */
+/** The signed formats, each with its own context string. */
 typedef enum TamgaSigningContext {
     TAMGA_SIGNING_CONTEXT_LICENSE_FILE = 0,
     TAMGA_SIGNING_CONTEXT_MACHINE_FILE,
     TAMGA_SIGNING_CONTEXT_OFFLINE_PROOF,
-    TAMGA_SIGNING_CONTEXT_VALIDATION_RESPONSE
+    TAMGA_SIGNING_CONTEXT_VALIDATION_RESPONSE,
+    /* module 21: the offline activation bundle (`.tamga`) */
+    TAMGA_SIGNING_CONTEXT_OFFLINE_BUNDLE
 } TamgaSigningContext;
 
 /**

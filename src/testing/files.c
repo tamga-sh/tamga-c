@@ -122,6 +122,12 @@ TamgaErrorCode tamga_testing_machine_file_plain(const TamgaTestingKey *key,
                                     payload_json, out_pem);
 }
 
+TamgaErrorCode tamga_testing_offline_bundle(const TamgaTestingKey *key, const char *payload_json,
+                                            char **out_pem) {
+    return tamga_testing_plain_file(key, TAMGA_TESTING_CONTEXT_OFFLINE_BUNDLE,
+                                    "TAMGA OFFLINE BUNDLE", payload_json, out_pem);
+}
+
 /* --- encrypted ----------------------------------------------------------------- */
 
 /* The licence file's `enc`: ONE base64 blob of nonce || ciphertext || tag. */

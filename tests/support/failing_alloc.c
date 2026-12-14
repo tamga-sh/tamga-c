@@ -28,8 +28,12 @@
 unsigned long tamga_test_alloc_calls = 0uL;
 unsigned long tamga_test_alloc_fail_at = 0uL;
 unsigned long tamga_test_alloc_live = 0uL;
+int tamga_test_alloc_paused = 0;
 
 static void *tamga_test_alloc_note(void) {
+    if (tamga_test_alloc_paused != 0) {
+        return (void *)1;
+    }
     tamga_test_alloc_calls++;
     if (tamga_test_alloc_fail_at != 0uL && tamga_test_alloc_calls == tamga_test_alloc_fail_at) {
         return NULL;
@@ -86,6 +90,7 @@ void tamga_test_alloc_reset(void) {
     tamga_test_alloc_calls = 0uL;
     tamga_test_alloc_fail_at = 0uL;
     tamga_test_alloc_live = 0uL;
+    tamga_test_alloc_paused = 0;
 }
 
 #define malloc(size) tamga_test_malloc(size)
