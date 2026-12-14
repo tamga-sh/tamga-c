@@ -1,6 +1,5 @@
 #include "http/response_signature.h"
 
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -12,36 +11,8 @@
 #include "util/base64.h"
 #include "util/buf.h"
 #include "util/json.h"
+#include "util/random.h"
 #include "util/rfc3339.h"
-
-#if defined(_WIN32)
-#include <windows.h>
-/* RtlGenRandom, exported by advapi32 under this name and absent from the
- * public headers. Used by every major runtime for exactly this purpose, and
- * unlike BCryptGenRandom it needs no extra import library. */
-BOOLEAN NTAPI SystemFunction036(PVOID buffer, ULONG length);
-#endif
-
-/* --- entropy --------------------------------------------------------------- */
-
-static bool tamga_os_random(unsigned char *out, size_t len) {
-#if defined(_WIN32)
-    return SystemFunction036(out, (ULONG)len) != 0;
-#else
-    FILE *source = fopen("/dev/urandom", "rb");
-    bool ok;
-
-    if (source == NULL) {
-        return false;
-    }
-    /* Unbuffered, so stdio does not pull a whole page of entropy into a heap
-     * buffer that is freed without being erased. */
-    (void)setvbuf(source, NULL, _IONBF, 0u);
-    ok = fread(out, 1u, len, source) == len;
-    (void)fclose(source);
-    return ok;
-#endif
-}
 
 static const char TAMGA_B64URL_ALPHABET[] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
