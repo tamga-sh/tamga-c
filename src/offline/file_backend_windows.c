@@ -75,7 +75,7 @@ static bool is_regular(DWORD attributes) {
 TamgaOfflineStateStatus tamga_offline_fs_load(const char *path, unsigned char **out,
                                               size_t *out_len, char *message, size_t cap) {
     wchar_t *wide = to_wide(path);
-    WIN32_FILE_ATTRIBUTE_DATA data;
+    BY_HANDLE_FILE_INFORMATION info;
     HANDLE file;
     LARGE_INTEGER size;
     unsigned char *buf;
@@ -85,23 +85,12 @@ TamgaOfflineStateStatus tamga_offline_fs_load(const char *path, unsigned char **
         say(message, cap, "the state path is not valid UTF-8", 0u);
         return TAMGA_OFFLINE_STATE_ERROR;
     }
-    if (!GetFileAttributesExW(wide, GetFileExInfoStandard, &data)) {
-        DWORD code = GetLastError();
-
-        tamga_free(wide);
-        if (is_not_found(code)) {
-            return TAMGA_OFFLINE_STATE_EMPTY;
-        }
-        say(message, cap, "cannot inspect the state file", code);
-        return TAMGA_OFFLINE_STATE_ERROR;
-    }
-    if (!is_regular(data.dwFileAttributes)) {
-        tamga_free(wide);
-        say(message, cap, describe_attributes(data.dwFileAttributes), 0u);
-        return TAMGA_OFFLINE_STATE_INVALID;
-    }
+    /* Everything is decided on the opened handle (never an earlier look at the
+     * path), so a state file a concurrent store legitimately renamed over it is
+     * not mistaken for tampering. */
     file = CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                       NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+                       NULL, OPEN_EXISTING,
+                       FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
     tamga_free(wide);
     if (file == INVALID_HANDLE_VALUE) {
         DWORD code = GetLastError();
@@ -111,6 +100,18 @@ TamgaOfflineStateStatus tamga_offline_fs_load(const char *path, unsigned char **
         }
         say(message, cap, "cannot open the state file", code);
         return TAMGA_OFFLINE_STATE_ERROR;
+    }
+    if (!GetFileInformationByHandle(file, &info)) {
+        DWORD code = GetLastError();
+
+        (void)CloseHandle(file);
+        say(message, cap, "cannot inspect the state file", code);
+        return TAMGA_OFFLINE_STATE_ERROR;
+    }
+    if (!is_regular(info.dwFileAttributes)) {
+        (void)CloseHandle(file);
+        say(message, cap, describe_attributes(info.dwFileAttributes), 0u);
+        return TAMGA_OFFLINE_STATE_INVALID;
     }
     if (GetFileType(file) != FILE_TYPE_DISK || !GetFileSizeEx(file, &size) || size.QuadPart < 0 ||
         (ULONGLONG)size.QuadPart > TAMGA_OFFLINE_MAX_STATE_BYTES) {

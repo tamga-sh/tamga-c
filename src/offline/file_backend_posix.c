@@ -59,25 +59,14 @@ static const char *describe_kind(mode_t mode) {
 
 TamgaOfflineStateStatus tamga_offline_fs_load(const char *path, unsigned char **out,
                                               size_t *out_len, char *message, size_t cap) {
-    struct stat inspected;
     struct stat opened;
     unsigned char *buf;
     size_t total = 0u;
     int fd;
 
-    /* Inspect first (lstat), so a FIFO cannot block the open and a link is
-     * refused before it is followed. */
-    if (lstat(path, &inspected) != 0) {
-        if (errno == ENOENT) {
-            return TAMGA_OFFLINE_STATE_EMPTY;
-        }
-        say(message, cap, "cannot inspect %s: %s", path, strerror(errno));
-        return TAMGA_OFFLINE_STATE_ERROR;
-    }
-    if (!S_ISREG(inspected.st_mode)) {
-        say(message, cap, "%s: %s", path, describe_kind(inspected.st_mode));
-        return TAMGA_OFFLINE_STATE_INVALID;
-    }
+    /* Everything is decided on the opened handle: never follow a link, and never
+     * block on a FIFO. Comparing it with an earlier lstat() would call a state
+     * file that a concurrent store legitimately renamed over it tampered. */
     fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) {
         if (errno == ENOENT) {
@@ -90,11 +79,14 @@ TamgaOfflineStateStatus tamga_offline_fs_load(const char *path, unsigned char **
         say(message, cap, "cannot open %s: %s", path, strerror(errno));
         return TAMGA_OFFLINE_STATE_ERROR;
     }
-    /* The opened handle must be the very file the inspection saw. */
-    if (fstat(fd, &opened) != 0 || !S_ISREG(opened.st_mode) || opened.st_dev != inspected.st_dev ||
-        opened.st_ino != inspected.st_ino) {
+    if (fstat(fd, &opened) != 0) {
+        say(message, cap, "cannot inspect %s: %s", path, strerror(errno));
         (void)close(fd);
-        say(message, cap, "%s: the state path changed while it was being opened", path);
+        return TAMGA_OFFLINE_STATE_ERROR;
+    }
+    if (!S_ISREG(opened.st_mode)) {
+        (void)close(fd);
+        say(message, cap, "%s: %s", path, describe_kind(opened.st_mode));
         return TAMGA_OFFLINE_STATE_INVALID;
     }
     if (opened.st_size < 0 || (unsigned long long)opened.st_size > TAMGA_OFFLINE_MAX_STATE_BYTES) {
