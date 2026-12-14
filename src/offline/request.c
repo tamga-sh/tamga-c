@@ -229,17 +229,27 @@ TamgaErrorCode tamga_offline_new_nonce(char out[TAMGA_OFFLINE_NONCE_LEN + 1u]) {
 }
 
 bool tamga_offline_nonce_is_canonical(const char *nonce, size_t len) {
-    unsigned char *raw;
+    /* No allocation: an out-of-memory must never read as a malformed nonce, which
+     * the state decoder would report as tampering. */
+    char standard[TAMGA_OFFLINE_NONCE_LEN + 1u];
+    unsigned char raw[TAMGA_OFFLINE_NONCE_LEN];
     size_t raw_len = 0u;
-    bool ok;
+    size_t i;
 
     if (nonce == NULL || len != TAMGA_OFFLINE_NONCE_LEN) {
         return false;
     }
-    raw = tamga_base64url_decode_alloc_why(nonce, len, &raw_len, NULL);
-    ok = raw != NULL && raw_len == TAMGA_OFFLINE_NONCE_BYTES;
-    tamga_free(raw);
-    return ok;
+    for (i = 0u; i < len; i++) {
+        char c = nonce[i];
+
+        if (c == '+' || c == '/' || c == '=') {
+            return false;
+        }
+        standard[i] = (c == '-') ? '+' : (c == '_') ? '/' : c;
+    }
+    standard[len] = '\0';
+    return tamga_base64_decode(standard, len, raw, &raw_len) &&
+           raw_len == TAMGA_OFFLINE_NONCE_BYTES;
 }
 
 static TamgaErrorCode invalid(const char *what) {
@@ -265,6 +275,10 @@ static TamgaErrorCode check_machine(const TamgaOfflineMachineInfo *m) {
     const char *const texts[3] = {m->name, m->hostname, m->platform};
     size_t i;
 
+    if (m->struct_size < sizeof(*m)) {
+        return invalid("the machine info's struct_size is not set; call "
+                       "tamga_offline_machine_info_init() first");
+    }
     for (i = 0u; i < 3u; i++) {
         if (texts[i] != NULL &&
             !tamga_offline_text_is_acceptable(texts[i], TAMGA_OFFLINE_MAX_MACHINE_TEXT_BYTES)) {
@@ -291,11 +305,8 @@ static bool set_string(TamgaJson *object, const char *key, const char *value) {
     if (item == NULL) {
         return false;
     }
-    if (!tamga_json_object_set(object, key, item)) {
-        tamga_json_free(item);
-        return false;
-    }
-    return true;
+    /* The object owns `item` whether or not the set succeeds. */
+    return tamga_json_object_set(object, key, item);
 }
 
 static bool set_int(TamgaJson *object, const char *key, int64_t value) {
@@ -304,11 +315,8 @@ static bool set_int(TamgaJson *object, const char *key, int64_t value) {
     if (item == NULL) {
         return false;
     }
-    if (!tamga_json_object_set(object, key, item)) {
-        tamga_json_free(item);
-        return false;
-    }
-    return true;
+    /* The object owns `item` whether or not the set succeeds. */
+    return tamga_json_object_set(object, key, item);
 }
 
 static bool set_null(TamgaJson *object, const char *key) {
@@ -317,19 +325,13 @@ static bool set_null(TamgaJson *object, const char *key) {
     if (item == NULL) {
         return false;
     }
-    if (!tamga_json_object_set(object, key, item)) {
-        tamga_json_free(item);
-        return false;
-    }
-    return true;
+    /* The object owns `item` whether or not the set succeeds. */
+    return tamga_json_object_set(object, key, item);
 }
 
+/* Takes ownership of `child` in every case. */
 static bool set_object(TamgaJson *object, const char *key, TamgaJson *child) {
-    if (!tamga_json_object_set(object, key, child)) {
-        tamga_json_free(child);
-        return false;
-    }
-    return true;
+    return tamga_json_object_set(object, key, child);
 }
 
 static TamgaJson *machine_json(const TamgaOfflineMachineInfo *m) {
@@ -452,6 +454,7 @@ static TamgaJson *payload_json(const TamgaOfflineRequestInputs *in, const char *
     TamgaJson *root = tamga_json_new_object();
     TamgaJson *meta = NULL;
     TamgaJson *machine = NULL;
+    bool ok;
 
     if (root == NULL) {
         return NULL;
@@ -464,23 +467,28 @@ static TamgaJson *payload_json(const TamgaOfflineRequestInputs *in, const char *
         tamga_json_free(root);
         return NULL;
     }
-    if (!set_int(root, "v", 1) || !set_string(root, "kind", tamga_offline_kind_name(in->kind)) ||
-        !set_string(root, "account_id", account) || !set_string(root, "product_id", product) ||
-        (license != NULL ? !set_string(root, "license_id", license)
-                         : !set_null(root, "license_id")) ||
-        (machine_id != NULL ? !set_string(root, "machine_id", machine_id)
-                            : !set_null(root, "machine_id")) ||
-        !set_string(root, "fingerprint", in->fingerprint) ||
-        !set_object(root, "fingerprint_meta", meta)) {
-        if (tamga_json_object_get(root, "fingerprint_meta") == NULL) {
-            tamga_json_free(meta);
-        }
-        tamga_json_free(machine);
-        tamga_json_free(root);
-        return NULL;
+    ok = set_int(root, "v", 1) && set_string(root, "kind", tamga_offline_kind_name(in->kind)) &&
+         set_string(root, "account_id", account) && set_string(root, "product_id", product) &&
+         (license != NULL ? set_string(root, "license_id", license)
+                          : set_null(root, "license_id")) &&
+         (machine_id != NULL ? set_string(root, "machine_id", machine_id)
+                             : set_null(root, "machine_id")) &&
+         set_string(root, "fingerprint", in->fingerprint);
+    /* set_object takes `meta` and `machine` even when it fails; what it was never
+     * given is still ours. */
+    if (ok) {
+        ok = set_object(root, "fingerprint_meta", meta);
+        meta = NULL;
     }
-    if (!set_object(root, "machine", machine) || !set_string(root, "nonce", in->nonce) ||
-        !set_int(root, "iat", in->iat) || !set_string(root, "sdk", in->sdk)) {
+    if (ok) {
+        ok = set_object(root, "machine", machine);
+        machine = NULL;
+    }
+    ok = ok && set_string(root, "nonce", in->nonce) && set_int(root, "iat", in->iat) &&
+         set_string(root, "sdk", in->sdk);
+    if (!ok) {
+        tamga_json_free(meta);
+        tamga_json_free(machine);
         tamga_json_free(root);
         return NULL;
     }
@@ -573,6 +581,7 @@ TamgaErrorCode tamga_offline_request_encode(const TamgaOfflineRequestInputs *in,
     tamga_free(b64);
     text_str = tamga_buf_detach_string(&text, &text_len);
     if (text_str == NULL) {
+        tamga_buf_free(&text); /* a failed detach leaves the buffer's memory with the caller */
         return out_of_memory();
     }
     if (text_len > TAMGA_OFFLINE_MAX_REQUEST_BYTES) {

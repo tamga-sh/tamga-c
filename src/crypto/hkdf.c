@@ -104,7 +104,10 @@ bool tamga_derive_offline_state_key(const char *license_key, const char *account
     size_t product_len;
     size_t fingerprint_len;
     size_t info_len;
-    unsigned char *info;
+    /* Room for two UUIDs, the separators and the longest fingerprint the activator
+     * accepts (255 bytes). A buffer, not an allocation: a failed allocation here
+     * used to surface as "could not derive the key" instead of out-of-memory. */
+    unsigned char info[512];
     bool ok;
 
     if (license_key == NULL || account_id == NULL || product_id == NULL || fingerprint == NULL ||
@@ -116,8 +119,7 @@ bool tamga_derive_offline_state_key(const char *license_key, const char *account
     fingerprint_len = strlen(fingerprint);
     /* The 0x00 separators keep ("ab", "c") and ("a", "bc") apart. */
     info_len = account_len + 1u + product_len + 1u + fingerprint_len;
-    info = (unsigned char *)tamga_malloc(info_len);
-    if (info == NULL) {
+    if (account_len + product_len + fingerprint_len > sizeof(info) - 2u) {
         return false;
     }
     memcpy(info, account_id, account_len);
@@ -129,6 +131,6 @@ bool tamga_derive_offline_state_key(const char *license_key, const char *account
         tamga_hkdf_sha256((const unsigned char *)TAMGA_OFFLINE_STATE_SALT,
                           sizeof(TAMGA_OFFLINE_STATE_SALT) - 1u, (const unsigned char *)license_key,
                           strlen(license_key), info, info_len, out, TAMGA_FILE_KEY_LEN);
-    tamga_free(info);
+    tamga_secure_zero(info, sizeof(info));
     return ok;
 }

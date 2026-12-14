@@ -16,6 +16,10 @@ extern unsigned long tamga_test_alloc_fail_at;
  * operation cleaned up after itself, whether it succeeded or failed. */
 extern unsigned long tamga_test_alloc_live;
 
+/* While non-zero, allocations are neither counted nor failed: test setup that
+ * goes through the library's allocator must not use up the injected failure. */
+extern int tamga_test_alloc_paused;
+
 void tamga_test_alloc_reset(void);
 
 #endif /* TAMGA_TEST_FAILING_ALLOC_H */

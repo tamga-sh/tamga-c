@@ -146,15 +146,9 @@ bool tamga_offline_state_set_installed(TamgaOfflineState *state,
 
 /* --- JSON plaintext --------------------------------------------------------- */
 
+/* The object owns `item` whether or not the set succeeds (see json.h). */
 static bool put(TamgaJson *object, const char *key, TamgaJson *item) {
-    if (item == NULL) {
-        return false;
-    }
-    if (!tamga_json_object_set(object, key, item)) {
-        tamga_json_free(item);
-        return false;
-    }
-    return true;
+    return tamga_json_object_set(object, key, item);
 }
 
 static bool put_str(TamgaJson *object, const char *key, const char *value) {
@@ -231,10 +225,8 @@ static TamgaJson *build_json(const TamgaOfflineState *s) {
     for (i = 0u; ok && i < s->receipt_count; i++) {
         TamgaJson *item = receipt_json(&s->receipts[i]);
 
-        ok = item != NULL && tamga_json_array_append(receipts, item);
-        if (!ok) {
-            tamga_json_free(item);
-        }
+        /* array_append takes the item even when it fails, and NULL is refused. */
+        ok = tamga_json_array_append(receipts, item);
     }
     if (ok) {
         ok = put(root, "receipts", receipts);
@@ -246,10 +238,7 @@ static TamgaJson *build_json(const TamgaOfflineState *s) {
     for (i = 0u; ok && i < s->tombstone_count; i++) {
         TamgaJson *item = tamga_json_new_string(s->tombstones[i], strlen(s->tombstones[i]));
 
-        ok = item != NULL && tamga_json_array_append(tombstones, item);
-        if (!ok) {
-            tamga_json_free(item);
-        }
+        ok = tamga_json_array_append(tombstones, item);
     }
     if (ok) {
         ok = put(root, "tombstones", tombstones);
@@ -505,15 +494,21 @@ static Decode read_root(const TamgaJson *root, TamgaOfflineState *s) {
 
 TamgaErrorCode tamga_offline_state_decode(const char *json, size_t len, TamgaOfflineState *out) {
     TamgaJson *root;
+    const char *parse_error = NULL;
     Decode d;
 
     if (json == NULL || out == NULL) {
         return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "a required argument was null");
     }
     tamga_offline_state_init(out);
-    root = tamga_json_parse_unique(json, len, NULL);
+    root = tamga_json_parse_unique(json, len, &parse_error);
     if (root == NULL) {
-        return tamga_error_set(TAMGA_ERR_STATE_TAMPERED, "the offline state record is not valid");
+        /* Running out of memory is not evidence of tampering: the caller would
+         * start the record over and lose the rollback mark. */
+        return tamga_json_error_is_out_of_memory(parse_error)
+                   ? tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not allocate the state record")
+                   : tamga_error_set(TAMGA_ERR_STATE_TAMPERED,
+                                     "the offline state record is not valid");
     }
     d = read_root(root, out);
     tamga_json_free(root);

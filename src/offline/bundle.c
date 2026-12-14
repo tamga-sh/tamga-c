@@ -260,6 +260,7 @@ static Failure open_inner(const char *text, size_t len, const TamgaSigningKeySet
     size_t payload_len = 0u;
     TamgaJson *payload = NULL;
     TamgaBase64Failure b64_failure = TAMGA_BASE64_FAILURE_MALFORMED;
+    const char *parse_error = NULL;
     const char *enc;
     const char *sig_text;
     const char *alg;
@@ -278,8 +279,12 @@ static Failure open_inner(const char *text, size_t len, const TamgaSigningKeySet
         failure = (b64_failure == TAMGA_BASE64_FAILURE_OUT_OF_MEMORY) ? FAIL_MEMORY : FAIL_INVALID;
         goto done;
     }
-    envelope = tamga_json_parse_unique((const char *)envelope_bytes, envelope_len, NULL);
-    if (envelope == NULL || tamga_json_type(envelope) != TAMGA_JSON_OBJECT) {
+    envelope = tamga_json_parse_unique((const char *)envelope_bytes, envelope_len, &parse_error);
+    if (envelope == NULL) {
+        failure = tamga_json_error_is_out_of_memory(parse_error) ? FAIL_MEMORY : FAIL_INVALID;
+        goto done;
+    }
+    if (tamga_json_type(envelope) != TAMGA_JSON_OBJECT) {
         goto done;
     }
     enc = member_string(envelope, "enc", &enc_len);
@@ -310,8 +315,9 @@ static Failure open_inner(const char *text, size_t len, const TamgaSigningKeySet
         failure = (b64_failure == TAMGA_BASE64_FAILURE_OUT_OF_MEMORY) ? FAIL_MEMORY : FAIL_INVALID;
         goto done;
     }
-    payload = tamga_json_parse_unique((const char *)payload_bytes, payload_len, NULL);
+    payload = tamga_json_parse_unique((const char *)payload_bytes, payload_len, &parse_error);
     if (payload == NULL) {
+        failure = tamga_json_error_is_out_of_memory(parse_error) ? FAIL_MEMORY : FAIL_INVALID;
         goto done;
     }
     failure = read_payload(payload, bundle);
