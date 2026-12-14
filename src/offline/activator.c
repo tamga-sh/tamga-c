@@ -361,7 +361,10 @@ TamgaErrorCode tamga_activator_save(const TamgaOfflineActivator *activator,
 }
 
 int64_t tamga_offline_sat_add(int64_t a, int64_t b) {
-    return (a > INT64_MAX - b) ? INT64_MAX : a + b;
+    if (b >= 0) {
+        return (a > INT64_MAX - b) ? INT64_MAX : a + b;
+    }
+    return (a < INT64_MIN - b) ? INT64_MIN : a + b;
 }
 
 TamgaErrorCode tamga_activator_trusted(const TamgaOfflineActivator *activator,

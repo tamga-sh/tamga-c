@@ -1091,6 +1091,49 @@ TT_TEST(a_clock_at_the_largest_time_is_not_mistaken_for_a_rollback) {
     fx_close(&f);
 }
 
+TT_TEST(the_saturating_add_holds_at_both_ends_of_the_range) {
+    /* CC2-L3: a negative addend must saturate downwards, not overflow the guard. */
+    TT_ASSERT(tamga_offline_sat_add(INT64_MAX, 1) == INT64_MAX);
+    TT_ASSERT(tamga_offline_sat_add(INT64_MAX - 5, 60) == INT64_MAX);
+    TT_ASSERT(tamga_offline_sat_add(5, 60) == 65);
+    TT_ASSERT(tamga_offline_sat_add(INT64_MIN, -1) == INT64_MIN);
+    TT_ASSERT(tamga_offline_sat_add(INT64_MIN + 5, -60) == INT64_MIN);
+    TT_ASSERT(tamga_offline_sat_add(5, -10) == -5);
+    TT_ASSERT(tamga_offline_sat_add(5, INT64_MIN) == INT64_MIN + 5);
+    TT_ASSERT(tamga_offline_sat_add(-5, INT64_MIN) == INT64_MIN);
+    TT_ASSERT(tamga_offline_sat_add(INT64_MAX, INT64_MIN) == -1);
+    TT_ASSERT(tamga_offline_sat_add(INT64_MIN, INT64_MAX) == -1);
+    TT_ASSERT(tamga_offline_sat_add(INT64_MAX, INT64_MAX) == INT64_MAX);
+}
+
+/* CC2-M3: the skew and persist-interval additions in the import and in a verification
+ * saturate as well, so a clock at the largest time neither refuses a bundle as issued in
+ * the future nor rewrites the record on every call. */
+TT_TEST(a_clock_at_the_largest_time_can_import_and_verify_a_bundle) {
+    Fx f;
+    TamgaOfflineRequest *req = NULL;
+    char *bundle;
+    unsigned stores;
+
+    TT_ASSERT(fx_open(&f));
+    /* Within the skew of the end of time, but short of the bundle's expiry. */
+    f.now = INT64_MAX - 20;
+    f.licence_never_expires = true;
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_request(f.act, TAMGA_OFFLINE_ACTIVATE, NULL, &req),
+                     TAMGA_OK);
+    bundle = fx_mint(&f, NULL, req, "activate", INT64_MAX - 100, INT64_MAX, JTI_A, NULL);
+    TT_ASSERT(bundle != NULL);
+    TT_ASSERT_EQ_INT(fx_import(&f, bundle), TAMGA_OK);
+    tamga_string_free(bundle);
+    tamga_offline_request_free(req);
+
+    stores = f.mem.stores;
+    TT_ASSERT_EQ_INT(fx_verify(&f), TAMGA_OK);
+    TT_ASSERT_EQ_INT(fx_verify(&f), TAMGA_OK);
+    TT_ASSERT_EQ_INT(f.mem.stores, stores);
+    fx_close(&f);
+}
+
 #if !defined(_WIN32)
 TT_TEST(calls_that_cannot_write_never_create_the_state_directory) {
     Fx f;
@@ -1706,6 +1749,8 @@ int main(void) {
     TT_RUN(the_state_lock_is_never_handed_out_empty_for_a_directory_that_is_not_there);
 #endif
     TT_RUN(a_clock_at_the_largest_time_is_not_mistaken_for_a_rollback);
+    TT_RUN(the_saturating_add_holds_at_both_ends_of_the_range);
+    TT_RUN(a_clock_at_the_largest_time_can_import_and_verify_a_bundle);
     TT_RUN(the_default_file_backend_keeps_the_record_in_a_private_file);
 #if !defined(_WIN32)
     TT_RUN(calls_that_cannot_write_never_create_the_state_directory);

@@ -34,6 +34,8 @@ typedef struct Fx {
     const char *license_key;
     const char *fingerprint;
     const char *license_id;
+    /* Mint licences with no expiry date, for a test whose clock is past any calendar date. */
+    bool licence_never_expires;
     TamgaOfflineActivator *act;
 } Fx;
 
@@ -107,6 +109,9 @@ TT_MAYBE_UNUSED static char *fx_mint(const Fx *f, const TamgaTestingKey *key,
 
     tamga_testing_license_spec_init(&ls);
     ls.issued_at = iat;
+    if (f->licence_never_expires) {
+        ls.expiry = NULL;
+    }
     ls.file_ttl_seconds = (exp > iat) ? exp - iat : 0;
     tamga_testing_machine_spec_init(&ms);
     ms.issued_at = iat;

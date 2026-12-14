@@ -57,8 +57,8 @@ struct TamgaOfflineActivator {
     TamgaOfflineSealer sealer;
 };
 
-/* a + b for a non-negative `b`, clamped at INT64_MAX: a clock value is the caller's,
- * and adding a tolerance to the largest one must not be undefined behaviour. */
+/* a + b clamped to the int64 range, for either sign of `b`: a clock value is the
+ * caller's, and adding a tolerance to the largest one must not be undefined behaviour. */
 int64_t tamga_offline_sat_add(int64_t a, int64_t b);
 
 /* The clock reading; fails when it cannot be read. */
