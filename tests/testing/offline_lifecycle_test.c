@@ -5,6 +5,8 @@
  */
 #include "offline_fixture.h"
 
+#include "util/base64.h"
+
 #define JTI_A "01936f3e-0000-7000-8000-00000000f001"
 #define JTI_B "01936f3e-0000-7000-8000-00000000f002"
 #define JTI_C "01936f3e-0000-7000-8000-00000000f003"
@@ -531,6 +533,168 @@ TT_TEST(no_error_message_holds_the_licence_key) {
     fx_close(&f);
 }
 
+static void tombstone_installed(TamgaOfflineState *state, void *arg) {
+    (void)arg;
+    tamga_offline_state_tombstone(state, state->installed.jti);
+}
+
+TT_TEST(an_installed_bundle_whose_id_is_tombstoned_is_revoked_on_every_read) {
+    Fx f;
+    TamgaOfflineStatus status = {sizeof(TamgaOfflineStatus),
+                                 TAMGA_OFFLINE_STATE_NONE,
+                                 TAMGA_OFFLINE_ACTIVATE,
+                                 false,
+                                 0,
+                                 false};
+
+    /* A26: defence in depth, should a lost update ever restore an installed bundle. */
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(activate_now(&f, JTI_A));
+    TT_ASSERT(fx_edit_state(&f, tombstone_installed, NULL));
+    TT_ASSERT_EQ_INT(fx_verify(&f), TAMGA_ERR_OFFLINE_BUNDLE_REVOKED);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_status(f.act, &status),
+                     TAMGA_ERR_OFFLINE_BUNDLE_REVOKED);
+    fx_close(&f);
+}
+
+static void receipt_created_at(TamgaOfflineState *state, void *arg) {
+    state->receipts[0].created = *(const int64_t *)arg;
+}
+
+TT_TEST(a_receipt_dated_in_the_future_is_made_anew_when_shown) {
+    Fx f;
+    TamgaOfflineReceiptList *list = NULL;
+    int64_t created = FX_T0 + 300;
+    char nonce[44];
+
+    /* A28 */
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(activate_now(&f, JTI_A));
+    {
+        TamgaOfflineReceipt *r = NULL;
+
+        TT_ASSERT_EQ_INT(tamga_offline_activator_create_deactivation_receipt(f.act, &r), TAMGA_OK);
+        (void)snprintf(nonce, sizeof(nonce), "%s",
+                       tamga_offline_request_nonce(tamga_offline_receipt_request(r)));
+        tamga_offline_receipt_free(r);
+    }
+    TT_ASSERT(fx_edit_state(&f, receipt_created_at, &created));
+    TT_ASSERT_EQ_INT(tamga_offline_activator_pending_receipts(f.act, &list), TAMGA_OK);
+    TT_ASSERT_EQ_STR(tamga_offline_request_nonce(
+                         tamga_offline_receipt_request(tamga_offline_receipt_list_at(list, 0u))),
+                     nonce);
+    tamga_offline_receipt_list_free(list);
+    created = FX_T0 + 301;
+    TT_ASSERT(fx_edit_state(&f, receipt_created_at, &created));
+    TT_ASSERT_EQ_INT(tamga_offline_activator_pending_receipts(f.act, &list), TAMGA_OK);
+    TT_ASSERT(strcmp(tamga_offline_request_nonce(
+                         tamga_offline_receipt_request(tamga_offline_receipt_list_at(list, 0u))),
+                     nonce) != 0);
+    TT_ASSERT_EQ_INT(tamga_offline_receipt_created_at(tamga_offline_receipt_list_at(list, 0u)),
+                     FX_T0);
+    tamga_offline_receipt_list_free(list);
+    fx_close(&f);
+}
+
+/* The bundle with an unsigned member of `pad` bytes added to its envelope. */
+static char *padded_bundle(const char *bundle, size_t pad) {
+    const char *begin = strchr(bundle, '\n');
+    const char *end = strstr(bundle, "\n-----END");
+    size_t json_len = 0u;
+    unsigned char *json =
+        tamga_base64_decode_alloc(begin + 1, (size_t)(end - begin - 1), &json_len);
+    char *padding;
+    char *edited;
+    char *body;
+    char *out;
+    size_t out_cap;
+
+    if (json == NULL) {
+        return NULL;
+    }
+    padding = (char *)malloc(pad + 1u);
+    edited = (char *)malloc(json_len + pad + 32u);
+    if (padding == NULL || edited == NULL) {
+        return NULL;
+    }
+    memset(padding, 'p', pad);
+    padding[pad] = '\0';
+    /* json is {"enc":...,"sig":...,"alg":...}: add a member before the closing brace */
+    (void)snprintf(edited, json_len + pad + 32u, "%.*s,\"pad\":\"%s\"}", (int)(json_len - 1u),
+                   (const char *)json, padding);
+    body = tamga_base64_encode_alloc((const unsigned char *)edited, strlen(edited));
+    out_cap = strlen(body) + 128u;
+    out = (char *)malloc(out_cap);
+    (void)snprintf(out, out_cap,
+                   "-----BEGIN TAMGA OFFLINE BUNDLE-----\n%s\n-----END TAMGA OFFLINE BUNDLE-----\n",
+                   body);
+    free(padding);
+    free(edited);
+    tamga_free(json);
+    tamga_free(body);
+    return out;
+}
+
+TT_TEST(the_installed_bundle_is_stored_canonically_not_as_imported) {
+    Fx f;
+    TamgaOfflineRequest *req = NULL;
+    char *plain;
+    char *padded;
+    size_t plain_len;
+
+    /* A29: unsigned padding cannot grow the sealed record. */
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT_EQ_INT(
+        tamga_offline_activator_create_request(f.act, TAMGA_OFFLINE_ACTIVATE, NULL, &req),
+        TAMGA_OK);
+    plain = fx_mint(&f, NULL, req, "activate", FX_T0, FX_T0 + FX_TTL, JTI_A, NULL);
+    TT_ASSERT_NOT_NULL(plain);
+    plain_len = strlen(plain);
+    padded = padded_bundle(plain, 400000u);
+    TT_ASSERT_NOT_NULL(padded);
+    TT_ASSERT(strlen(padded) > 400000u);
+    TT_ASSERT_EQ_INT(fx_import(&f, padded), TAMGA_OK);
+    TT_ASSERT(f.mem.len < plain_len + 2000u);
+    TT_ASSERT_EQ_INT(fx_verify(&f), TAMGA_OK);
+    free(padded);
+    tamga_string_free(plain);
+    tamga_offline_request_free(req);
+    fx_close(&f);
+}
+
+TT_TEST(a_retired_key_set_built_through_the_public_constructor_works_as_documented) {
+    Fx f;
+    TamgaSigningKeySet *set = NULL;
+    TamgaOfflineRequest *req = NULL;
+    char *b64 = NULL;
+    char *renewal;
+
+    /* A4 / A15 through tamga_signing_key_set_add_retired_public_key() */
+    TT_ASSERT(fx_open(&f));
+    TT_ASSERT(activate_now(&f, JTI_A));
+    TT_ASSERT_EQ_INT(tamga_testing_key_public_base64(f.key, &b64), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_signing_key_set_new(&set), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_signing_key_set_add_retired_public_key(set, b64), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_signing_key_set_add_retired_public_key(set, "not base64!"),
+                     TAMGA_ERR_INVALID_BASE64);
+    TT_ASSERT_EQ_INT(tamga_signing_key_set_add_retired_public_key(NULL, b64),
+                     TAMGA_ERR_NULL_ARGUMENT);
+    TT_ASSERT_EQ_INT(tamga_signing_key_set_add_retired_public_key(set, NULL),
+                     TAMGA_ERR_NULL_ARGUMENT);
+    TT_ASSERT_EQ_INT(fx_reopen(&f, set, NULL, NULL), TAMGA_OK);
+    f.now = FX_T0 + 100;
+    TT_ASSERT_EQ_INT(fx_verify(&f), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_create_request(f.act, TAMGA_OFFLINE_RENEW, NULL, &req),
+                     TAMGA_OK);
+    renewal = fx_mint(&f, NULL, req, "renew", f.now, f.now + FX_TTL, JTI_B, NULL);
+    TT_ASSERT_EQ_INT(fx_import(&f, renewal), TAMGA_ERR_OFFLINE_BUNDLE_INVALID);
+    tamga_string_free(renewal);
+    tamga_string_free(b64);
+    tamga_offline_request_free(req);
+    tamga_signing_key_set_free(set);
+    fx_close(&f);
+}
+
 /* --- the file backend through the activator ----------------------------------------- */
 
 TT_TEST(the_default_file_backend_keeps_the_record_in_a_private_file) {
@@ -717,6 +881,10 @@ int main(void) {
     TT_RUN(a_pending_request_expires_after_thirty_days);
     TT_RUN(a_request_of_the_other_kind_replaces_the_pending_one);
     TT_RUN(a_deactivation_cannot_be_asked_for_as_a_plain_request);
+    TT_RUN(an_installed_bundle_whose_id_is_tombstoned_is_revoked_on_every_read);
+    TT_RUN(a_receipt_dated_in_the_future_is_made_anew_when_shown);
+    TT_RUN(the_installed_bundle_is_stored_canonically_not_as_imported);
+    TT_RUN(a_retired_key_set_built_through_the_public_constructor_works_as_documented);
     TT_RUN(no_error_message_holds_the_licence_key);
     TT_RUN(the_default_file_backend_keeps_the_record_in_a_private_file);
     TT_RUN(an_unusable_configuration_is_refused_with_its_own_code);

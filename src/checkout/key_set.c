@@ -178,7 +178,8 @@ TamgaErrorCode tamga_key_set_clone(const TamgaSigningKeySet *set, TamgaSigningKe
     return TAMGA_OK;
 }
 
-TamgaErrorCode tamga_key_set_add_public_key(TamgaSigningKeySet *set, const char *public_key) {
+static TamgaErrorCode add_pinned_key(TamgaSigningKeySet *set, const char *public_key,
+                                     bool retired) {
     char key_id[TAMGA_ML_DSA_KEY_ID_SIZE];
     unsigned char decoded[TAMGA_ML_DSA_87_SPKI_LEN];
     TamgaErrorCode why;
@@ -208,7 +209,16 @@ TamgaErrorCode tamga_key_set_add_public_key(TamgaSigningKeySet *set, const char 
     /* Computed, not supplied: a key pinned in a binary has no server-issued id
      * to be indexed by, which is the whole reason this path exists. */
     tamga_ml_dsa_key_id(decoded, key_id);
-    return tamga_key_set_append(set, key_id, decoded, false);
+    return tamga_key_set_append(set, key_id, decoded, retired);
+}
+
+TamgaErrorCode tamga_key_set_add_public_key(TamgaSigningKeySet *set, const char *public_key) {
+    return add_pinned_key(set, public_key, false);
+}
+
+TamgaErrorCode tamga_key_set_add_retired_public_key(TamgaSigningKeySet *set,
+                                                    const char *public_key) {
+    return add_pinned_key(set, public_key, true);
 }
 
 /*

@@ -61,6 +61,11 @@ void tamga_key_set_destroy(TamgaSigningKeySet *set);
 TAMGA_NODISCARD TamgaErrorCode tamga_key_set_add_public_key(TamgaSigningKeySet *set,
                                                             const char *public_key);
 
+/* As above, for a key the account has rotated away from: it vouches for what it
+ * signed before (a bundle already installed) but not for anything new. */
+TAMGA_NODISCARD TamgaErrorCode tamga_key_set_add_retired_public_key(TamgaSigningKeySet *set,
+                                                                    const char *public_key);
+
 /**
  * Adds every usable key in a `GET /signing-keys` document.
  *

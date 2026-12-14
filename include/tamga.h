@@ -812,6 +812,18 @@ TAMGA_API enum TamgaErrorCode tamga_signing_key_set_add_public_key(struct TamgaS
                                                                    const char *public_key);
 
 /**
+ * As tamga_signing_key_set_add_public_key() for a key the account has rotated
+ * away from: it still verifies what it signed -- a licence file, a machine file,
+ * an offline bundle already installed -- but never a new offline bundle, and
+ * never a signed validation response. Ship the retired keys of your account in
+ * every release next to the live one, so a bundle installed before a rotation
+ * keeps verifying after it.
+ */
+TAMGA_API enum TamgaErrorCode
+tamga_signing_key_set_add_retired_public_key(struct TamgaSigningKeySet *set,
+                                             const char *public_key);
+
+/**
  * Adds every usable key in a `GET /signing-keys` document -- the account's
  * whole key history, retired keys included.
  *

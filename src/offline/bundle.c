@@ -211,6 +211,41 @@ static Failure read_payload(const TamgaJson *root, TamgaOfflineBundle *b) {
     return FAIL_NONE;
 }
 
+/* The armoured bundle as the issuer wrote it and nothing more: the signed `enc`
+ * and `sig`, re-wrapped. Unknown members and padding are not signed, so they are
+ * not kept (A29). `enc` and `sig` decoded as base64, so they hold no character
+ * that needs escaping. */
+static Failure canonical_armour(const char *enc, size_t enc_len, const char *sig, size_t sig_len,
+                                TamgaOfflineBundle *bundle) {
+    TamgaBuf json;
+    TamgaBuf armour;
+    char *encoded;
+    Failure failure = FAIL_MEMORY;
+
+    tamga_buf_init(&json);
+    tamga_buf_append_fmt(&json, "{\"enc\":\"%.*s\",\"sig\":\"%.*s\",\"alg\":\"%s\"}", (int)enc_len,
+                         enc, (int)sig_len, sig, TAMGA_BUNDLE_ALG);
+    if (json.failed) {
+        tamga_buf_free(&json);
+        return FAIL_MEMORY;
+    }
+    encoded = tamga_base64_encode_alloc((const unsigned char *)json.data, json.len);
+    tamga_buf_free(&json);
+    if (encoded == NULL) {
+        return FAIL_MEMORY;
+    }
+    tamga_buf_init(&armour);
+    tamga_buf_append_fmt(&armour, "%s\n%s\n%s\n", TAMGA_OFFLINE_BUNDLE_PEM_HEADER, encoded,
+                         TAMGA_OFFLINE_BUNDLE_PEM_FOOTER);
+    tamga_free(encoded);
+    bundle->canonical = tamga_buf_detach_string(&armour, &bundle->canonical_len);
+    tamga_buf_free(&armour);
+    if (bundle->canonical != NULL) {
+        failure = FAIL_NONE;
+    }
+    return failure;
+}
+
 static Failure open_inner(const char *text, size_t len, const TamgaSigningKeySet *keys,
                           TamgaOfflineKeyUse key_use, TamgaOfflineBundle *bundle) {
     Failure failure = FAIL_INVALID;
@@ -280,6 +315,9 @@ static Failure open_inner(const char *text, size_t len, const TamgaSigningKeySet
         goto done;
     }
     failure = read_payload(payload, bundle);
+    if (failure == FAIL_NONE) {
+        failure = canonical_armour(enc, enc_len, sig_text, sig_text_len, bundle);
+    }
 
 done:
     tamga_free(body);
@@ -326,5 +364,6 @@ void tamga_offline_bundle_free(TamgaOfflineBundle *bundle) {
                       bundle->fingerprint != NULL ? strlen(bundle->fingerprint) : 0u);
     tamga_free(bundle->license_file);
     tamga_free(bundle->machine_file);
+    tamga_free(bundle->canonical);
     tamga_free(bundle);
 }

@@ -292,6 +292,16 @@ static TamgaErrorCode check_answers_pending(const TamgaOfflineState *state,
     return TAMGA_OK;
 }
 
+/* Defence in depth (A26): an installed bundle that was handed back is never
+ * trusted, whatever restored it. */
+static TamgaErrorCode check_not_revoked(const TamgaOfflineState *state) {
+    if (state->has_installed && tamga_offline_state_is_tombstoned(state, state->installed.jti)) {
+        return tamga_error_set(TAMGA_ERR_OFFLINE_BUNDLE_REVOKED,
+                               "the installed bundle was handed back");
+    }
+    return TAMGA_OK;
+}
+
 static TamgaErrorCode check_continuity(const TamgaOfflineActivator *a,
                                        const TamgaOfflineState *state,
                                        const TamgaOfflineBundle *b) {
@@ -316,8 +326,7 @@ static TamgaErrorCode not_yet_valid(void) {
 }
 
 static TamgaErrorCode install(const TamgaOfflineActivator *a, TamgaOfflineState *state,
-                              const TamgaOfflineBundle *b, const char *text, size_t len,
-                              int64_t trusted) {
+                              const TamgaOfflineBundle *b, int64_t trusted) {
     TamgaOfflineInstalled installed;
 
     memset(&installed, 0, sizeof(installed));
@@ -327,7 +336,7 @@ static TamgaErrorCode install(const TamgaOfflineActivator *a, TamgaOfflineState 
     installed.exp = b->exp;
     memcpy(installed.license_id, b->license_id, sizeof(installed.license_id));
     memcpy(installed.machine_id, b->machine_id, sizeof(installed.machine_id));
-    if (!tamga_offline_state_set_installed(state, &installed, text, len)) {
+    if (!tamga_offline_state_set_installed(state, &installed, b->canonical, b->canonical_len)) {
         return oom();
     }
     tamga_offline_state_clear_pending(state);
@@ -385,7 +394,7 @@ TamgaErrorCode tamga_offline_activator_import_bundle(TamgaOfflineActivator *a, c
         trusted = max_i64(now, bundle->iat);
         code = verify_files(a, bundle, trusted, &verified);
         if (code == TAMGA_OK) {
-            code = install(a, &state, bundle, text, len, trusted);
+            code = install(a, &state, bundle, trusted);
         }
     }
     tamga_offline_state_clear(&state);
@@ -422,6 +431,9 @@ TamgaErrorCode tamga_offline_activator_verify_installed(TamgaOfflineActivator *a
     code = tamga_activator_load(a, &state, &present);
     if (code == TAMGA_OK && (!present || !state.has_installed)) {
         code = tamga_error_set(TAMGA_ERR_STATE_MISSING, "no offline bundle is installed");
+    }
+    if (code == TAMGA_OK) {
+        code = check_not_revoked(&state);
     }
     if (code == TAMGA_OK) {
         code = tamga_activator_trusted(a, &state, now, &trusted);
@@ -479,7 +491,8 @@ static TamgaErrorCode make_receipt(const TamgaOfflineActivator *a,
     return TAMGA_OK;
 }
 
-/* A receipt shown again after seven days is made anew (A21): same bundle, licence
+/* A receipt shown again after seven days, or dated more than 300 s ahead of the
+ * clock (A28), is made anew (A21): same bundle, licence
  * and machine, fresh nonce and time. The page refuses requests older than 30 days,
  * and a receipt that outlived that would strand the seat it frees. */
 static TamgaErrorCode remint_if_stale(const TamgaOfflineActivator *a,
@@ -489,7 +502,8 @@ static TamgaErrorCode remint_if_stale(const TamgaOfflineActivator *a,
     char *text;
     TamgaErrorCode code;
 
-    if (now - stored->created <= TAMGA_OFFLINE_RECEIPT_REMINT_SECS) {
+    if (now - stored->created <= TAMGA_OFFLINE_RECEIPT_REMINT_SECS &&
+        stored->created - now <= TAMGA_OFFLINE_PENDING_AHEAD_SECS) {
         return TAMGA_OK;
     }
     code = tamga_activator_build_request(a, TAMGA_OFFLINE_DEACTIVATE, stored->license_id,
@@ -730,6 +744,11 @@ TamgaErrorCode tamga_offline_activator_status(TamgaOfflineActivator *a,
         return code;
     }
     code = tamga_activator_load(a, &state, &present);
+    if (code != TAMGA_OK) {
+        tamga_offline_state_clear(&state);
+        return code;
+    }
+    code = check_not_revoked(&state);
     if (code != TAMGA_OK) {
         tamga_offline_state_clear(&state);
         return code;

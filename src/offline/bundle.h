@@ -56,6 +56,10 @@ typedef struct TamgaOfflineBundle {
     size_t license_file_len;
     char *machine_file;
     size_t machine_file_len;
+    /* The bundle re-armoured from its signed members only; this is what the
+     * activator stores, never the text that was imported. */
+    char *canonical;
+    size_t canonical_len;
 } TamgaOfflineBundle;
 
 /**
