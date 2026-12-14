@@ -939,7 +939,7 @@ TT_TEST(a_verification_never_writes_back_a_record_loaded_before_a_concurrent_upd
 
 /* --- the file backend through the activator ----------------------------------------- */
 
-TT_TEST(a_verification_overtaken_by_a_renewal_does_not_report_success_for_the_old_bundle) {
+TT_TEST(a_verification_overtaken_by_a_renewal_verifies_the_renewal_once_more) {
     Fx f;
     Rival rival;
     TamgaOfflineVerified *v = NULL;
@@ -950,7 +950,8 @@ TT_TEST(a_verification_overtaken_by_a_renewal_does_not_report_success_for_the_ol
                                  0,
                                  false};
 
-    /* A34: the call reports what the record holds when it writes, not what it read. */
+    /* A34/A34b: the call reports what the record holds when it writes, not what it read:
+     * a legitimate renewal in between is verified from the fresh record, once. */
     TT_ASSERT(fx_open(&f));
     TT_ASSERT(activate_now(&f, JTI_A));
     memset(&rival, 0, sizeof(rival));
@@ -959,10 +960,11 @@ TT_TEST(a_verification_overtaken_by_a_renewal_does_not_report_success_for_the_ol
     f.now = FX_T0 + 100;
     f.mem.after_load = rival_hands_the_seat_back;
     f.mem.after_load_context = &rival;
-    TT_ASSERT_EQ_INT(tamga_offline_activator_verify_installed(f.act, &v), TAMGA_ERR_STATE_MISSING);
-    TT_ASSERT_NULL(v);
+    TT_ASSERT_EQ_INT(tamga_offline_activator_verify_installed(f.act, &v), TAMGA_OK);
+    TT_ASSERT_NOT_NULL(v);
+    TT_ASSERT_EQ_STR(tamga_offline_verified_jti(v), JTI_B);
+    tamga_offline_verified_free(v);
     TT_ASSERT_EQ_INT(rival.code, TAMGA_OK);
-    /* The renewal is what is installed, and a second call verifies it. */
     TT_ASSERT_EQ_INT(tamga_offline_activator_status(f.act, &status), TAMGA_OK);
     TT_ASSERT_EQ_INT(status.state, TAMGA_OFFLINE_STATE_INSTALLED);
     TT_ASSERT_EQ_INT(fx_verify(&f), TAMGA_OK);
@@ -1287,7 +1289,7 @@ int main(void) {
     TT_RUN(a_retired_key_set_built_through_the_public_constructor_works_as_documented);
     TT_RUN(no_error_message_holds_the_licence_key);
     TT_RUN(a_verification_never_writes_back_a_record_loaded_before_a_concurrent_update);
-    TT_RUN(a_verification_overtaken_by_a_renewal_does_not_report_success_for_the_old_bundle);
+    TT_RUN(a_verification_overtaken_by_a_renewal_verifies_the_renewal_once_more);
     TT_RUN(the_default_file_backend_keeps_the_record_in_a_private_file);
 #if !defined(_WIN32)
     TT_RUN(calls_that_cannot_write_never_create_the_state_directory);

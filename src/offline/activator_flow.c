@@ -472,7 +472,7 @@ TamgaErrorCode tamga_offline_activator_import_bundle(TamgaOfflineActivator *a, c
  * verify_installed loaded may be minutes of verification old, and writing it
  * back would undo whatever another process saved since. */
 static TamgaErrorCode raise_high_water(const TamgaOfflineActivator *a, int64_t now,
-                                       const char *verified_jti) {
+                                       const char *verified_jti, bool *overtaken) {
     TamgaActivatorLock lock;
     TamgaOfflineState fresh;
     bool present = false;
@@ -489,10 +489,11 @@ static TamgaErrorCode raise_high_water(const TamgaOfflineActivator *a, int64_t n
         code = check_not_revoked(&fresh);
     }
     if (code == TAMGA_OK && strcmp(fresh.installed.jti, verified_jti) != 0) {
-        /* A34: success is reported for the bundle that is installed now. */
+        /* A34: success is never reported for a bundle that is no longer the
+         * installed one. A34b: the caller verifies what is installed now, once. */
+        *overtaken = true;
         code = tamga_error_set(TAMGA_ERR_STATE_MISSING,
-                               "the installed bundle changed while it was being verified; "
-                               "verify again");
+                               "the installed bundle changed while it was being verified");
     }
     if (code == TAMGA_OK && now > fresh.high_water) {
         fresh.high_water = now;
@@ -503,8 +504,8 @@ static TamgaErrorCode raise_high_water(const TamgaOfflineActivator *a, int64_t n
     return code;
 }
 
-TamgaErrorCode tamga_offline_activator_verify_installed(TamgaOfflineActivator *a,
-                                                        TamgaOfflineVerified **out) {
+static TamgaErrorCode verify_installed_once(TamgaOfflineActivator *a, TamgaOfflineVerified **out,
+                                            bool *overtaken) {
     TamgaOfflineState state;
     TamgaOfflineBundle *bundle = NULL;
     TamgaOfflineVerified *verified = NULL;
@@ -549,7 +550,7 @@ TamgaErrorCode tamga_offline_activator_verify_installed(TamgaOfflineActivator *a
         code = verify_files(a, bundle, trusted, &verified);
     }
     if (code == TAMGA_OK && now >= state.high_water + TAMGA_OFFLINE_PERSIST_INTERVAL_SECS) {
-        code = raise_high_water(a, now, state.installed.jti);
+        code = raise_high_water(a, now, state.installed.jti, overtaken);
     }
     if (code != TAMGA_OK) {
         tamga_offline_verified_free(verified);
@@ -558,6 +559,20 @@ TamgaErrorCode tamga_offline_activator_verify_installed(TamgaOfflineActivator *a
     *out = verified;
     tamga_offline_bundle_free(bundle);
     tamga_offline_state_clear(&state);
+    return code;
+}
+
+TamgaErrorCode tamga_offline_activator_verify_installed(TamgaOfflineActivator *a,
+                                                        TamgaOfflineVerified **out) {
+    bool overtaken = false;
+    TamgaErrorCode code = verify_installed_once(a, out, &overtaken);
+
+    if (overtaken) {
+        /* A renewal landed while this call verified the old bundle: verify the
+         * new one from the fresh record. One retry, never a loop. */
+        overtaken = false;
+        code = verify_installed_once(a, out, &overtaken);
+    }
     return code;
 }
 
