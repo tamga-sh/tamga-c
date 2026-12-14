@@ -116,7 +116,7 @@ TT_TEST(a_regular_state_file_that_fails_to_open_is_a_backend_error_never_tampere
     char dir[512];
     char state[640];
     char msg[MSG];
-    static const int errnos[] = {ENXIO, ENODEV, EOPNOTSUPP};
+    static const int errnos[] = {ENXIO, ENODEV, EOPNOTSUPP, ELOOP};
     size_t i;
 
     /* A30b: a flaky mount must not send the owner to the recovery that overwrites the record. */
