@@ -564,6 +564,81 @@ TT_TEST(a_leftover_temp_file_is_never_read_and_the_stale_ones_are_swept_on_the_n
     ot_remove_tree(dir);
 }
 
+#if !defined(_WIN32)
+TT_TEST(permission_failures_are_backend_errors_that_name_the_path) {
+    char dir[512];
+    char state[700];
+    char message[512];
+    char text[64];
+    size_t len = 0u;
+    TamgaOfflineFileBackend *b;
+    TamgaOfflineFsLock *lock = NULL;
+
+    /* Skipped when the process can ignore permissions (root). */
+    if (geteuid() == 0) {
+        return;
+    }
+    TT_ASSERT(ot_make_temp_dir(dir, sizeof(dir)));
+    b = backend_in(dir);
+    TT_ASSERT_NOT_NULL(b);
+    TT_ASSERT_EQ_INT(store_bytes(b, "data", message, sizeof(message)), TAMGA_OFFLINE_STATE_OK);
+    (void)snprintf(state, sizeof(state), "%s", b->path);
+
+    /* A file that cannot be opened for reading. */
+    TT_ASSERT_EQ_INT(chmod(state, 0), 0);
+    TT_ASSERT_EQ_INT(load_text(b, text, sizeof(text), &len, message, sizeof(message)),
+                     TAMGA_OFFLINE_STATE_ERROR);
+    TT_ASSERT_NOT_NULL(strstr(message, "cannot open"));
+    TT_ASSERT_EQ_INT(chmod(state, 0600), 0);
+
+    /* A directory the record cannot be written into, and one that cannot be locked in. */
+    TT_ASSERT_EQ_INT(chmod(dir, 0500), 0);
+    TT_ASSERT_EQ_INT(store_bytes(b, "more", message, sizeof(message)), TAMGA_OFFLINE_STATE_ERROR);
+    TT_ASSERT_NOT_NULL(strstr(message, "cannot create a temporary file"));
+    TT_ASSERT_EQ_INT(tamga_offline_fs_lock(dir, true, 50, &lock, message, sizeof(message)),
+                     TAMGA_OFFLINE_STATE_ERROR);
+    TT_ASSERT_NULL(lock);
+    TT_ASSERT_NOT_NULL(strstr(message, "lock"));
+    TT_ASSERT_EQ_INT(chmod(dir, 0700), 0);
+
+    tamga_offline_file_backend_free(b);
+    ot_remove_tree(dir);
+}
+
+TT_TEST(a_state_directory_that_cannot_be_created_is_a_backend_error) {
+    char dir[512];
+    char blocker[600];
+    char nested[700];
+    char message[512];
+    TamgaOfflineFsLock *lock = NULL;
+
+    TT_ASSERT(ot_make_temp_dir(dir, sizeof(dir)));
+    (void)snprintf(blocker, sizeof(blocker), "%s" OT_SEP "a-file", dir);
+    write_file(blocker, "x", 1u);
+    (void)snprintf(nested, sizeof(nested), "%s" OT_SEP "sub", blocker);
+    TT_ASSERT_EQ_INT(tamga_offline_fs_lock(nested, true, 50, &lock, message, sizeof(message)),
+                     TAMGA_OFFLINE_STATE_ERROR);
+    TT_ASSERT_NULL(lock);
+    TT_ASSERT_NOT_NULL(strstr(message, "cannot create the state directory"));
+    ot_remove_tree(dir);
+}
+
+TT_TEST(a_state_path_that_is_a_directory_cannot_be_replaced_and_is_named) {
+    char dir[512];
+    char message[512];
+    TamgaOfflineFileBackend *b;
+
+    TT_ASSERT(ot_make_temp_dir(dir, sizeof(dir)));
+    b = backend_in(dir);
+    TT_ASSERT_NOT_NULL(b);
+    TT_ASSERT_EQ_INT(mkdir(b->path, 0700), 0);
+    TT_ASSERT_EQ_INT(store_bytes(b, "data", message, sizeof(message)), TAMGA_OFFLINE_STATE_ERROR);
+    TT_ASSERT_NOT_NULL(strstr(message, b->path));
+    tamga_offline_file_backend_free(b);
+    ot_remove_tree(dir);
+}
+#endif
+
 TT_TEST(the_default_state_directory_follows_the_platform_convention) {
     char *dir = NULL;
     const char *account = "01936F3E-0000-7000-8000-00000000A001";
@@ -647,6 +722,11 @@ int main(void) {
     TT_RUN(the_state_lock_excludes_a_second_holder_until_it_is_released);
     TT_RUN(a_file_over_two_mebibytes_is_invalid_and_exactly_two_is_read);
     TT_RUN(a_leftover_temp_file_is_never_read_and_the_stale_ones_are_swept_on_the_next_write);
+#if !defined(_WIN32)
+    TT_RUN(permission_failures_are_backend_errors_that_name_the_path);
+    TT_RUN(a_state_directory_that_cannot_be_created_is_a_backend_error);
+    TT_RUN(a_state_path_that_is_a_directory_cannot_be_replaced_and_is_named);
+#endif
     TT_RUN(the_default_state_directory_follows_the_platform_convention);
 #endif
     return TT_SUMMARY();

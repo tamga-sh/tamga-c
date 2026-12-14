@@ -380,7 +380,7 @@ TamgaOfflineStateStatus tamga_offline_fs_lock(const char *dir, bool create_dir, 
     size_t dir_len;
     size_t name_len = wcslen(LOCK_FILE_NAME);
     DWORD code;
-    int waited_ms = 0;
+    ULONGLONG deadline = GetTickCount64() + (ULONGLONG)(timeout_ms > 0 ? timeout_ms : 0);
 
     *out = NULL;
     if (wdir == NULL) {
@@ -435,12 +435,11 @@ TamgaOfflineStateStatus tamga_offline_fs_lock(const char *dir, bool create_dir, 
             say(message, cap, "cannot lock the state directory", code);
             goto fail;
         }
-        if (waited_ms >= timeout_ms) {
+        if (GetTickCount64() >= deadline) {
             say(message, cap, "the state directory is locked by another holder", 0u);
             goto fail;
         }
         Sleep(LOCK_POLL_MS);
-        waited_ms += LOCK_POLL_MS;
     }
     lock->file = file;
     *out = lock;
