@@ -283,9 +283,12 @@ TamgaOfflineStateStatus tamga_offline_fs_store(const char *dir, const char *path
         say(message, cap, "the state path is not valid UTF-8", 0u);
         goto done;
     }
-    /* Never replace, and never delete, something that is not a regular file. */
+    /* Never replace, and never delete, something that is neither a regular file
+     * nor a link: a file link is renamed over itself, never followed (A30). */
     if (GetFileAttributesExW(wpath, GetFileExInfoStandard, &existing) &&
-        !is_regular(existing.dwFileAttributes)) {
+        !is_regular(existing.dwFileAttributes) &&
+        !(((existing.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) &&
+          ((existing.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0u))) {
         if (cap > 0u) {
             (void)snprintf(message, cap,
                            "%s: %s; the SDK never deletes it, remove it by hand and retry", path,
@@ -358,6 +361,99 @@ done:
     tamga_free(wpath);
     tamga_free(temp);
     return status;
+}
+
+#define LOCK_FILE_NAME L".offline-state-v1.lock"
+#define LOCK_POLL_MS 5
+
+struct TamgaOfflineFsLock {
+    HANDLE file;
+};
+
+TamgaOfflineStateStatus tamga_offline_fs_lock(const char *dir, int timeout_ms,
+                                              TamgaOfflineFsLock **out, char *message, size_t cap) {
+    wchar_t *wdir = to_wide(dir);
+    wchar_t *path = NULL;
+    TamgaOfflineFsLock *lock = NULL;
+    HANDLE file = INVALID_HANDLE_VALUE;
+    OVERLAPPED range;
+    size_t dir_len;
+    size_t name_len = wcslen(LOCK_FILE_NAME);
+    DWORD code;
+    int waited_ms = 0;
+
+    *out = NULL;
+    if (wdir == NULL) {
+        say(message, cap, "the state path is not valid UTF-8", 0u);
+        return TAMGA_OFFLINE_STATE_ERROR;
+    }
+    code = make_dir(wdir);
+    if (code != 0u) {
+        say(message, cap, "cannot create the state directory", code);
+        tamga_free(wdir);
+        return TAMGA_OFFLINE_STATE_ERROR;
+    }
+    dir_len = wcslen(wdir);
+    path = (wchar_t *)tamga_malloc((dir_len + 1u + name_len + 1u) * sizeof(wchar_t));
+    lock = (TamgaOfflineFsLock *)tamga_calloc(1u, sizeof(*lock));
+    if (path == NULL || lock == NULL) {
+        say(message, cap, "out of memory locking the state directory", 0u);
+        goto fail;
+    }
+    memcpy(path, wdir, dir_len * sizeof(wchar_t));
+    path[dir_len] = L'\\';
+    memcpy(path + dir_len + 1u, LOCK_FILE_NAME, (name_len + 1u) * sizeof(wchar_t));
+    file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE,
+                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_ALWAYS,
+                       FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) {
+        say(message, cap, "cannot open the lock file in the state directory", GetLastError());
+        goto fail;
+    }
+    for (;;) {
+        memset(&range, 0, sizeof(range));
+        if (LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0u, 1u, 0u,
+                       &range)) {
+            break;
+        }
+        code = GetLastError();
+        if (code != ERROR_LOCK_VIOLATION) {
+            say(message, cap, "cannot lock the state directory", code);
+            goto fail;
+        }
+        if (waited_ms >= timeout_ms) {
+            say(message, cap, "the state directory is locked by another holder", 0u);
+            goto fail;
+        }
+        Sleep(LOCK_POLL_MS);
+        waited_ms += LOCK_POLL_MS;
+    }
+    lock->file = file;
+    *out = lock;
+    tamga_free(wdir);
+    tamga_free(path);
+    return TAMGA_OFFLINE_STATE_OK;
+
+fail:
+    if (file != INVALID_HANDLE_VALUE) {
+        (void)CloseHandle(file);
+    }
+    tamga_free(wdir);
+    tamga_free(path);
+    tamga_free(lock);
+    return TAMGA_OFFLINE_STATE_ERROR;
+}
+
+void tamga_offline_fs_unlock(TamgaOfflineFsLock *lock) {
+    OVERLAPPED range;
+
+    if (lock == NULL) {
+        return;
+    }
+    memset(&range, 0, sizeof(range));
+    (void)UnlockFileEx(lock->file, 0u, 1u, 0u, &range);
+    (void)CloseHandle(lock->file);
+    tamga_free(lock);
 }
 
 #endif /* _WIN32 */

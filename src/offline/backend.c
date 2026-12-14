@@ -13,6 +13,12 @@
 #include "tamga_mem.h"
 #include "util/uuid.h"
 
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 #endif
@@ -116,6 +122,38 @@ static char *join_path(const char *dir, const char *name) {
     return path;
 }
 
+/* The directory as an absolute path, so a later chdir() cannot move the state
+ * (A32). NULL when memory or the working directory cannot be had. */
+static char *absolute_dir(const char *dir) {
+#if defined(_WIN32)
+    DWORD needed = GetFullPathNameA(dir, 0u, NULL, NULL);
+    char *full;
+
+    if (needed == 0u) {
+        return NULL;
+    }
+    full = (char *)tamga_malloc((size_t)needed + 1u);
+    if (full == NULL) {
+        return NULL;
+    }
+    if (GetFullPathNameA(dir, needed + 1u, full, NULL) == 0u) {
+        tamga_free(full);
+        return NULL;
+    }
+    return full;
+#else
+    char cwd[4096];
+
+    if (dir[0] == '/') {
+        return tamga_strdup(dir);
+    }
+    if (getcwd(cwd, sizeof(cwd)) == NULL) {
+        return NULL;
+    }
+    return join_path(cwd, dir);
+#endif
+}
+
 TamgaErrorCode tamga_offline_file_backend_new(const char *dir, TamgaOfflineFileBackend **out) {
     TamgaOfflineFileBackend *backend;
 
@@ -130,9 +168,14 @@ TamgaErrorCode tamga_offline_file_backend_new(const char *dir, TamgaOfflineFileB
     if (backend == NULL) {
         return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not allocate the state backend");
     }
-    backend->dir = tamga_strdup(dir);
-    backend->path = join_path(dir, TAMGA_OFFLINE_STATE_FILE_NAME);
-    if (backend->dir == NULL || backend->path == NULL) {
+    backend->dir = absolute_dir(dir);
+    if (backend->dir == NULL) {
+        tamga_offline_file_backend_free(backend);
+        return tamga_error_set(TAMGA_ERR_OFFLINE_CONFIG_INVALID,
+                               "the state directory could not be made absolute");
+    }
+    backend->path = join_path(backend->dir, TAMGA_OFFLINE_STATE_FILE_NAME);
+    if (backend->path == NULL) {
         tamga_offline_file_backend_free(backend);
         return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not allocate the state backend");
     }

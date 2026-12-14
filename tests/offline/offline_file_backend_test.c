@@ -12,7 +12,9 @@
 #if !defined(_WIN32)
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/un.h>
 #endif
 
 static TamgaOfflineFileBackend *backend_in(const char *dir) {
@@ -245,7 +247,7 @@ TT_TEST(a_successful_write_leaves_no_temp_file) {
     ot_remove_tree(dir);
 }
 
-TT_TEST(a_symbolic_link_is_never_followed_read_or_replaced) {
+TT_TEST(a_symbolic_link_is_never_followed_and_a_store_replaces_the_link_itself) {
     char dir[512];
     char target[600];
     char link_path[600];
@@ -266,15 +268,23 @@ TT_TEST(a_symbolic_link_is_never_followed_read_or_replaced) {
     TT_ASSERT_EQ_INT(load_text(b, out, sizeof(out), &len, message, sizeof(message)),
                      TAMGA_OFFLINE_STATE_INVALID);
     TT_ASSERT_NOT_NULL(strstr(message, "symbolic link"));
+    /* A30: the link itself is renamed over, so the A1 recovery can succeed. */
     TT_ASSERT_EQ_INT(store_bytes(b, "replacement", message, sizeof(message)),
-                     TAMGA_OFFLINE_STATE_ERROR);
-    TT_ASSERT_NOT_NULL(strstr(message, "remove it"));
+                     TAMGA_OFFLINE_STATE_OK);
     f = fopen(target, "rb");
     TT_ASSERT_NOT_NULL(f);
     (void)fread(check, 1u, 12u, f);
     (void)fclose(f);
     TT_ASSERT_EQ_STR(check, "target-bytes");
-    TT_ASSERT_EQ_INT(mode_of(link_path) >= 0, 1);
+    {
+        struct stat st;
+
+        TT_ASSERT_EQ_INT(lstat(link_path, &st), 0);
+        TT_ASSERT(S_ISREG(st.st_mode));
+    }
+    TT_ASSERT_EQ_INT(load_text(b, out, sizeof(out), &len, message, sizeof(message)),
+                     TAMGA_OFFLINE_STATE_OK);
+    TT_ASSERT_EQ_SIZE(len, 11u);
     tamga_offline_file_backend_free(b);
     ot_remove_tree(dir);
 }
@@ -308,6 +318,8 @@ TT_TEST(a_directory_at_the_state_path_is_invalid_to_read_and_never_replaced) {
 TT_TEST(a_fifo_at_the_state_path_does_not_block_the_read) {
     char dir[512];
     char at[600];
+    char message[256];
+    struct stat st;
     char out[8];
     size_t len = 0u;
     TamgaOfflineFileBackend *b;
@@ -318,7 +330,96 @@ TT_TEST(a_fifo_at_the_state_path_does_not_block_the_read) {
     b = backend_in(dir);
     TT_ASSERT_NOT_NULL(b);
     TT_ASSERT_EQ_INT(load_text(b, out, sizeof(out), &len, NULL, 0u), TAMGA_OFFLINE_STATE_INVALID);
+    TT_ASSERT_EQ_INT(store_bytes(b, "x", message, sizeof(message)), TAMGA_OFFLINE_STATE_ERROR);
+    TT_ASSERT_NOT_NULL(strstr(message, TAMGA_OFFLINE_STATE_FILE_NAME));
+    TT_ASSERT_EQ_INT(lstat(at, &st), 0);
+    TT_ASSERT(S_ISFIFO(st.st_mode));
     tamga_offline_file_backend_free(b);
+    ot_remove_tree(dir);
+}
+
+TT_TEST(a_socket_at_the_state_path_is_invalid_to_read_and_never_replaced) {
+    char dir[512];
+    char at[600];
+    char message[256];
+    char out[8];
+    size_t len = 0u;
+    struct stat st;
+    struct sockaddr_un addr;
+    TamgaOfflineFileBackend *b;
+    int sock;
+
+    TT_ASSERT(ot_make_temp_dir(dir, sizeof(dir)));
+    (void)snprintf(at, sizeof(at), "%s/" TAMGA_OFFLINE_STATE_FILE_NAME, dir);
+    sock = socket(AF_UNIX, SOCK_STREAM, 0);
+    TT_ASSERT(sock >= 0);
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    TT_ASSERT(strlen(at) < sizeof(addr.sun_path));
+    memcpy(addr.sun_path, at, strlen(at) + 1u);
+    TT_ASSERT_EQ_INT(bind(sock, (const struct sockaddr *)&addr, sizeof(addr)), 0);
+    b = backend_in(dir);
+    TT_ASSERT_NOT_NULL(b);
+    TT_ASSERT_EQ_INT(load_text(b, out, sizeof(out), &len, message, sizeof(message)),
+                     TAMGA_OFFLINE_STATE_INVALID);
+    TT_ASSERT_EQ_INT(store_bytes(b, "x", message, sizeof(message)), TAMGA_OFFLINE_STATE_ERROR);
+    TT_ASSERT_NOT_NULL(strstr(message, "remove it"));
+    TT_ASSERT_EQ_INT(lstat(at, &st), 0);
+    TT_ASSERT(S_ISSOCK(st.st_mode));
+    (void)close(sock);
+    tamga_offline_file_backend_free(b);
+    ot_remove_tree(dir);
+}
+
+TT_TEST(the_directory_is_made_absolute_when_the_backend_is_built) {
+    char dir[512];
+    char cwd[1024];
+    char old[1024];
+    char message[256];
+    TamgaOfflineFileBackend *b;
+    char *base;
+
+    /* A32: a later chdir() must not move the state. */
+    TT_ASSERT(ot_make_temp_dir(dir, sizeof(dir)));
+    TT_ASSERT(getcwd(old, sizeof(old)) != NULL);
+    TT_ASSERT_EQ_INT(chdir(dir), 0);
+    b = backend_in("relative-state");
+    TT_ASSERT_NOT_NULL(b);
+    TT_ASSERT(b->dir[0] == '/');
+    TT_ASSERT(b->path[0] == '/');
+    TT_ASSERT_EQ_INT(chdir("/"), 0);
+    TT_ASSERT_EQ_INT(store_bytes(b, "kept", message, sizeof(message)), TAMGA_OFFLINE_STATE_OK);
+    TT_ASSERT_EQ_INT(chdir(old), 0);
+    base = (char *)malloc(1100u);
+    TT_ASSERT_NOT_NULL(base);
+    (void)snprintf(base, 1100u, "%s/relative-state/" TAMGA_OFFLINE_STATE_FILE_NAME, dir);
+    TT_ASSERT_EQ_INT(mode_of(base) >= 0, 1);
+    (void)cwd;
+    free(base);
+    tamga_offline_file_backend_free(b);
+    ot_remove_tree(dir);
+}
+
+TT_TEST(the_state_lock_excludes_a_second_holder_until_it_is_released) {
+    char dir[512];
+    char message[256];
+    TamgaOfflineFsLock *first = NULL;
+    TamgaOfflineFsLock *second = NULL;
+
+    /* A27 */
+    TT_ASSERT(ot_make_temp_dir(dir, sizeof(dir)));
+    TT_ASSERT_EQ_INT(tamga_offline_fs_lock(dir, 1000, &first, message, sizeof(message)),
+                     TAMGA_OFFLINE_STATE_OK);
+    TT_ASSERT_NOT_NULL(first);
+    TT_ASSERT_EQ_INT(tamga_offline_fs_lock(dir, 100, &second, message, sizeof(message)),
+                     TAMGA_OFFLINE_STATE_ERROR);
+    TT_ASSERT_NULL(second);
+    TT_ASSERT_NOT_NULL(strstr(message, "locked"));
+    tamga_offline_fs_unlock(first);
+    TT_ASSERT_EQ_INT(tamga_offline_fs_lock(dir, 100, &second, message, sizeof(message)),
+                     TAMGA_OFFLINE_STATE_OK);
+    tamga_offline_fs_unlock(second);
+    tamga_offline_fs_unlock(NULL);
     ot_remove_tree(dir);
 }
 
@@ -474,9 +575,12 @@ int main(void) {
     TT_RUN(the_file_is_private_and_a_created_directory_chain_is_private_too);
     TT_RUN(an_existing_directory_keeps_its_owners_mode);
     TT_RUN(a_successful_write_leaves_no_temp_file);
-    TT_RUN(a_symbolic_link_is_never_followed_read_or_replaced);
+    TT_RUN(a_symbolic_link_is_never_followed_and_a_store_replaces_the_link_itself);
     TT_RUN(a_directory_at_the_state_path_is_invalid_to_read_and_never_replaced);
     TT_RUN(a_fifo_at_the_state_path_does_not_block_the_read);
+    TT_RUN(a_socket_at_the_state_path_is_invalid_to_read_and_never_replaced);
+    TT_RUN(the_directory_is_made_absolute_when_the_backend_is_built);
+    TT_RUN(the_state_lock_excludes_a_second_holder_until_it_is_released);
     TT_RUN(a_file_over_two_mebibytes_is_invalid_and_exactly_two_is_read);
     TT_RUN(a_leftover_temp_file_is_never_read_and_the_stale_ones_are_swept_on_the_next_write);
     TT_RUN(the_default_state_directory_follows_the_platform_convention);

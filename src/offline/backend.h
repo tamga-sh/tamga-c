@@ -32,7 +32,7 @@ void tamga_offline_state_result_adopt(TamgaOfflineStateResult *result, unsigned 
 /* --- the file backend ------------------------------------------------------- */
 
 typedef struct TamgaOfflineFileBackend {
-    char *dir;
+    char *dir; /* absolute (A32) */
     char *path;
 } TamgaOfflineFileBackend;
 
@@ -56,13 +56,28 @@ TamgaOfflineStateStatus tamga_offline_file_backend_store(void *self, const unsig
  *   follows a symbolic link; a directory, link, FIFO or oversize file is
  *   INVALID, a missing file is EMPTY.
  * store: writes `dir`/`path` atomically (temp file in the same directory, flush,
- *   rename), creating `dir` private, and never replaces or deletes a non-regular
- *   entry at `path`.
+ *   rename), creating `dir` private. A symbolic link at `path` is replaced (the
+ *   link itself, never its target); any other non-regular entry is never
+ *   replaced or deleted.
  */
 TamgaOfflineStateStatus tamga_offline_fs_load(const char *path, unsigned char **out,
                                               size_t *out_len, char *message, size_t cap);
 TamgaOfflineStateStatus tamga_offline_fs_store(const char *dir, const char *path,
                                                const unsigned char *bytes, size_t len,
                                                char *message, size_t cap);
+
+/*
+ * The state directory's advisory lock (A27): `flock` on a sibling lock file, or
+ * LockFileEx on Windows. A holder serialises every read-modify-write of the
+ * record across threads and processes; the kernel drops it with the process, so
+ * a crashed holder never strands the directory. Polls for up to `timeout_ms`,
+ * then fails with a message that says the directory is locked.
+ */
+typedef struct TamgaOfflineFsLock TamgaOfflineFsLock;
+
+TamgaOfflineStateStatus tamga_offline_fs_lock(const char *dir, int timeout_ms,
+                                              TamgaOfflineFsLock **out, char *message, size_t cap);
+/** Releases and frees the lock; NULL is fine. */
+void tamga_offline_fs_unlock(TamgaOfflineFsLock *lock);
 
 #endif /* TAMGA_OFFLINE_BACKEND_H */

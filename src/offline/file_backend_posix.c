@@ -18,6 +18,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
@@ -74,6 +75,11 @@ TamgaOfflineStateStatus tamga_offline_fs_load(const char *path, unsigned char **
         }
         if (errno == ELOOP) {
             say(message, cap, "%s: the state path is a symbolic link", path);
+            return TAMGA_OFFLINE_STATE_INVALID;
+        }
+        if (errno == ENXIO) {
+            /* open() refuses a socket (and a FIFO nobody writes to). */
+            say(message, cap, "%s: the state path is not a regular file", path);
             return TAMGA_OFFLINE_STATE_INVALID;
         }
         say(message, cap, "cannot open %s: %s", path, strerror(errno));
@@ -249,8 +255,10 @@ TamgaOfflineStateStatus tamga_offline_fs_store(const char *dir, const char *path
     int fd;
     int err;
 
-    /* Never replace, and never delete, something that is not a regular file. */
-    if (lstat(path, &existing) == 0 && !S_ISREG(existing.st_mode)) {
+    /* Never replace, and never delete, something that is neither a regular file
+     * nor a link: a link is renamed over itself (never followed), so the owner's
+     * recovery from a planted link is a plain store (A30). */
+    if (lstat(path, &existing) == 0 && !S_ISREG(existing.st_mode) && !S_ISLNK(existing.st_mode)) {
         say(message, cap, "%s: %s; the SDK never deletes it, remove it by hand and retry", path,
             describe_kind(existing.st_mode));
         return TAMGA_OFFLINE_STATE_ERROR;
@@ -298,6 +306,89 @@ TamgaOfflineStateStatus tamga_offline_fs_store(const char *dir, const char *path
     tamga_free(temp);
     sync_dir(dir);
     return TAMGA_OFFLINE_STATE_OK;
+}
+
+#define LOCK_FILE_NAME ".offline-state-v1.lock"
+#define LOCK_POLL_NANOS 5000000L
+
+struct TamgaOfflineFsLock {
+    int fd;
+};
+
+static void sleep_poll(void) {
+    struct timespec pause;
+
+    pause.tv_sec = 0;
+    pause.tv_nsec = LOCK_POLL_NANOS;
+    (void)nanosleep(&pause, NULL);
+}
+
+TamgaOfflineStateStatus tamga_offline_fs_lock(const char *dir, int timeout_ms,
+                                              TamgaOfflineFsLock **out, char *message, size_t cap) {
+    TamgaOfflineFsLock *lock;
+    char *path;
+    size_t path_cap;
+    int waited_ms = 0;
+    int err;
+    int fd;
+
+    *out = NULL;
+    err = make_private_dir(dir);
+    if (err != 0) {
+        say(message, cap, "cannot create the state directory %s: %s", dir, strerror(err));
+        return TAMGA_OFFLINE_STATE_ERROR;
+    }
+    path_cap = strlen(dir) + 1u + sizeof(LOCK_FILE_NAME) + 1u;
+    path = (char *)tamga_malloc(path_cap);
+    lock = (TamgaOfflineFsLock *)tamga_calloc(1u, sizeof(*lock));
+    if (path == NULL || lock == NULL) {
+        tamga_free(path);
+        tamga_free(lock);
+        say(message, cap, "out of memory locking %s", dir);
+        return TAMGA_OFFLINE_STATE_ERROR;
+    }
+    (void)snprintf(path, path_cap, "%s/%s", dir, LOCK_FILE_NAME);
+    fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600);
+    if (fd < 0) {
+        say(message, cap, "cannot open the lock file %s: %s", path, strerror(errno));
+        tamga_free(path);
+        tamga_free(lock);
+        return TAMGA_OFFLINE_STATE_ERROR;
+    }
+    for (;;) {
+        if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
+            break;
+        }
+        if (errno != EWOULDBLOCK && errno != EINTR) {
+            say(message, cap, "cannot lock %s: %s", path, strerror(errno));
+            (void)close(fd);
+            tamga_free(path);
+            tamga_free(lock);
+            return TAMGA_OFFLINE_STATE_ERROR;
+        }
+        if (waited_ms >= timeout_ms) {
+            say(message, cap, "the state directory is locked by another holder (%s)", path);
+            (void)close(fd);
+            tamga_free(path);
+            tamga_free(lock);
+            return TAMGA_OFFLINE_STATE_ERROR;
+        }
+        sleep_poll();
+        waited_ms += 5;
+    }
+    tamga_free(path);
+    lock->fd = fd;
+    *out = lock;
+    return TAMGA_OFFLINE_STATE_OK;
+}
+
+void tamga_offline_fs_unlock(TamgaOfflineFsLock *lock) {
+    if (lock == NULL) {
+        return;
+    }
+    (void)flock(lock->fd, LOCK_UN);
+    (void)close(lock->fd);
+    tamga_free(lock);
 }
 
 #endif /* !_WIN32 */
