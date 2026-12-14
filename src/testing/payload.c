@@ -197,6 +197,67 @@ TamgaErrorCode tamga_testing_machine_payload(const TamgaTestingKey *key,
                                 out_payload_json);
 }
 
+/* --- offline bundle ------------------------------------------------------------ */
+
+#define TAMGA_TESTING_DEFAULT_BUNDLE_ID "01936f3e-0000-7000-8000-00000000f001"
+
+void tamga_testing_bundle_spec_init(TamgaTestingBundleSpec *spec) {
+    if (spec == NULL) {
+        return;
+    }
+    memset(spec, 0, sizeof(*spec));
+    spec->kind = "activate";
+    spec->jti = TAMGA_TESTING_DEFAULT_BUNDLE_ID;
+    spec->account_id = TAMGA_TESTING_DEFAULT_ACCOUNT_ID;
+    spec->product_id = TAMGA_TESTING_DEFAULT_PRODUCT_ID;
+    spec->license_id = TAMGA_TESTING_DEFAULT_LICENSE_ID;
+    spec->machine_id = TAMGA_TESTING_DEFAULT_MACHINE_ID;
+    spec->fingerprint = TAMGA_TESTING_DEFAULT_FINGERPRINT;
+    spec->issued_at = tamga_testing_now();
+}
+
+static bool tamga_testing_bundle_attributes(TamgaJson *attributes,
+                                            const TamgaTestingBundleSpec *spec) {
+    return tj_str(attributes, "kind", spec->kind) &&
+           tj_str(attributes, "account_id", spec->account_id) &&
+           tj_str(attributes, "product_id", spec->product_id) &&
+           tj_str(attributes, "license_id", spec->license_id) &&
+           tj_str(attributes, "machine_id", spec->machine_id) &&
+           tj_str(attributes, "fingerprint", spec->fingerprint) &&
+           tj_str(attributes, "request_nonce", spec->request_nonce) &&
+           tj_str(attributes, "request_digest", spec->request_digest) &&
+           tj_str(attributes, "license_file", spec->license_file) &&
+           tj_str(attributes, "machine_file", spec->machine_file);
+}
+
+TamgaErrorCode tamga_testing_bundle_payload(const TamgaTestingKey *key,
+                                            const TamgaTestingBundleSpec *spec,
+                                            char **out_payload_json) {
+    TamgaJson *root;
+    TamgaJson *data = NULL;
+    TamgaJson *attributes = NULL;
+    int64_t ttl;
+
+    if (spec == NULL || out_payload_json == NULL || spec->kind == NULL || spec->jti == NULL ||
+        spec->request_nonce == NULL || spec->request_digest == NULL || spec->license_file == NULL ||
+        spec->machine_file == NULL) {
+        return tamga_testing_null_argument();
+    }
+    *out_payload_json = NULL;
+    ttl = (spec->expires_at > spec->issued_at) ? spec->expires_at - spec->issued_at : 0;
+    root = tamga_json_new_object();
+    if (root == NULL || !tj_object(root, "data", &data) ||
+        !tj_str(data, "type", "offline-bundles") || !tj_str(data, "id", spec->jti) ||
+        !tj_object(data, "attributes", &attributes) ||
+        !tamga_testing_bundle_attributes(attributes, spec) ||
+        !tamga_testing_build_meta(root, key, spec->issued_at, ttl, spec->jti)) {
+        tamga_json_free(root);
+        return tamga_testing_oom("bundle payload");
+    }
+    return tamga_testing_finish(root, spec->overrides_json, true, "bundle payload",
+                                out_payload_json);
+}
+
 /* --- offline proof ------------------------------------------------------------ */
 
 void tamga_testing_proof_spec_init(TamgaTestingProofSpec *spec) {

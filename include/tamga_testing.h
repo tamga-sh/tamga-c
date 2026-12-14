@@ -254,6 +254,48 @@ TamgaErrorCode tamga_testing_machine_file_encrypted(const TamgaTestingKey *key,
                                                     const char *license_key,
                                                     const char *fingerprint, char **out_pem);
 
+/* --- offline activation bundles ------------------------------------------------ */
+
+/** The signed payload of a `.tamga` offline activation bundle (module 21). */
+typedef struct TamgaTestingBundleSpec {
+    /** "activate" or "renew". */
+    const char *kind;
+    /** The bundle id, both `data.id` and `meta.jti`. */
+    const char *jti;
+    const char *account_id;
+    const char *product_id;
+    const char *license_id;
+    const char *machine_id;
+    const char *fingerprint;
+    /** The nonce and digest of the request this bundle answers. */
+    const char *request_nonce;
+    const char *request_digest;
+    /** The two PEM files the bundle carries, from tamga_testing_license_file_encrypted()
+     *  and tamga_testing_machine_file_encrypted(). */
+    const char *license_file;
+    const char *machine_file;
+    /** meta.iat, Unix seconds. _init sets the current time. */
+    int64_t issued_at;
+    /** meta.exp, Unix seconds, or 0 to sign none. */
+    int64_t expires_at;
+    /** Merged over the payload as in TamgaTestingLicenseSpec; NULL for none. */
+    const char *overrides_json;
+} TamgaTestingBundleSpec;
+
+void tamga_testing_bundle_spec_init(TamgaTestingBundleSpec *spec);
+
+/** The bundle payload JSON for `spec`; `key` is optional and names the kid. */
+TamgaErrorCode tamga_testing_bundle_payload(const TamgaTestingKey *key,
+                                            const TamgaTestingBundleSpec *spec,
+                                            char **out_payload_json);
+
+/**
+ * A `-----BEGIN TAMGA OFFLINE BUNDLE-----` certificate (alg `base64+ml-dsa-87`)
+ * signed by `key` over `payload_json`, under the offline-bundle context.
+ */
+TamgaErrorCode tamga_testing_offline_bundle(const TamgaTestingKey *key, const char *payload_json,
+                                            char **out_pem);
+
 /* --- offline proofs ---------------------------------------------------------- */
 
 /** The signed payload of a `v3.` offline proof. */
