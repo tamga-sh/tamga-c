@@ -325,7 +325,8 @@ falls back to no backend with a message rather than failing the build.
 `TAMGA_HARDWARE_FINGERPRINT` links `iphlpapi` and `advapi32` on Windows and the
 IOKit and CoreFoundation frameworks on macOS (all of them part of the OS); with
 it `OFF` the functions are still there and every source reports
-`not-on-this-platform`. None of these options add a dependency to the library. The one thing a
+`not-on-this-platform`. On Windows the library also links `bcrypt` (the system random
+source) whatever the options are. None of these options add a dependency to the library. The one thing a
 *contributor* needs beyond a C compiler and CMake is the pinned style and
 static-analysis tooling, which CI uses at exactly these versions:
 

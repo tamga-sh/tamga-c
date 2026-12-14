@@ -9,6 +9,25 @@ target_compile_definitions(test_unit_random PRIVATE _XOPEN_SOURCE=700)
 if(APPLE)
     target_compile_definitions(test_unit_random PRIVATE _DARWIN_C_SOURCE)
 endif()
+# Without getrandom() (Linux or Android only) the /dev/urandom fallback is the one path,
+# and it does need a descriptor.
+if(NOT WIN32 AND (TAMGA_HAVE_GETRANDOM OR NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "Android")))
+    target_compile_definitions(test_unit_random PRIVATE TAMGA_RANDOM_NEEDS_NO_FD=1)
+endif()
+# The same tests with random.c compiled in and a switch that makes it skip getrandom(),
+# so the /dev/urandom path of a libc or kernel without it runs here too. Linux only:
+# elsewhere the source is arc4random_buf or BCryptGenRandom and has no fallback.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    tamga_add_whitebox_test(test_unit_random_fallback random_test.c
+        DEPS ${CMAKE_SOURCE_DIR}/src/util/random.c
+             ${CMAKE_SOURCE_DIR}/tests/support/random_seam.c)
+    tamga_configure_offline(test_unit_random_fallback)
+    target_compile_definitions(test_unit_random_fallback PRIVATE TAMGA_RANDOM_TEST_SEAM=1
+                                                                _XOPEN_SOURCE=700)
+    if(TAMGA_HAVE_GETRANDOM)
+        target_compile_definitions(test_unit_random_fallback PRIVATE TAMGA_RANDOM_NEEDS_NO_FD=1)
+    endif()
+endif()
 tamga_add_test(test_unit_uuid    uuid_test.c)
 tamga_add_test(test_unit_rfc3339 rfc3339_test.c)
 tamga_add_test(test_unit_mem     mem_test.c)

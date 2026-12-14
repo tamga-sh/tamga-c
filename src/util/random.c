@@ -4,15 +4,18 @@
 
 #if defined(_WIN32)
 #include <windows.h>
-/* RtlGenRandom, exported by advapi32 under this name and absent from the
- * public headers. Used by every major runtime for exactly this purpose, and
- * unlike BCryptGenRandom it needs no extra import library. */
-BOOLEAN NTAPI SystemFunction036(PVOID buffer, ULONG length);
+
+#include <bcrypt.h>
 #elif defined(__linux__)
 #include <errno.h>
 #include <fcntl.h>
-#include <sys/random.h>
 #include <unistd.h>
+#if defined(HAVE_GETRANDOM)
+#include <sys/random.h>
+#endif
+#if defined(TAMGA_RANDOM_TEST_SEAM)
+#include "support/random_seam.h"
+#endif
 #endif
 
 #if defined(_WIN32)
@@ -21,7 +24,7 @@ bool tamga_os_random(unsigned char *out, size_t len) {
     while (len > 0u) {
         ULONG chunk = (len > 0x10000000u) ? 0x10000000u : (ULONG)len;
 
-        if (SystemFunction036(out, chunk) == 0) {
+        if (!BCRYPT_SUCCESS(BCryptGenRandom(NULL, out, chunk, BCRYPT_USE_SYSTEM_PREFERRED_RNG))) {
             return false;
         }
         out += chunk;
@@ -32,8 +35,9 @@ bool tamga_os_random(unsigned char *out, size_t len) {
 
 #elif defined(__linux__)
 
-/* Only for a kernel without getrandom(). The descriptor is closed on exec, so it
- * never leaks into a child process while the read is in flight. */
+/* Only for a libc or a kernel without getrandom() (glibc before 2.25, Android before API
+ * 28, a kernel before 3.17). The descriptor is closed on exec, so it never leaks into a
+ * child process while the read is in flight. */
 static bool read_urandom(unsigned char *out, size_t len) {
     int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
     bool ok = fd >= 0;
@@ -57,6 +61,12 @@ static bool read_urandom(unsigned char *out, size_t len) {
 }
 
 bool tamga_os_random(unsigned char *out, size_t len) {
+#if defined(HAVE_GETRANDOM)
+#if defined(TAMGA_RANDOM_TEST_SEAM)
+    if (tamga_test_random_skip_getrandom) {
+        return read_urandom(out, len);
+    }
+#endif
     /* getrandom() needs no descriptor, so a process that has run out of them can
      * still draw a nonce. */
     while (len > 0u) {
@@ -72,6 +82,9 @@ bool tamga_os_random(unsigned char *out, size_t len) {
         len -= (size_t)got;
     }
     return true;
+#else
+    return read_urandom(out, len);
+#endif
 }
 
 #else
