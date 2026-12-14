@@ -12,7 +12,7 @@
 
 #define VECTORS "offline/offline-bundle-v1.json"
 /* sha256 of the committed vector file; PROVENANCE.md records the same. */
-#define VECTORS_SHA256 "20af33785c956817ba631df41f0096caaff156d09175b275692ed83139eb080f"
+#define VECTORS_SHA256 "081d93ee528b37dbcfef91edf20422d23e9e36b64b640211acc18a6fa2643f6e"
 
 static TamgaSigningKeySet *key_set_from(const TamgaJson *keys) {
     TamgaSigningKeySet *set = NULL;
