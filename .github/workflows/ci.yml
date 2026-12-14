@@ -457,7 +457,10 @@ jobs:
   fuzz:
     name: fuzz smoke
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # 17 targets x 60 s is 17 minutes of fuzzing, plus the instrumented build and
+    # the apt install; the budget leaves a wide margin for a slow runner, and a
+    # new target must raise it rather than be dropped.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev clang
@@ -492,7 +495,8 @@ jobs:
       # "instrumentation is gone", not on normal run-to-run variation.
       #
       # Verified by rebuilding the harnesses in the broken shape: every
-      # target came back between cov 1 and cov 5 and the gate failed all six.
+      # target came back between cov 1 and cov 5 and the gate failed every one
+      # (six, at the time).
       # Seeded and instrumented, the same targets reach 137 to 1664 in eight
       # seconds.
       - name: Run each target for 60 seconds
