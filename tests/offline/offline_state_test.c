@@ -29,7 +29,7 @@ static void sealer_for(TamgaOfflineSealer *sealer, const char *key, const char *
 static TamgaOfflineState sample(void) {
     TamgaOfflineState s;
     TamgaOfflinePending p;
-    TamgaOfflineReceipt r;
+    TamgaOfflineStoredReceipt r;
     TamgaOfflineInstalled in;
 
     tamga_offline_state_init(&s);
@@ -376,7 +376,7 @@ TT_TEST(tombstones_keep_the_newest_sixteen_without_duplicates) {
 
 TT_TEST(receipts_are_removed_by_index_keeping_the_order_and_are_bounded) {
     TamgaOfflineState s;
-    TamgaOfflineReceipt r;
+    TamgaOfflineStoredReceipt r;
     unsigned i;
 
     tamga_offline_state_init(&s);

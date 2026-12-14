@@ -48,7 +48,7 @@ typedef struct TamgaOfflinePending {
 /* A deactivation request handed out when the seat was given back. It lives
  * apart from the pending request so a later activation can never overwrite it:
  * only an explicit clear removes it. */
-typedef struct TamgaOfflineReceipt {
+typedef struct TamgaOfflineStoredReceipt {
     char jti[TAMGA_UUID_STRING_SIZE];
     char nonce[TAMGA_OFFLINE_NONCE_LEN + 1u];
     char digest[TAMGA_OFFLINE_DIGEST_LEN + 1u];
@@ -56,7 +56,7 @@ typedef struct TamgaOfflineReceipt {
     char *text;
     char license_id[TAMGA_UUID_STRING_SIZE];
     char machine_id[TAMGA_UUID_STRING_SIZE];
-} TamgaOfflineReceipt;
+} TamgaOfflineStoredReceipt;
 
 /* The bundle in force. */
 typedef struct TamgaOfflineInstalled {
@@ -74,7 +74,7 @@ typedef struct TamgaOfflineState {
     bool has_pending;
     TamgaOfflinePending pending;
     /* Outstanding receipts, oldest first. */
-    TamgaOfflineReceipt receipts[TAMGA_OFFLINE_MAX_RECEIPTS];
+    TamgaOfflineStoredReceipt receipts[TAMGA_OFFLINE_MAX_RECEIPTS];
     size_t receipt_count;
     bool has_installed;
     TamgaOfflineInstalled installed;
@@ -108,7 +108,7 @@ TAMGA_NODISCARD bool tamga_offline_state_set_pending(TamgaOfflineState *state,
                                                      const char *text);
 /** Appends a receipt (copying `text`); false when full or out of memory. */
 TAMGA_NODISCARD bool tamga_offline_state_add_receipt(TamgaOfflineState *state,
-                                                     const TamgaOfflineReceipt *receipt,
+                                                     const TamgaOfflineStoredReceipt *receipt,
                                                      const char *text);
 /** Takes a copy of `bundle_text` as the installed bundle. */
 TAMGA_NODISCARD bool tamga_offline_state_set_installed(TamgaOfflineState *state,

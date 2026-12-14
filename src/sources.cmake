@@ -63,6 +63,9 @@ set(TAMGA_SOURCES
     src/offline/bundle.c
     src/offline/state.c
     src/offline/backend.c
+    src/offline/activator.c
+    src/offline/activator_results.c
+    src/offline/activator_flow.c
 
     # --- HTTP (transport-agnostic; backends are added by CMake) ----------
     src/http/transport.c

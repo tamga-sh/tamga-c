@@ -331,13 +331,12 @@ static TamgaJson *machine_json(const TamgaOfflineMachineInfo *m) {
     if (obj == NULL) {
         return NULL;
     }
-    if (m != NULL &&
-        ((m->name != NULL && !set_string(obj, "name", m->name)) ||
-         (m->hostname != NULL && !set_string(obj, "hostname", m->hostname)) ||
-         (m->platform != NULL && !set_string(obj, "platform", m->platform)) ||
-         (m->has_cores && !set_int(obj, "cores", m->cores)) ||
-         (m->has_memory && !set_int(obj, "memory", m->memory)) ||
-         (m->has_disk && !set_int(obj, "disk", m->disk)))) {
+    if (m != NULL && ((m->name != NULL && !set_string(obj, "name", m->name)) ||
+                      (m->hostname != NULL && !set_string(obj, "hostname", m->hostname)) ||
+                      (m->platform != NULL && !set_string(obj, "platform", m->platform)) ||
+                      (m->has_cores && !set_int(obj, "cores", m->cores)) ||
+                      (m->has_memory && !set_int(obj, "memory", m->memory)) ||
+                      (m->has_disk && !set_int(obj, "disk", m->disk)))) {
         tamga_json_free(obj);
         return NULL;
     }
@@ -350,11 +349,16 @@ static TamgaJson *meta_json(const char *scheme, const char *source) {
     if (obj == NULL) {
         return NULL;
     }
-    if (!set_string(obj, "scheme", scheme) || (source != NULL && !set_string(obj, "source", source))) {
+    if (!set_string(obj, "scheme", scheme) ||
+        (source != NULL && !set_string(obj, "source", source))) {
         tamga_json_free(obj);
         return NULL;
     }
     return obj;
+}
+
+bool tamga_offline_fingerprint_is_acceptable(const char *fingerprint) {
+    return is_bounded_utf8(fingerprint, TAMGA_OFFLINE_MAX_FINGERPRINT_BYTES);
 }
 
 /* --- encoding -------------------------------------------------------------- */
@@ -417,8 +421,8 @@ TamgaErrorCode tamga_offline_request_wrap(TamgaOfflineKind kind, const char *tex
         while (base_len > 0u && page_base_url[base_len - 1u] == '/') {
             base_len--;
         }
-        url_cap = base_len + 1u + (TAMGA_UUID_STRING_SIZE - 1u) + strlen("/activate#r=") +
-                  text_len + 1u;
+        url_cap =
+            base_len + 1u + (TAMGA_UUID_STRING_SIZE - 1u) + strlen("/activate#r=") + text_len + 1u;
         req->url = (char *)tamga_malloc(url_cap);
         if (req->url == NULL) {
             tamga_offline_request_free(req);
@@ -477,8 +481,7 @@ static TamgaJson *payload_json(const TamgaOfflineRequestInputs *in, const char *
 }
 
 TamgaErrorCode tamga_offline_request_encode(const TamgaOfflineRequestInputs *in,
-                                            const char *page_base_url,
-                                            TamgaOfflineRequest **out) {
+                                            const char *page_base_url, TamgaOfflineRequest **out) {
     char account[TAMGA_UUID_STRING_SIZE];
     char product[TAMGA_UUID_STRING_SIZE];
     char license[TAMGA_UUID_STRING_SIZE];
@@ -558,8 +561,8 @@ TamgaErrorCode tamga_offline_request_encode(const TamgaOfflineRequestInputs *in,
     tamga_buf_init(&text);
     tamga_buf_append_str(&text, TAMGA_OFFLINE_REQUEST_PREFIX);
     for (i = 0u; b64[i] != '\0' && b64[i] != '='; i++) {
-        tamga_buf_append_byte(&text, (unsigned char)((b64[i] == '+') ? '-'
-                                                       : ((b64[i] == '/') ? '_' : b64[i])));
+        tamga_buf_append_byte(
+            &text, (unsigned char)((b64[i] == '+') ? '-' : ((b64[i] == '/') ? '_' : b64[i])));
     }
     tamga_free(b64);
     text_str = tamga_buf_detach_string(&text, &text_len);

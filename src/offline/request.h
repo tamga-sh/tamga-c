@@ -41,7 +41,7 @@ typedef struct TamgaOfflineRequestInputs {
     const char *machine_id; /* NULL -> null on the wire */
     const char *fingerprint;
     const char *scheme;
-    const char *source; /* NULL -> omitted */
+    const char *source;                     /* NULL -> omitted */
     const TamgaOfflineMachineInfo *machine; /* NULL -> {} */
     const char *nonce;
     int64_t iat;
@@ -57,6 +57,9 @@ const char *tamga_offline_kind_name(TamgaOfflineKind kind);
  */
 bool tamga_offline_text_is_acceptable(const char *text, size_t max_bytes);
 
+/** A fingerprint as the server accepts it: 1 to 255 bytes of valid UTF-8. */
+bool tamga_offline_fingerprint_is_acceptable(const char *fingerprint);
+
 /** A fresh nonce: 32 CSPRNG bytes as 43 base64url characters plus a NUL. */
 TAMGA_NODISCARD TamgaErrorCode tamga_offline_new_nonce(char out[TAMGA_OFFLINE_NONCE_LEN + 1u]);
 
@@ -64,16 +67,18 @@ TAMGA_NODISCARD TamgaErrorCode tamga_offline_new_nonce(char out[TAMGA_OFFLINE_NO
 bool tamga_offline_nonce_is_canonical(const char *nonce, size_t len);
 
 /** Builds the request text and its companions. `page_base_url` may be NULL. */
-TAMGA_NODISCARD TamgaErrorCode tamga_offline_request_encode(
-    const TamgaOfflineRequestInputs *inputs, const char *page_base_url,
-    TamgaOfflineRequest **out);
+TAMGA_NODISCARD TamgaErrorCode tamga_offline_request_encode(const TamgaOfflineRequestInputs *inputs,
+                                                            const char *page_base_url,
+                                                            TamgaOfflineRequest **out);
 
 /**
  * Derives the file name, file bytes, URL and digest of an already encoded
  * request text; also how a stored request is shown again.
  */
-TAMGA_NODISCARD TamgaErrorCode tamga_offline_request_wrap(
-    TamgaOfflineKind kind, const char *text, const char *nonce, const char *account_id,
-    const char *fingerprint, const char *page_base_url, TamgaOfflineRequest **out);
+TAMGA_NODISCARD TamgaErrorCode tamga_offline_request_wrap(TamgaOfflineKind kind, const char *text,
+                                                          const char *nonce, const char *account_id,
+                                                          const char *fingerprint,
+                                                          const char *page_base_url,
+                                                          TamgaOfflineRequest **out);
 
 #endif /* TAMGA_OFFLINE_REQUEST_H */

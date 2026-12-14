@@ -3956,6 +3956,266 @@ TAMGA_API void tamga_offline_state_backend_init(TamgaOfflineStateBackend *backen
 TAMGA_API TamgaErrorCode tamga_offline_default_state_dir(const char *account_id,
                                                          const char *product_id, char **out_dir);
 
+/** A source of the current time, as Unix seconds, for tests and for devices
+ *  with a better clock than the system's. Return a negative value when the time
+ *  is unknown; the call that needed it then fails. */
+typedef int64_t (*TamgaOfflineClockFn)(void *user_data);
+
+/**
+ * Everything an activator needs. Call tamga_offline_config_init() first, then
+ * set the members; strings and the key set are copied except where noted.
+ *
+ * Exactly one of `fingerprint` and `hw_fingerprint` is set. The licence key is
+ * the secret that opens the bundle and seals the local state; it is never
+ * written to a request, a log or an error message, and the activator wipes its
+ * copy on free. Read it from the environment or a prompt, never a command-line
+ * flag.
+ */
+typedef struct TamgaOfflineConfig {
+    /** `sizeof(TamgaOfflineConfig)` in the caller's build; set by init. */
+    size_t struct_size;
+    /** The account's UUID (any spelling; emitted lower-case). Required. */
+    const char *account_id;
+    /** The product's UUID. Required. */
+    const char *product_id;
+    /** The licence key. Required, not empty. */
+    const char *license_key;
+    /** A fingerprint of your own making (1 to 255 bytes of UTF-8), sent with
+     *  the scheme `custom`. */
+    const char *fingerprint;
+    /** Or a detected hardware fingerprint (tamga_hw_fingerprint_detect()): its
+     *  value is the fingerprint and its source is recorded on the request. */
+    const tamga_hw_fingerprint *hw_fingerprint;
+    /** The signing keys this build trusts, compiled in, never fetched (see the
+     *  trust anchor note on tamga_signing_key_set_add_json()). Required and not
+     *  empty: an empty set could never accept a bundle, which is a
+     *  configuration mistake, `TAMGA_ERR_OFFLINE_CONFIG_INVALID`. */
+    const TamgaSigningKeySet *trusted_keys;
+    /** Optional: only bundles for this licence are accepted. */
+    const char *license_id;
+    /** Where the state record lives; NULL for the built-in file backend. */
+    const TamgaOfflineStateBackend *state_backend;
+    /** The directory of the built-in file backend; NULL for
+     *  tamga_offline_default_state_dir(). Ignored with `state_backend`. */
+    const char *state_dir;
+    /** The offline activation page, an `http(s)` URL with no query or
+     *  fragment, used to build links; NULL for none. */
+    const char *page_base_url;
+    /** How far the clock may trail the highest time seen before
+     *  `TAMGA_ERR_CLOCK_ROLLBACK`: 60 to 3600 seconds, 0 for the default 300. */
+    int64_t rollback_tolerance_secs;
+    /** The clock; NULL for the system clock. */
+    TamgaOfflineClockFn clock;
+    void *clock_user_data;
+    /** Extra checks on the files inside a bundle; NULL for the defaults. Its
+     *  `now_unix` is ignored (the activator supplies the trusted time),
+     *  `require_encrypted` is always on, and an `expected_product_id` that is
+     *  not `product_id` is a configuration error. Borrowed: the strings and
+     *  arrays it points to must outlive the activator. */
+    const TamgaVerifyOptions *verify_options;
+} TamgaOfflineConfig;
+
+/** Sets `config` to "nothing set" with the right `struct_size`. */
+TAMGA_API void tamga_offline_config_init(TamgaOfflineConfig *config);
+
+/**
+ * Offline activation for one (account, product) on this device. Does no
+ * networking and is NOT thread safe: serialise every call on one activator
+ * (and use one activator per (account, product) per device; the file backend
+ * does not lock across processes). Release it with tamga_offline_activator_free().
+ */
+typedef struct TamgaOfflineActivator TamgaOfflineActivator;
+
+/** A bundle that passed every check, with the files it carries. Opaque;
+ *  release with tamga_offline_verified_free(). The licence and machine handles
+ *  are owned by it and borrowed by the caller. */
+typedef struct TamgaOfflineVerified TamgaOfflineVerified;
+
+/** A deactivation request with the id of the bundle it frees the seat of. */
+typedef struct TamgaOfflineReceipt TamgaOfflineReceipt;
+
+/** The outstanding deactivation receipts, oldest first. */
+typedef struct TamgaOfflineReceiptList TamgaOfflineReceiptList;
+
+/**
+ * Builds an activator. Fails with `TAMGA_ERR_OFFLINE_CONFIG_INVALID` for a
+ * missing or malformed member (the message says which), an empty key set, a
+ * rollback tolerance outside 60..3600, a page URL that is not a plain http(s)
+ * URL, or `verify_options` naming another product; and with the default state
+ * directory's error where the platform has none (iOS, Android: pass
+ * `state_dir` or a backend). Nothing is read from or written to the state yet.
+ */
+TAMGA_API TamgaErrorCode tamga_offline_activator_new(const TamgaOfflineConfig *config,
+                                                     TamgaOfflineActivator **out);
+/** Releases the activator and wipes its copy of the licence key. NULL is a no-op. */
+TAMGA_API void tamga_offline_activator_free(TamgaOfflineActivator *activator);
+
+/**
+ * Builds an activation or renewal request (`TAMGA_OFFLINE_ACTIVATE` or
+ * `TAMGA_OFFLINE_RENEW`; a deactivation goes through
+ * tamga_offline_activator_create_deactivation_receipt()). `machine` may be NULL.
+ *
+ * Idempotent: while a request of the same kind waits for its bundle, the same
+ * request comes back (and `machine` is ignored), so calling this at every start
+ * never invalidates the request the customer is carrying to the page. A request
+ * of the other kind replaces the pending one. A pending request older than 30
+ * days, or made while the clock ran more than 300 seconds ahead of now, is no
+ * longer live and is replaced.
+ *
+ * `ACTIVATE` is refused with `TAMGA_ERR_OFFLINE_ALREADY_INSTALLED` while a bundle
+ * is installed; `RENEW` needs one (`TAMGA_ERR_STATE_MISSING`).
+ *
+ * Unreadable state: an `ACTIVATE` request over a record that fails
+ * authentication (`TAMGA_ERR_STATE_TAMPERED`) starts from an empty one. This is
+ * the one deliberate reset, and it loses the rollback high-water mark, the list
+ * of handed-back bundles and every outstanding deactivation receipt. A record
+ * that cannot be opened because the licence key or fingerprint changed is
+ * indistinguishable from a damaged one and recovers the same way. Nothing else
+ * ever resets anything.
+ */
+TAMGA_API TamgaErrorCode tamga_offline_activator_create_request(
+    TamgaOfflineActivator *activator, TamgaOfflineKind kind, const TamgaOfflineMachineInfo *machine,
+    TamgaOfflineRequest **out);
+
+/** The activation or renewal request still waiting for its bundle, exactly as
+ *  it was handed out; `TAMGA_ERR_OFFLINE_NO_PENDING_REQUEST` when there is none. */
+TAMGA_API TamgaErrorCode tamga_offline_activator_pending_request(TamgaOfflineActivator *activator,
+                                                                 TamgaOfflineRequest **out);
+
+/** Forgets the pending request (for example after the page said it expired). A
+ *  bundle answering it is refused afterwards. Does nothing without one. */
+TAMGA_API TamgaErrorCode tamga_offline_activator_discard_pending(TamgaOfflineActivator *activator);
+
+/**
+ * Imports the bundle the page returned and installs it. The signature is
+ * checked against live keys before a byte of the bundle is decoded, and
+ * everything wrong with a bundle up to its shape is one opaque
+ * `TAMGA_ERR_OFFLINE_BUNDLE_INVALID`. The order and the errors after it are in
+ * docs/sdk.md section 19.5: identity (`PRODUCT_MISMATCH`,
+ * `FINGERPRINT_MISMATCH`, `LICENSE_MISMATCH`), then `OFFLINE_BUNDLE_REVOKED`,
+ * `OFFLINE_NO_PENDING_REQUEST`, `OFFLINE_NONCE_MISMATCH`,
+ * `OFFLINE_ALREADY_INSTALLED`, `OFFLINE_BUNDLE_OUTDATED`, `FILE_NOT_YET_VALID`
+ * and the file verifier's own errors.
+ */
+TAMGA_API TamgaErrorCode tamga_offline_activator_import_bundle(TamgaOfflineActivator *activator,
+                                                               const char *bundle, size_t len,
+                                                               TamgaOfflineVerified **out);
+
+/**
+ * Verifies the installed bundle: call it at every start. Nothing is cached, so
+ * each call authenticates the state, checks the envelope signature and both
+ * files' signatures (ML-DSA-87) and decrypts both files. Keep the result
+ * instead of calling it per operation, and call it again when the clock may
+ * have moved far. `TAMGA_ERR_CLOCK_ROLLBACK` when the clock trails the highest
+ * time seen by more than the tolerance (import a renewal to recover);
+ * `TAMGA_ERR_STATE_MISSING` with nothing installed. The high-water mark is
+ * persisted at most once a minute, and a failed write is returned rather than
+ * ignored: continuing would silently weaken the rollback protection.
+ */
+TAMGA_API TamgaErrorCode tamga_offline_activator_verify_installed(TamgaOfflineActivator *activator,
+                                                                  TamgaOfflineVerified **out);
+
+/**
+ * Hands the seat back: removes the installed bundle, remembers its id so it
+ * cannot be imported again, and returns the deactivation receipt to carry to
+ * the page. The state is written before the receipt is returned. With a bundle
+ * installed this always makes a NEW receipt and keeps the earlier ones, up to
+ * 16 (`TAMGA_ERR_OFFLINE_RECEIPT_LIMIT` past that, the install left as it was).
+ * With nothing installed it returns the most recent receipt again
+ * (`TAMGA_ERR_STATE_MISSING` if there is none). A renewal request waiting for
+ * the seat is dropped.
+ *
+ * A receipt that is shown again after seven days is re-minted with a fresh nonce
+ * and time (same bundle id, licence and machine), because the page refuses
+ * requests older than 30 days.
+ */
+TAMGA_API TamgaErrorCode tamga_offline_activator_create_deactivation_receipt(
+    TamgaOfflineActivator *activator, TamgaOfflineReceipt **out);
+
+/** Every receipt not yet cleared, oldest first (re-minted when older than seven
+ *  days, see above). An empty list is not an error. */
+TAMGA_API TamgaErrorCode tamga_offline_activator_pending_receipts(TamgaOfflineActivator *activator,
+                                                                  TamgaOfflineReceiptList **out);
+
+/** Drops the receipt of bundle `jti` once the page accepted it. Does nothing for
+ *  an id with no receipt; the bundle stays revoked either way. */
+TAMGA_API TamgaErrorCode tamga_offline_activator_clear_deactivation_receipt(
+    TamgaOfflineActivator *activator, const char *jti);
+
+/** `max(clock, highest time seen)`; `TAMGA_ERR_CLOCK_ROLLBACK` as in
+ *  tamga_offline_activator_verify_installed(). Without stored state, the clock. */
+TAMGA_API TamgaErrorCode tamga_offline_activator_trusted_now(TamgaOfflineActivator *activator,
+                                                             int64_t *out);
+
+/** Where an activator stands. */
+typedef enum TamgaOfflineStateKind {
+    /** Nothing requested, nothing installed. */
+    TAMGA_OFFLINE_STATE_NONE = 0,
+    /** A request waits for its bundle (`pending_kind`). */
+    TAMGA_OFFLINE_STATE_PENDING = 1,
+    /** A bundle is installed. */
+    TAMGA_OFFLINE_STATE_INSTALLED = 2,
+    /** The bundle was handed back and nothing else is pending or installed. */
+    TAMGA_OFFLINE_STATE_TOMBSTONED = 3
+} TamgaOfflineStateKind;
+
+typedef struct TamgaOfflineStatus {
+    /** `sizeof(TamgaOfflineStatus)`; set it before the call. */
+    size_t struct_size;
+    TamgaOfflineStateKind state;
+    /** Valid with `TAMGA_OFFLINE_STATE_PENDING`. */
+    TamgaOfflineKind pending_kind;
+    /** Valid with `TAMGA_OFFLINE_STATE_INSTALLED`: whether the files expire, and when. */
+    bool has_expiry;
+    int64_t expiry;
+    /** Whether any deactivation receipt still waits to be carried to the page,
+     *  whatever `state` says. */
+    bool receipt_outstanding;
+} TamgaOfflineStatus;
+
+/** Fills `status`. Call it first at start-up instead of minting a request. */
+TAMGA_API TamgaErrorCode tamga_offline_activator_status(TamgaOfflineActivator *activator,
+                                                        TamgaOfflineStatus *status);
+
+/* A verified bundle. */
+TAMGA_API void tamga_offline_verified_free(TamgaOfflineVerified *verified);
+/** The verified licence file. Borrowed; valid until `verified` is freed. */
+TAMGA_API const struct TamgaLicenseFile *
+tamga_offline_verified_license(const TamgaOfflineVerified *verified);
+/** The verified machine file. Borrowed; valid until `verified` is freed. */
+TAMGA_API const struct TamgaMachineFile *
+tamga_offline_verified_machine(const TamgaOfflineVerified *verified);
+/** Whether the bundle was an activation or a renewal. */
+TAMGA_API TamgaOfflineKind tamga_offline_verified_kind(const TamgaOfflineVerified *verified);
+/** The bundle's id (`jti`), the key of its deactivation receipt. */
+TAMGA_API const char *tamga_offline_verified_jti(const TamgaOfflineVerified *verified);
+/** The id of the key that signed it. */
+TAMGA_API const char *tamga_offline_verified_kid(const TamgaOfflineVerified *verified);
+/** When the server issued it. */
+TAMGA_API int64_t tamga_offline_verified_issued_at(const TamgaOfflineVerified *verified);
+/** The files' expiry; false when they do not expire. */
+TAMGA_API bool tamga_offline_verified_expires_at(const TamgaOfflineVerified *verified,
+                                                 int64_t *out);
+/** The trusted time the files were checked at. */
+TAMGA_API int64_t tamga_offline_verified_trusted_now(const TamgaOfflineVerified *verified);
+
+/* A deactivation receipt. */
+TAMGA_API void tamga_offline_receipt_free(TamgaOfflineReceipt *receipt);
+/** The bundle id the receipt frees the seat of. */
+TAMGA_API const char *tamga_offline_receipt_jti(const TamgaOfflineReceipt *receipt);
+/** The request to carry to the page. Borrowed; valid until the receipt is freed. */
+TAMGA_API const TamgaOfflineRequest *
+tamga_offline_receipt_request(const TamgaOfflineReceipt *receipt);
+/** When the request was made (its `iat`); a re-minted receipt shows the new time. */
+TAMGA_API int64_t tamga_offline_receipt_created_at(const TamgaOfflineReceipt *receipt);
+
+/* A list of receipts. */
+TAMGA_API void tamga_offline_receipt_list_free(TamgaOfflineReceiptList *list);
+TAMGA_API size_t tamga_offline_receipt_list_count(const TamgaOfflineReceiptList *list);
+/** Receipt `index`, or NULL past the end. Borrowed; valid until the list is freed. */
+TAMGA_API const TamgaOfflineReceipt *
+tamga_offline_receipt_list_at(const TamgaOfflineReceiptList *list, size_t index);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

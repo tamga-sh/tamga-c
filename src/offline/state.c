@@ -109,8 +109,8 @@ bool tamga_offline_state_set_pending(TamgaOfflineState *state, const TamgaOfflin
     return true;
 }
 
-bool tamga_offline_state_add_receipt(TamgaOfflineState *state, const TamgaOfflineReceipt *receipt,
-                                     const char *text) {
+bool tamga_offline_state_add_receipt(TamgaOfflineState *state,
+                                     const TamgaOfflineStoredReceipt *receipt, const char *text) {
     char *owned;
 
     if (state->receipt_count >= TAMGA_OFFLINE_MAX_RECEIPTS) {
@@ -186,7 +186,7 @@ static TamgaJson *pending_json(const TamgaOfflinePending *p) {
     return o;
 }
 
-static TamgaJson *receipt_json(const TamgaOfflineReceipt *r) {
+static TamgaJson *receipt_json(const TamgaOfflineStoredReceipt *r) {
     TamgaJson *o = tamga_json_new_object();
 
     if (o == NULL) {
@@ -386,7 +386,7 @@ static Decode read_pending(const TamgaJson *o, TamgaOfflineState *s) {
 }
 
 static Decode read_receipt(const TamgaJson *o, TamgaOfflineState *s) {
-    TamgaOfflineReceipt r;
+    TamgaOfflineStoredReceipt r;
     const char *text;
     size_t text_len = 0u;
 
