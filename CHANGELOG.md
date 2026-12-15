@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.9.0](https://github.com/tamga-sh/tamga-c/compare/v1.8.1...v1.9.0) (2026-12-15)
+
+
+### Features
+
+* add offline activation ([933490e](https://github.com/tamga-sh/tamga-c/commit/933490ed1d7987cbf03fff0cd1a51c05311f83fe))
+
+
+### Bug Fixes
+
+* offline follow-ups from the G-INT review (A40, A43, A47) ([abce32d](https://github.com/tamga-sh/tamga-c/commit/abce32d3f1b3fcf2084ce5a9996732353049ba17))
+
 ## [1.8.1](https://github.com/tamga-sh/tamga-c/compare/v1.8.0...v1.8.1) (2026-12-11)
 
 
