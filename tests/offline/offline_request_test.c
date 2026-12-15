@@ -123,7 +123,7 @@ TT_TEST(the_request_vector_file_is_the_committed_one) {
     tamga_sha256(text, len, digest);
     tamga_hex_encode(digest, sizeof(digest), hex);
     /* PROVENANCE.md records the same value. */
-    TT_ASSERT_EQ_STR(hex, "1cb9793433e4b3b94ab0297e28e149255a47914adb8817965d8926829d42ec14");
+    TT_ASSERT_EQ_STR(hex, "94b914ee513ed6fb1640b34ddeaf907e1323cbfbcddf3898b846892807b4315f");
     free(text);
 }
 
@@ -177,8 +177,8 @@ TT_TEST(every_valid_vector_builds_the_same_request) {
         }
         tamga_offline_request_free(req);
     }
-    TT_ASSERT_EQ_SIZE(built, 13u);
-    TT_ASSERT_EQ_SIZE(exact, 9u);
+    TT_ASSERT_EQ_SIZE(built, 14u);
+    TT_ASSERT_EQ_SIZE(exact, 10u);
     tamga_json_free(doc);
 }
 
