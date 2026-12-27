@@ -208,6 +208,18 @@ static bool tamga_curl_perform(void *user_data, const TamgaHttpRequest *request,
         headers = appended;
     }
 
+    /* Posting nothing, curl still labels it form data, which the server's
+     * optional-body routes refuse. An empty value removes curl's header. */
+    if (request->body == NULL && strcmp(request->method, "GET") != 0) {
+        struct curl_slist *appended = curl_slist_append(headers, "Content-Type:");
+
+        if (appended == NULL) {
+            response->failure = TAMGA_TRANSPORT_FAIL_OUT_OF_MEMORY;
+            goto done;
+        }
+        headers = appended;
+    }
+
     (void)curl_easy_setopt(state->handle, CURLOPT_URL, request->url);
     (void)curl_easy_setopt(state->handle, CURLOPT_HTTPHEADER, headers);
     (void)curl_easy_setopt(state->handle, CURLOPT_WRITEFUNCTION, tamga_curl_write_body);

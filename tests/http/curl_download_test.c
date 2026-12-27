@@ -1,8 +1,9 @@
 /*
- * The built-in curl transport streaming a download from a real (loopback)
- * server: the presigned request carries no credential and no environment
- * header, and a redirect is not followed. The server is a forked child that
- * refuses whatever breaks those rules, so the client's result shows it.
+ * The built-in curl transport against a real (loopback) server: a presigned
+ * download carries no credential and no environment header, a redirect is not
+ * followed, and a request without a body names no Content-Type. The server is a
+ * forked child that refuses whatever breaks those rules, so the client's result
+ * shows it.
  */
 #include <netinet/in.h>
 #include <signal.h>
@@ -51,7 +52,14 @@ static void serve_one(int socket_fd) {
         request[got] = '\0';
     }
     authorised = strstr(request, "Authorization:") != NULL;
-    if (strstr(request, "/actions/download") != NULL) {
+    if (strstr(request, "/actions/increment") != NULL) {
+        if (strstr(request, "Content-Type:") != NULL) {
+            reply(socket_fd, "415 Unsupported Media Type", "", "{}");
+        } else {
+            reply(socket_fd, "200 OK", "Content-Type: application/vnd.api+json\r\n",
+                  "{\"data\":{}}");
+        }
+    } else if (strstr(request, "/actions/download") != NULL) {
         const char *target = (strstr(request, REDIRECTED) != NULL) ? "moved" : "blob";
 
         /* The API request must carry both, or the check below proves nothing. */
@@ -145,6 +153,21 @@ TT_TEST(the_download_sends_no_credential_and_follows_nothing) {
     tamga_client_free(client);
 }
 
+TT_TEST(a_request_without_a_body_names_no_content_type) {
+    TamgaClient *client = NULL;
+    TamgaResponse *response = NULL;
+    char host[64];
+
+    (void)snprintf(host, sizeof(host), "http://127.0.0.1:%u", g_port);
+    TT_ASSERT_EQ_INT(tamga_client_new("acct", host, &client), TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_client_set_auth(client, TAMGA_AUTH_LICENSE, "KEY", NULL), TAMGA_OK);
+    TT_ASSERT_EQ_INT(
+        tamga_client_increment_entitlement_usage(client, ARTIFACT, ARTIFACT, 0u, &response),
+        TAMGA_OK);
+    tamga_response_free(response);
+    tamga_client_free(client);
+}
+
 int main(void) {
     pid_t server = start_server();
 
@@ -153,6 +176,7 @@ int main(void) {
         return 1;
     }
     TT_RUN(the_download_sends_no_credential_and_follows_nothing);
+    TT_RUN(a_request_without_a_body_names_no_content_type);
     (void)kill(server, SIGKILL);
     (void)waitpid(server, NULL, 0);
     return TT_SUMMARY();

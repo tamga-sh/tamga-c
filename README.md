@@ -1275,6 +1275,10 @@ TAMGA_TEST_LICENSE_KEY=<a licence with a free machine seat> \
 
 It also needs a build with a built-in HTTP backend.
 
+The licence's policy must allow licence-key authentication
+(`authentication_strategy` `LICENSE` or `MIXED`); the server's default, `TOKEN`,
+answers `401 LICENSE_NOT_ALLOWED`.
+
 ## Testing your integration
 
 `libtamga` only verifies. To test your own code paths end to end -- a licence
