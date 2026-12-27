@@ -6,7 +6,11 @@
 #include <string.h>
 
 #if defined(_WIN32)
+#include <io.h>
 #include <windows.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 #include "crypto/sha256.h"
@@ -282,6 +286,28 @@ static FILE *create_exclusive(const char *path) {
 #endif
 }
 
+/* Puts the bytes on disk before the rename can expose them, and gives them the
+ * permission bits (an executable bit, say) of the file they replace. */
+static bool make_durable(FILE *file, const char *destination) {
+    if (fflush(file) != 0) {
+        return false;
+    }
+#if defined(_WIN32)
+    (void)destination;
+    return _commit(_fileno(file)) == 0;
+#else
+    {
+        struct stat existing;
+
+        if (stat(destination, &existing) == 0 && S_ISREG(existing.st_mode) &&
+            fchmod(fileno(file), existing.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) != 0) {
+            return false;
+        }
+    }
+    return fsync(fileno(file)) == 0;
+#endif
+}
+
 static bool replace_file(const char *from, const char *to) {
 #if defined(_WIN32)
     return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING) != 0;
@@ -315,6 +341,9 @@ TamgaErrorCode tamga_client_download_artifact_to_file(TamgaClient *client, const
     }
     status = tamga_client_download_artifact(client, artifact_id, ttl_seconds, file_sink, file,
                                             out_response);
+    if (status == TAMGA_OK && !make_durable(file, path)) {
+        status = tamga_error_set(TAMGA_ERR_DOWNLOAD_WRITE, "could not flush the file to disk");
+    }
     if (fclose(file) != 0 && status == TAMGA_OK) {
         status = tamga_error_set(TAMGA_ERR_DOWNLOAD_WRITE, "could not finish writing the file");
     }

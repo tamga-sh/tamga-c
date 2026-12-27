@@ -226,22 +226,31 @@ static TamgaErrorCode new_installation_id(char out[TAMGA_UUID_STRING_SIZE]) {
     return TAMGA_OK;
 }
 
-/* Loads the record or creates it. With the file backend the directory lock
- * keeps two processes starting together from minting two identities. */
+/* The file backend's cross-process lock; a caller's backend has none. */
+static TamgaErrorCode lock_record(const TamgaInstallationIdentity *identity,
+                                  TamgaOfflineFsLock **out) {
+    char message[TAMGA_OFFLINE_STATE_MESSAGE_CAP] = "";
+
+    *out = NULL;
+    if (identity->file != NULL &&
+        tamga_offline_fs_lock(identity->file->dir, true, LOCK_WAIT_MS, out, message,
+                              sizeof(message)) != TAMGA_OFFLINE_STATE_OK) {
+        return tamga_error_set(TAMGA_ERR_STATE_BACKEND, "the state directory lock failed%s%s",
+                               (message[0] != '\0') ? ": " : "", message);
+    }
+    return TAMGA_OK;
+}
+
+/* Loads the record or creates it. The directory lock keeps two processes
+ * starting together from minting two identities. */
 static TamgaErrorCode load_or_create(TamgaInstallationIdentity *identity) {
     TamgaOfflineFsLock *fs = NULL;
     IdentityRecord record;
     bool found = false;
-    TamgaErrorCode code;
+    TamgaErrorCode code = lock_record(identity, &fs);
 
-    if (identity->file != NULL) {
-        char message[TAMGA_OFFLINE_STATE_MESSAGE_CAP] = "";
-
-        if (tamga_offline_fs_lock(identity->file->dir, true, LOCK_WAIT_MS, &fs, message,
-                                  sizeof(message)) != TAMGA_OFFLINE_STATE_OK) {
-            return tamga_error_set(TAMGA_ERR_STATE_BACKEND, "the state directory lock failed%s%s",
-                                   (message[0] != '\0') ? ": " : "", message);
-        }
+    if (code != TAMGA_OK) {
+        return code;
     }
     code = load_record(identity, &record, &found);
     if (code == TAMGA_OK && !found) {
@@ -249,6 +258,15 @@ static TamgaErrorCode load_or_create(TamgaInstallationIdentity *identity) {
         code = new_installation_id(record.id);
         if (code == TAMGA_OK) {
             code = store_record(identity, &record);
+        }
+        /* A caller's backend has no lock: adopt whatever is stored now, which
+         * is another process's id if it wrote after this one. */
+        if (code == TAMGA_OK) {
+            code = load_record(identity, &record, &found);
+        }
+        if (code == TAMGA_OK && !found) {
+            code = tamga_error_set(TAMGA_ERR_STATE_BACKEND,
+                                   "the state backend did not keep the installation identity");
         }
     }
     if (code == TAMGA_OK) {
@@ -456,6 +474,7 @@ TamgaErrorCode tamga_client_ping_heartbeat_sequence(TamgaClient *client, const c
     char canonical[TAMGA_UUID_STRING_SIZE];
     TamgaBuf buf;
     char *path;
+    TamgaOfflineFsLock *fs = NULL;
     TamgaErrorCode status;
 
     if (identity == NULL) {
@@ -478,9 +497,14 @@ TamgaErrorCode tamga_client_ping_heartbeat_sequence(TamgaClient *client, const c
     if (path == NULL) {
         return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not build the request");
     }
-    /* Held across the request: two concurrent pings would present one sequence. */
+    /* Held across the request: two concurrent pings would present one sequence.
+     * The directory lock extends that to other processes sharing the record. */
     tamga_lock_acquire(&identity->lock);
-    status = ping_locked(client, canonical, path, identity, out_response);
+    status = lock_record(identity, &fs);
+    if (status == TAMGA_OK) {
+        status = ping_locked(client, canonical, path, identity, out_response);
+        tamga_offline_fs_unlock(fs);
+    }
     tamga_lock_release(&identity->lock);
     tamga_string_free(path);
     return status;

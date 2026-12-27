@@ -7,6 +7,7 @@
 #include "tamga_test.h"
 
 #include "mock_transport.h"
+#include "offline/backend.h"
 #include "offline/offline_mem_backend.h"
 #include "tamga_error.h"
 
@@ -144,6 +145,76 @@ TT_TEST(a_damaged_or_failing_store_never_mints_a_new_identity) {
     ot_mem_free(&mem);
 }
 
+/* A record another process overwrites just after this one stored its own. */
+static TamgaOfflineStateStatus raced_store(void *user, const unsigned char *bytes, size_t len,
+                                           TamgaOfflineStateResult *result) {
+    static const char OTHER[] =
+        "{\"v\":1,\"installation_id\":\"2f1e4c9a-7b3d-4e8f-9a41-5b6c7d8e9f00\"}";
+
+    (void)bytes;
+    (void)len;
+    return ot_mem_store(user, (const unsigned char *)OTHER, sizeof(OTHER) - 1u, result);
+}
+
+TT_TEST(an_identity_lost_to_a_concurrent_create_is_adopted) {
+    OtMem mem = {0};
+    TamgaOfflineStateBackend backend;
+    TamgaInstallationIdentity *identity = NULL;
+
+    ot_mem_backend(&mem, &backend);
+    backend.store = raced_store;
+    TT_ASSERT_EQ_INT(tamga_installation_identity_open(&backend, &identity), TAMGA_OK);
+    TT_ASSERT_EQ_STR(tamga_installation_identity_id(identity),
+                     "2f1e4c9a-7b3d-4e8f-9a41-5b6c7d8e9f00");
+    tamga_installation_identity_free(identity);
+    ot_mem_free(&mem);
+}
+
+static TamgaOfflineStateStatus g_lock_during_request;
+
+static bool perform_probing_the_lock(void *user_data, const char *method, const char *url,
+                                     const char *const *header_names,
+                                     const char *const *header_values, uintptr_t header_count,
+                                     const char *body, uintptr_t body_len, unsigned int timeout_ms,
+                                     TamgaHttpResult *result) {
+    TamgaOfflineFsLock *lock = NULL;
+    char message[TAMGA_OFFLINE_STATE_MESSAGE_CAP];
+
+    g_lock_during_request =
+        tamga_offline_fs_lock("tamga-identity-test", false, 0, &lock, message, sizeof(message));
+    tamga_offline_fs_unlock(lock);
+    return mock_perform(user_data, method, url, header_names, header_values, header_count, body,
+                        body_len, timeout_ms, result);
+}
+
+TT_TEST(a_directory_identity_is_locked_across_the_heartbeat) {
+    MockTransport mock;
+    TamgaInstallationIdentity *identity = NULL;
+    TamgaClient *client;
+    TamgaResponse *response = NULL;
+    TamgaOfflineFsLock *lock = NULL;
+    char message[TAMGA_OFFLINE_STATE_MESSAGE_CAP];
+
+    mock_reset(&mock);
+    mock_reply(&mock, 200, BEAT("s1", "ENROLLED"));
+    client = make_client(&mock);
+    TT_ASSERT_EQ_INT(tamga_client_set_transport(client, perform_probing_the_lock, &mock, NULL),
+                     TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_installation_identity_open_dir("tamga-identity-test", &identity),
+                     TAMGA_OK);
+    TT_ASSERT_EQ_INT(tamga_client_ping_heartbeat_sequence(client, MACHINE_ID, identity, &response),
+                     TAMGA_OK);
+    TT_ASSERT(g_lock_during_request != TAMGA_OFFLINE_STATE_OK);
+    /* ...and released afterwards. */
+    TT_ASSERT_EQ_INT(
+        tamga_offline_fs_lock("tamga-identity-test", false, 0, &lock, message, sizeof(message)),
+        TAMGA_OFFLINE_STATE_OK);
+    tamga_offline_fs_unlock(lock);
+    tamga_response_free(response);
+    tamga_client_free(client);
+    tamga_installation_identity_free(identity);
+}
+
 TT_TEST(the_directory_form_keeps_its_record) {
     TamgaInstallationIdentity *first = NULL;
     TamgaInstallationIdentity *second = NULL;
@@ -279,6 +350,8 @@ int main(void) {
     TT_RUN(the_fingerprint_matches_the_shared_vector);
     TT_RUN(the_identity_is_created_once_and_reloaded);
     TT_RUN(a_damaged_or_failing_store_never_mints_a_new_identity);
+    TT_RUN(an_identity_lost_to_a_concurrent_create_is_adopted);
+    TT_RUN(a_directory_identity_is_locked_across_the_heartbeat);
     TT_RUN(the_directory_form_keeps_its_record);
     TT_RUN(activation_claims_the_installation_scheme);
     TT_RUN(the_heartbeat_sends_and_stores_the_sequence);

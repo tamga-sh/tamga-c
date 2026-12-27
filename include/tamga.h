@@ -2469,7 +2469,11 @@ typedef enum TamgaValidationCode {
      */
     TAMGA_VALIDATION_TOO_MANY_USES = 23,
     /** Any value this SDK does not recognise, including future additions. */
-    TAMGA_VALIDATION_UNKNOWN = 24
+    TAMGA_VALIDATION_UNKNOWN = 24,
+    /** Reachable. The fingerprint-scoped machine is a confirmed clone, under a
+     *  policy with `clone_response = RESTRICT`. Appended, hence after
+     *  UNKNOWN. */
+    TAMGA_VALIDATION_CLONE_DETECTED = 25
 } TamgaValidationCode;
 
 /** Parses a wire code string. An unrecognised value yields UNKNOWN rather
@@ -4403,6 +4407,11 @@ typedef struct TamgaInstallationIdentity TamgaInstallationIdentity;
  * A record that is unreadable or not an identity is
  * `TAMGA_ERR_STATE_TAMPERED`, never silently replaced: a new identity would
  * take another seat. Delete the record to start over.
+ *
+ * This interface has no lock: processes that start together on one empty
+ * record can still each create an id, and only the last one stored survives a
+ * restart. Serialise the first open yourself, or use
+ * tamga_installation_identity_open_dir().
  */
 TAMGA_API TamgaErrorCode tamga_installation_identity_open(const TamgaOfflineStateBackend *backend,
                                                           TamgaInstallationIdentity **out);
@@ -4443,7 +4452,11 @@ TAMGA_API TamgaErrorCode tamga_client_activate_machine_installation(
  *
  * Sends the sequence stored for this machine (null on the first call) and a
  * boot nonce that is random per process and never stored. The returned sequence
- * is stored BEFORE this returns. If it cannot be stored the call answers
+ * is stored BEFORE this returns. A directory identity holds its file lock for
+ * the whole call, so processes sharing that directory take turns (waiting at
+ * most 10 s, then `TAMGA_ERR_STATE_BACKEND`); a caller's backend has no lock,
+ * so processes sharing one must exclude each other around this call. If it
+ * cannot be stored the call answers
  * `TAMGA_ERR_STATE_BACKEND` with `*out_response` set: the server accepted the
  * heartbeat. With a NULL `identity` this is tamga_client_ping_heartbeat().
  */

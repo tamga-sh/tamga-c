@@ -14,3 +14,12 @@ tamga_add_test(test_http_fingerprint_provenance fingerprint_provenance_test.c)
 # Verified artifact downloads; installation identity, heartbeat sequence and environment header.
 tamga_add_test(test_http_download download_test.c)
 tamga_add_test(test_http_installation installation_test.c)
+# Both tests use POSIX calls that -std=c11 hides.
+if(NOT WIN32)
+    set_source_files_properties(download_test.c curl_download_test.c
+        PROPERTIES COMPILE_DEFINITIONS "_POSIX_C_SOURCE=200809L")
+endif()
+# The built-in curl streaming transport against a loopback server (needs fork).
+if(TAMGA_HTTP_BACKEND STREQUAL "curl" AND NOT WIN32)
+    tamga_add_test(test_http_curl_download curl_download_test.c)
+endif()

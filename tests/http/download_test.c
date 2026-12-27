@@ -4,6 +4,13 @@
  */
 #include <stdio.h>
 #include <stdlib.h>
+#if defined(_WIN32)
+#include <direct.h>
+#include <windows.h>
+#else
+#include <dirent.h>
+#include <sys/stat.h>
+#endif
 
 #include "tamga_test.h"
 
@@ -221,8 +228,41 @@ static bool read_file(const char *path, char *out, size_t cap) {
     return true;
 }
 
+/* Entries of `dir` other than "." and "..". */
+static size_t entries(const char *dir) {
+    size_t count = 0u;
+#if defined(_WIN32)
+    char pattern[256];
+    WIN32_FIND_DATAA found;
+    HANDLE search;
+
+    (void)snprintf(pattern, sizeof(pattern), "%s\\*", dir);
+    search = FindFirstFileA(pattern, &found);
+    if (search == INVALID_HANDLE_VALUE) {
+        return 0u;
+    }
+    do {
+        count += strcmp(found.cFileName, ".") != 0 && strcmp(found.cFileName, "..") != 0;
+    } while (FindNextFileA(search, &found));
+    (void)FindClose(search);
+#else
+    DIR *open = opendir(dir);
+    struct dirent *entry;
+
+    if (open == NULL) {
+        return 0u;
+    }
+    while ((entry = readdir(open)) != NULL) {
+        count += strcmp(entry->d_name, ".") != 0 && strcmp(entry->d_name, "..") != 0;
+    }
+    (void)closedir(open);
+#endif
+    return count;
+}
+
 TT_TEST(the_file_appears_only_when_it_verifies) {
-    static const char PATH[] = "tamga-download-test.bin";
+    static const char DIRECTORY[] = "tamga-download-test";
+    static const char PATH[] = "tamga-download-test/app.bin";
     MockTransport mock;
     Store store = good_store();
     TamgaClient *client;
@@ -230,11 +270,19 @@ TT_TEST(the_file_appears_only_when_it_verifies) {
     char content[128];
     FILE *file;
 
+#if defined(_WIN32)
+    (void)_mkdir(DIRECTORY);
+#else
+    (void)mkdir(DIRECTORY, 0700);
+#endif
     (void)remove(PATH);
     file = fopen(PATH, "wb");
     TT_ASSERT_NOT_NULL(file);
     (void)fputs("previous", file);
     (void)fclose(file);
+#if !defined(_WIN32)
+    TT_ASSERT_EQ_INT(chmod(PATH, 0750), 0);
+#endif
 
     mock_reset(&mock);
     mock_reply(&mock, 200, document("\"" SHA256_HEX "\"", "23", URL));
@@ -245,12 +293,21 @@ TT_TEST(the_file_appears_only_when_it_verifies) {
                      TAMGA_ERR_CHECKSUM_MISMATCH);
     TT_ASSERT(read_file(PATH, content, sizeof(content)));
     TT_ASSERT_EQ_STR(content, "previous");
+    TT_ASSERT_EQ_SIZE(entries(DIRECTORY), 1u);
 
     store.body = PAYLOAD;
     TT_ASSERT_EQ_INT(
         tamga_client_download_artifact_to_file(client, ARTIFACT_ID, 0u, PATH, &response), TAMGA_OK);
     TT_ASSERT(read_file(PATH, content, sizeof(content)));
     TT_ASSERT_EQ_STR(content, PAYLOAD);
+    TT_ASSERT_EQ_SIZE(entries(DIRECTORY), 1u);
+#if !defined(_WIN32)
+    {
+        struct stat replaced;
+        TT_ASSERT_EQ_INT(stat(PATH, &replaced), 0);
+        TT_ASSERT_EQ_INT(replaced.st_mode & 0777, 0750);
+    }
+#endif
     TT_ASSERT_EQ_SIZE(tamga_response_artifact_count(response), 1u);
     tamga_response_free(response);
     tamga_client_free(client);

@@ -105,6 +105,8 @@ _Static_assert(TAMGA_ERR_OFFLINE_CONFIG_INVALID == 76, "appended ABI value chang
 _Static_assert(TAMGA_ERR_OFFLINE_REQUEST_TOO_LARGE == 77, "appended ABI value changed");
 _Static_assert(TAMGA_ERR_CHECKSUM_MISMATCH == 78, "appended ABI value changed");
 _Static_assert(TAMGA_ERR_DOWNLOAD_WRITE == 81, "appended ABI value changed");
+_Static_assert(TAMGA_VALIDATION_UNKNOWN == 24, "frozen ABI value changed");
+_Static_assert(TAMGA_VALIDATION_CLONE_DETECTED == 25, "appended ABI value changed");
 
 /*
  * The source, strength and reason numbers are wire-adjacent: the labels are the

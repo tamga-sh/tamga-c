@@ -439,6 +439,9 @@ credential or `Tamga-Environment` header is sent to the presigned URL and no
 redirect is followed. A transfer has no total time limit; the client timeout
 bounds connecting and each stall.
 
+Replacing a file keeps its permission bits. A process killed mid-download leaves
+its `<path>.tamga-part-*` file behind; it is safe to delete.
+
 `tamga_client_download_artifact()` does the same into a callback of yours, which
 receives bytes **before** they are verified: discard them unless the call returns
 `TAMGA_OK`. The checksum proves the file is the one the server recorded, not who
@@ -481,18 +484,31 @@ To keep the record in your database instead, pass a
 activator's interface, with a record of its own.
 
 **The heartbeat sequence.** Each sequenced heartbeat presents the value the
-previous answer returned, with a nonce that is random per process and never
-stored. The new value is persisted before the call returns. Two installations
-running from a copy of the same record soon present values the other has used
-up, and the server flags the machine (`clone_status` `SUSPECTED` or
-`CONFIRMED`; `CLONE_DETECTED` on validation only when the policy restricts
-clones). `tamga_response_heartbeat_sequence_status()` says what the server made
-of the call. Restoring a backup can raise a flag too. Without an identity,
+previous answer returned, with a boot nonce that is random per process and never
+stored. The new value is persisted before the call returns. A clone is detected
+by *conflicts*: a value that was already used (`DUPLICATE`) or an older one
+(`REGRESSED`), presented by a process other than the one that advanced it.
+Different processes taking turns is not a conflict. The first conflict makes the
+machine `SUSPECTED`, sustained conflicts make it `CONFIRMED`, and `SUSPECTED`
+clears by itself after the policy's grace period without new ones.
+`tamga_response_heartbeat_sequence_status()` says what the server made of the
+call. Restoring a backup can raise a conflict too. Without an identity,
 `tamga_client_ping_heartbeat()` behaves as it always has.
 
-**Replicas.** Every replica that runs at the same time is a machine of its own
-and needs its own record — a per-replica volume, such as a StatefulSet claim.
-Replicas sharing one record are what a clone looks like.
+**What a detected clone does.** `TAMGA_VALIDATION_CLONE_DETECTED` appears only
+on a validation scoped to the fingerprint, under a policy with
+`clone_response = RESTRICT`. Deleting a `CONFIRMED` machine with a licence key is
+refused with `409 CLONE_STATUS_LOCKED`.
+
+**Replicas.** Give every replica its own record (a per-replica volume, such as a
+StatefulSet claim), so each is a machine of its own. Several processes may share
+one identity only through shared storage with a working lock, which keeps the
+sequence consistent: `tamga_installation_identity_open_dir()` holds the
+directory's file lock across each heartbeat, so give it a directory of its own
+on a file system whose locks the sharing processes all see. A backend of yours
+has no lock; processes sharing it must exclude each other around
+`tamga_client_ping_heartbeat_sequence()`. *Copies* of a record are what gets
+detected.
 
 **Without persistent storage: a lease.** Give the backend callbacks that keep
 the record in memory only, so each process start is a new identity, and use a
