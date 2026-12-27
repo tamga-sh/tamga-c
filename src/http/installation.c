@@ -30,7 +30,9 @@
 #define SEQUENCE_MAX 128u
 #define BOOT_BYTES 16u
 #define BOOT_SIZE ((2u * BOOT_BYTES) + 1u)
-#define LOCK_WAIT_MS 10000
+/* The lock is held across a heartbeat request, so a sharer has to outwait a
+ * slow one and its retries. */
+#define LOCK_WAIT_MS 120000
 
 struct TamgaInstallationIdentity {
     char id[TAMGA_UUID_STRING_SIZE];

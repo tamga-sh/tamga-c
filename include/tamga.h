@@ -4454,7 +4454,7 @@ TAMGA_API TamgaErrorCode tamga_client_activate_machine_installation(
  * boot nonce that is random per process and never stored. The returned sequence
  * is stored BEFORE this returns. A directory identity holds its file lock for
  * the whole call, so processes sharing that directory take turns (waiting at
- * most 10 s, then `TAMGA_ERR_STATE_BACKEND`); a caller's backend has no lock,
+ * most 120 s, then `TAMGA_ERR_STATE_BACKEND`); a caller's backend has no lock,
  * so processes sharing one must exclude each other around this call. If it
  * cannot be stored the call answers
  * `TAMGA_ERR_STATE_BACKEND` with `*out_response` set: the server accepted the

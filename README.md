@@ -498,14 +498,16 @@ call. Restoring a backup can raise a conflict too. Without an identity,
 **What a detected clone does.** `TAMGA_VALIDATION_CLONE_DETECTED` appears only
 on a validation scoped to the fingerprint, under a policy with
 `clone_response = RESTRICT`. Deleting a `CONFIRMED` machine with a licence key is
-refused with `409 CLONE_STATUS_LOCKED`.
+refused with `409 CLONE_STATUS_LOCKED`, and the dead-heartbeat cull does not
+remove it either.
 
 **Replicas.** Give every replica its own record (a per-replica volume, such as a
 StatefulSet claim), so each is a machine of its own. Several processes may share
 one identity only through shared storage with a working lock, which keeps the
 sequence consistent: `tamga_installation_identity_open_dir()` holds the
 directory's file lock across each heartbeat, so give it a directory of its own
-on a file system whose locks the sharing processes all see. A backend of yours
+on a file system whose locks the sharing processes all see (a sharer waits up to
+120 s for its turn). A backend of yours
 has no lock; processes sharing it must exclude each other around
 `tamga_client_ping_heartbeat_sequence()`. *Copies* of a record are what gets
 detected.
