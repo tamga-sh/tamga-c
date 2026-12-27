@@ -14,10 +14,16 @@ tamga_add_test(test_http_fingerprint_provenance fingerprint_provenance_test.c)
 # Verified artifact downloads; installation identity, heartbeat sequence and environment header.
 tamga_add_test(test_http_download download_test.c)
 tamga_add_test(test_http_installation installation_test.c)
-# Both tests use POSIX calls that -std=c11 hides.
+# Both tests use POSIX calls that -std=c11 hides. On Apple, _POSIX_C_SOURCE
+# would also hide INADDR_LOOPBACK.
 if(NOT WIN32)
+    if(APPLE)
+        set(TAMGA_TEST_FEATURES "_DARWIN_C_SOURCE=1")
+    else()
+        set(TAMGA_TEST_FEATURES "_POSIX_C_SOURCE=200809L")
+    endif()
     set_source_files_properties(download_test.c curl_download_test.c
-        PROPERTIES COMPILE_DEFINITIONS "_POSIX_C_SOURCE=200809L")
+        PROPERTIES COMPILE_DEFINITIONS "${TAMGA_TEST_FEATURES}")
 endif()
 # The built-in curl streaming transport against a loopback server (needs fork).
 if(TAMGA_HTTP_BACKEND STREQUAL "curl" AND NOT WIN32)
