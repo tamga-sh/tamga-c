@@ -88,6 +88,9 @@ typedef struct TamgaHttpTransport {
     void *user_data;
     bool (*perform)(void *user_data, const TamgaHttpRequest *request, TamgaHttpResponse *response);
     void (*destroy)(void *user_data);
+    /* Streaming GET with no credential headers and no redirects; NULL when the
+     * transport cannot stream. Same contract as TamgaHttpDownloadFn. */
+    TamgaHttpDownloadFn download;
 } TamgaHttpTransport;
 
 void tamga_http_response_init(TamgaHttpResponse *response);

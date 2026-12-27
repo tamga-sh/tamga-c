@@ -40,9 +40,9 @@
  */
 #define TAMGA_DEFAULT_MAX_RETRIES 3u
 
-/* Authorization, Tamga-Version, Accept, Content-Type, Tamga-OTP and
- * Tamga-Accept-Signature. */
-#define TAMGA_MAX_REQUEST_HEADERS 6u
+/* Authorization, Tamga-Version, Accept, Content-Type, Tamga-OTP,
+ * Tamga-Environment and Tamga-Accept-Signature. */
+#define TAMGA_MAX_REQUEST_HEADERS 7u
 
 struct TamgaClient {
     char *account_id;
@@ -67,6 +67,14 @@ struct TamgaClient {
 
     TamgaHttpTransport *transport;
     bool transport_is_default;
+
+    /* The Tamga-Environment value, or NULL. */
+    char *environment;
+
+    /* A caller-supplied streaming transport; wins over transport->download. */
+    TamgaHttpDownloadFn download;
+    void *download_user_data;
+    void (*download_destroy)(void *);
 
     /* The product this client is pinned to (canonical UUID), or NULL. */
     char *product_id;

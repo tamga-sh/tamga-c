@@ -11,3 +11,6 @@ tamga_add_test(test_http_hardening hardening_online_test.c)
 tamga_add_test(test_http_hardware hardware_endpoints_test.c)
 # The server's fingerprint provenance: machine and policy attributes, the list filter.
 tamga_add_test(test_http_fingerprint_provenance fingerprint_provenance_test.c)
+# Verified artifact downloads; installation identity, heartbeat sequence and environment header.
+tamga_add_test(test_http_download download_test.c)
+tamga_add_test(test_http_installation installation_test.c)

@@ -159,6 +159,11 @@ static char *absolute_dir(const char *dir) {
 }
 
 TamgaErrorCode tamga_offline_file_backend_new(const char *dir, TamgaOfflineFileBackend **out) {
+    return tamga_offline_file_backend_new_named(dir, TAMGA_OFFLINE_STATE_FILE_NAME, out);
+}
+
+TamgaErrorCode tamga_offline_file_backend_new_named(const char *dir, const char *file_name,
+                                                    TamgaOfflineFileBackend **out) {
     TamgaOfflineFileBackend *backend;
 
     if (out == NULL) {
@@ -178,7 +183,7 @@ TamgaErrorCode tamga_offline_file_backend_new(const char *dir, TamgaOfflineFileB
         return tamga_error_set(TAMGA_ERR_OFFLINE_CONFIG_INVALID,
                                "the state directory could not be made absolute");
     }
-    backend->path = join_path(backend->dir, TAMGA_OFFLINE_STATE_FILE_NAME);
+    backend->path = join_path(backend->dir, file_name);
     if (backend->path == NULL) {
         tamga_offline_file_backend_free(backend);
         return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not allocate the state backend");

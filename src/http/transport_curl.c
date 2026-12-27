@@ -277,6 +277,69 @@ done:
     return ok;
 }
 
+typedef struct TamgaCurlDownloadSink {
+    CURL *handle;
+    int *status;
+    TamgaDownloadWriteFn write;
+    void *write_data;
+} TamgaCurlDownloadSink;
+
+static size_t tamga_curl_write_download(char *data, size_t size, size_t count, void *user_data) {
+    TamgaCurlDownloadSink *sink = (TamgaCurlDownloadSink *)user_data;
+    size_t total;
+    long status = 0;
+
+    if (!tamga_checked_mul(size, count, &total)) {
+        return 0u;
+    }
+    (void)curl_easy_getinfo(sink->handle, CURLINFO_RESPONSE_CODE, &status);
+    *sink->status = (int)status;
+    return sink->write(sink->write_data, (const uint8_t *)data, (uintptr_t)total) ? total : 0u;
+}
+
+/* The presigned URL authorises itself: no header of this library is sent. */
+static bool tamga_curl_download(void *user_data, const char *url, unsigned int timeout_ms,
+                                int *out_status, TamgaDownloadWriteFn write, void *write_data) {
+    TamgaCurlState *state = (TamgaCurlState *)user_data;
+    TamgaCurlDownloadSink sink;
+    long status = 0;
+    long idle_seconds = (long)((timeout_ms + 999u) / 1000u);
+    CURLcode result;
+
+    if (state == NULL || state->handle == NULL) {
+        return false;
+    }
+    curl_easy_reset(state->handle);
+    sink.handle = state->handle;
+    sink.status = out_status;
+    sink.write = write;
+    sink.write_data = write_data;
+
+    (void)curl_easy_setopt(state->handle, CURLOPT_URL, url);
+    (void)curl_easy_setopt(state->handle, CURLOPT_HTTPGET, 1L);
+    (void)curl_easy_setopt(state->handle, CURLOPT_WRITEFUNCTION, tamga_curl_write_download);
+    (void)curl_easy_setopt(state->handle, CURLOPT_WRITEDATA, &sink);
+    /* No total timeout, which would cut off a large artifact: bound connecting
+     * and each stall instead. */
+    (void)curl_easy_setopt(state->handle, CURLOPT_CONNECTTIMEOUT_MS, (long)timeout_ms);
+    (void)curl_easy_setopt(state->handle, CURLOPT_LOW_SPEED_LIMIT, 1L);
+    (void)curl_easy_setopt(state->handle, CURLOPT_LOW_SPEED_TIME, idle_seconds);
+    (void)curl_easy_setopt(state->handle, CURLOPT_USERAGENT, "tamga-c/" TAMGA_VERSION_STRING);
+    (void)curl_easy_setopt(state->handle, CURLOPT_NOSIGNAL, 1L);
+
+    /* Checked for the reasons given in tamga_curl_perform(). */
+    if (curl_easy_setopt(state->handle, CURLOPT_SSL_VERIFYPEER, 1L) != CURLE_OK ||
+        curl_easy_setopt(state->handle, CURLOPT_SSL_VERIFYHOST, 2L) != CURLE_OK ||
+        curl_easy_setopt(state->handle, CURLOPT_FOLLOWLOCATION, 0L) != CURLE_OK ||
+        !tamga_curl_restrict_protocols(state->handle)) {
+        return false;
+    }
+    result = curl_easy_perform(state->handle);
+    (void)curl_easy_getinfo(state->handle, CURLINFO_RESPONSE_CODE, &status);
+    *out_status = (int)status;
+    return result == CURLE_OK;
+}
+
 static void tamga_curl_destroy(void *user_data) {
     TamgaCurlState *state = (TamgaCurlState *)user_data;
     if (state == NULL) {
@@ -311,5 +374,6 @@ TamgaHttpTransport *tamga_http_transport_create_curl(void) {
     transport->user_data = state;
     transport->perform = tamga_curl_perform;
     transport->destroy = tamga_curl_destroy;
+    transport->download = tamga_curl_download;
     return transport;
 }

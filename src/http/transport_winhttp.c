@@ -335,6 +335,105 @@ done:
     return ok;
 }
 
+/* The presigned URL authorises itself: no header of this library is sent. The
+ * four WinHTTP timeouts are each per operation, so a large artifact is bounded
+ * only while it stalls. */
+static bool tamga_winhttp_download(void *user_data, const char *url, unsigned int timeout_ms,
+                                   int *out_status, TamgaDownloadWriteFn write, void *write_data) {
+    TamgaWinHttpState *state = (TamgaWinHttpState *)user_data;
+    URL_COMPONENTS components;
+    wchar_t host[256];
+    wchar_t *wide = NULL;
+    wchar_t *path = NULL;
+    HINTERNET connection = NULL;
+    HINTERNET handle = NULL;
+    DWORD status = 0;
+    DWORD status_size = sizeof(status);
+    DWORD redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    size_t path_cap;
+    bool ok = false;
+
+    if (state == NULL || state->session == NULL) {
+        return false;
+    }
+    wide = tamga_widen(url);
+    if (wide == NULL) {
+        goto done;
+    }
+    /* A presigned query is long, so the path buffer is sized from the URL. It
+     * takes the path and the query, which WinHttpCrackUrl keeps apart. */
+    path_cap = wcslen(wide) + 1u;
+    path = (wchar_t *)tamga_malloc(path_cap * sizeof(wchar_t));
+    if (path == NULL) {
+        goto done;
+    }
+    ZeroMemory(&components, sizeof(components));
+    components.dwStructSize = sizeof(components);
+    components.lpszHostName = host;
+    components.dwHostNameLength = (DWORD)(sizeof(host) / sizeof(host[0]));
+    components.dwUrlPathLength = 1u; /* return pointers into `wide` */
+    components.dwExtraInfoLength = 1u;
+    if (!WinHttpCrackUrl(wide, 0, 0, &components)) {
+        goto done;
+    }
+    if ((size_t)components.dwUrlPathLength + components.dwExtraInfoLength >= path_cap) {
+        goto done;
+    }
+    memcpy(path, components.lpszUrlPath, components.dwUrlPathLength * sizeof(wchar_t));
+    memcpy(path + components.dwUrlPathLength, components.lpszExtraInfo,
+           components.dwExtraInfoLength * sizeof(wchar_t));
+    path[components.dwUrlPathLength + components.dwExtraInfoLength] = L'\0';
+
+    connection = WinHttpConnect(state->session, host, components.nPort, 0);
+    if (connection == NULL) {
+        goto done;
+    }
+    handle = WinHttpOpenRequest(
+        connection, L"GET", path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+        components.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0);
+    if (handle == NULL || !WinHttpSetOption(handle, WINHTTP_OPTION_REDIRECT_POLICY,
+                                            &redirect_policy, sizeof(redirect_policy))) {
+        goto done;
+    }
+    (void)WinHttpSetTimeouts(handle, (int)timeout_ms, (int)timeout_ms, (int)timeout_ms,
+                             (int)timeout_ms);
+    if (!WinHttpSendRequest(handle, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0,
+                            0) ||
+        !WinHttpReceiveResponse(handle, NULL) ||
+        !WinHttpQueryHeaders(handle, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                             WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size,
+                             WINHTTP_NO_HEADER_INDEX)) {
+        goto done;
+    }
+    *out_status = (int)status;
+    for (;;) {
+        uint8_t chunk[8192];
+        DWORD read = 0;
+
+        if (!WinHttpReadData(handle, chunk, (DWORD)sizeof(chunk), &read)) {
+            goto done;
+        }
+        if (read == 0u) {
+            break;
+        }
+        if (!write(write_data, chunk, (uintptr_t)read)) {
+            goto done;
+        }
+    }
+    ok = true;
+
+done:
+    if (handle != NULL) {
+        (void)WinHttpCloseHandle(handle);
+    }
+    if (connection != NULL) {
+        (void)WinHttpCloseHandle(connection);
+    }
+    tamga_free(wide);
+    tamga_free(path);
+    return ok;
+}
+
 static void tamga_winhttp_destroy(void *user_data) {
     TamgaWinHttpState *state = (TamgaWinHttpState *)user_data;
     if (state == NULL) {
@@ -371,5 +470,6 @@ TamgaHttpTransport *tamga_http_transport_create_winhttp(void) {
     transport->user_data = state;
     transport->perform = tamga_winhttp_perform;
     transport->destroy = tamga_winhttp_destroy;
+    transport->download = tamga_winhttp_download;
     return transport;
 }

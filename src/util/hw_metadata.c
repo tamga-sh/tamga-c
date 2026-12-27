@@ -72,15 +72,66 @@ static TamgaErrorCode tamga_hw_parse_options(const char *options_json, TamgaJson
     return TAMGA_OK;
 }
 
-TamgaErrorCode tamga_hw_activation_options(const char *options_json,
-                                           const tamga_hw_fingerprint *fingerprint,
-                                           char **out_options_json) {
+TamgaErrorCode tamga_stamp_fingerprint_claim(const char *options_json, TamgaJson *claim,
+                                             char **out_options_json) {
     TamgaJson *root = NULL;
     const TamgaJson *existing;
     TamgaJson *metadata;
-    TamgaJson *claim;
     char *text;
     TamgaErrorCode status;
+
+    status = tamga_hw_parse_options(options_json, &root);
+    if (status != TAMGA_OK) {
+        tamga_json_free(claim);
+        return status;
+    }
+
+    /* `metadata` is rebuilt as a copy with the claim added and then set over
+     * the original, which keeps its position among the caller's keys. */
+    existing = tamga_json_object_get(root, "metadata");
+    if (existing != NULL && !tamga_json_is_null(existing) &&
+        tamga_json_type(existing) != TAMGA_JSON_OBJECT) {
+        tamga_json_free(root);
+        tamga_json_free(claim);
+        return tamga_error_set(TAMGA_ERR_INVALID_JSON, "options_json: metadata must be an object");
+    }
+    if (existing != NULL && tamga_json_object_get(existing, TAMGA_HW_METADATA_KEY) != NULL) {
+        tamga_json_free(root);
+        tamga_json_free(claim);
+        return tamga_error_set(TAMGA_ERR_HW_RESERVED_METADATA_KEY,
+                               "metadata.fingerprint is reserved for the SDK; remove it from the "
+                               "options");
+    }
+    metadata = (existing == NULL || tamga_json_is_null(existing)) ? tamga_json_new_object()
+                                                                  : tamga_json_clone(existing);
+    if (metadata == NULL) {
+        tamga_json_free(root);
+        tamga_json_free(claim);
+        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not build the options");
+    }
+    if (!tamga_json_object_set(metadata, TAMGA_HW_METADATA_KEY, claim)) {
+        tamga_json_free(metadata);
+        tamga_json_free(root);
+        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not build the options");
+    }
+    if (!tamga_json_object_set(root, "metadata", metadata)) {
+        tamga_json_free(root);
+        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not build the options");
+    }
+
+    text = tamga_json_write(root, NULL);
+    tamga_json_free(root);
+    if (text == NULL) {
+        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not build the options");
+    }
+    *out_options_json = text;
+    return TAMGA_OK;
+}
+
+TamgaErrorCode tamga_hw_activation_options(const char *options_json,
+                                           const tamga_hw_fingerprint *fingerprint,
+                                           char **out_options_json) {
+    TamgaJson *claim;
 
     tamga_error_clear();
     if (out_options_json == NULL) {
@@ -101,52 +152,9 @@ TamgaErrorCode tamga_hw_activation_options(const char *options_json,
         return tamga_error_set(TAMGA_ERR_INVALID_FINGERPRINT_COMPONENT,
                                "the fingerprint carries an unknown source or strength");
     }
-    status = tamga_hw_parse_options(options_json, &root);
-    if (status != TAMGA_OK) {
-        return status;
-    }
-
-    /* `metadata` is rebuilt as a copy with the claim added and then set over
-     * the original, which keeps its position among the caller's keys. */
-    existing = tamga_json_object_get(root, "metadata");
-    if (existing != NULL && !tamga_json_is_null(existing) &&
-        tamga_json_type(existing) != TAMGA_JSON_OBJECT) {
-        tamga_json_free(root);
-        return tamga_error_set(TAMGA_ERR_INVALID_JSON, "options_json: metadata must be an object");
-    }
-    if (existing != NULL && tamga_json_object_get(existing, TAMGA_HW_METADATA_KEY) != NULL) {
-        tamga_json_free(root);
-        return tamga_error_set(TAMGA_ERR_HW_RESERVED_METADATA_KEY,
-                               "metadata.fingerprint is reserved for the SDK; remove it from the "
-                               "options");
-    }
-    metadata = (existing == NULL || tamga_json_is_null(existing)) ? tamga_json_new_object()
-                                                                  : tamga_json_clone(existing);
-    if (metadata == NULL) {
-        tamga_json_free(root);
-        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not build the options");
-    }
     claim = tamga_hw_fingerprint_object(fingerprint);
     if (claim == NULL) {
-        tamga_json_free(metadata);
-        tamga_json_free(root);
         return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not build the options");
     }
-    if (!tamga_json_object_set(metadata, TAMGA_HW_METADATA_KEY, claim)) {
-        tamga_json_free(metadata);
-        tamga_json_free(root);
-        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not build the options");
-    }
-    if (!tamga_json_object_set(root, "metadata", metadata)) {
-        tamga_json_free(root);
-        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not build the options");
-    }
-
-    text = tamga_json_write(root, NULL);
-    tamga_json_free(root);
-    if (text == NULL) {
-        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not build the options");
-    }
-    *out_options_json = text;
-    return TAMGA_OK;
+    return tamga_stamp_fingerprint_claim(options_json, claim, out_options_json);
 }

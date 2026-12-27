@@ -103,6 +103,8 @@ _Static_assert(TAMGA_ERR_STATE_BACKEND == 74, "appended ABI value changed");
 _Static_assert(TAMGA_ERR_OFFLINE_REQUEST_INVALID == 75, "appended ABI value changed");
 _Static_assert(TAMGA_ERR_OFFLINE_CONFIG_INVALID == 76, "appended ABI value changed");
 _Static_assert(TAMGA_ERR_OFFLINE_REQUEST_TOO_LARGE == 77, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_CHECKSUM_MISMATCH == 78, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_DOWNLOAD_WRITE == 81, "appended ABI value changed");
 
 /*
  * The source, strength and reason numbers are wire-adjacent: the labels are the
@@ -276,6 +278,19 @@ int main(void) {
         (AnyFn)tamga_offline_request_text,
         (AnyFn)tamga_offline_request_url,
         (AnyFn)tamga_offline_state_backend_init,
+        (AnyFn)tamga_client_set_environment,
+        (AnyFn)tamga_client_set_download_transport,
+        (AnyFn)tamga_client_download_artifact,
+        (AnyFn)tamga_client_download_artifact_to_file,
+        (AnyFn)tamga_installation_identity_open,
+        (AnyFn)tamga_installation_identity_open_dir,
+        (AnyFn)tamga_installation_identity_free,
+        (AnyFn)tamga_installation_identity_id,
+        (AnyFn)tamga_installation_identity_fingerprint,
+        (AnyFn)tamga_installation_fingerprint,
+        (AnyFn)tamga_client_activate_machine_installation,
+        (AnyFn)tamga_client_ping_heartbeat_sequence,
+        (AnyFn)tamga_response_heartbeat_sequence_status,
         (AnyFn)tamga_offline_state_result_set_bytes,
         (AnyFn)tamga_offline_state_result_set_message,
         (AnyFn)tamga_offline_verified_expires_at,

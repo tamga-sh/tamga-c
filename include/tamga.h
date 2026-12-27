@@ -526,7 +526,18 @@ typedef enum TamgaErrorCode {
      *  activation page accepts and a QR code carries. Client-side only (docs/sdk.md
      *  section 19.6): shorten the machine text. Appended in 1.9 after
      *  `TAMGA_ERR_OFFLINE_CONFIG_INVALID`; no existing value moved. */
-    TAMGA_ERR_OFFLINE_REQUEST_TOO_LARGE = 77
+    TAMGA_ERR_OFFLINE_REQUEST_TOO_LARGE = 77,
+    /** A downloaded artifact's digest differs from the checksum the server
+     *  recorded. The bytes must not be used. */
+    TAMGA_ERR_CHECKSUM_MISMATCH = 78,
+    /** A downloaded artifact is shorter or longer than its recorded size. */
+    TAMGA_ERR_SIZE_MISMATCH = 79,
+    /** The artifact has no SHA-256, SHA-384 or SHA-512 checksum, so a download
+     *  could not be verified. Nothing is downloaded. */
+    TAMGA_ERR_CHECKSUM_UNAVAILABLE = 80,
+    /** The destination refused the bytes: a file error, or a sink that
+     *  returned false. */
+    TAMGA_ERR_DOWNLOAD_WRITE = 81
 } TamgaErrorCode;
 
 /* ======================================================================
@@ -4294,6 +4305,156 @@ TAMGA_API size_t tamga_offline_receipt_list_count(const TamgaOfflineReceiptList 
 /** Receipt `index`, or NULL past the end. Borrowed; valid until the list is freed. */
 TAMGA_API const TamgaOfflineReceipt *
 tamga_offline_receipt_list_at(const TamgaOfflineReceiptList *list, size_t index);
+
+/* --- environments ------------------------------------------------------- */
+
+/**
+ * Selects the environment every account request acts in, by sending
+ * `Tamga-Environment: <id-or-code>`. NULL (the default) sends no header.
+ *
+ * Environments are an EE feature: a CE server answers `402 EE_REQUIRED`, an
+ * unknown value `400 ENVIRONMENT_INVALID`, and a credential that may not enter
+ * the environment `403 ENVIRONMENT_FORBIDDEN` (read the code with
+ * tamga_response_error_code()). The header is never sent to the presigned URL
+ * of an artifact download.
+ */
+TAMGA_API TamgaErrorCode tamga_client_set_environment(TamgaClient *client, const char *environment);
+
+/* --- verified artifact downloads ---------------------------------------- */
+
+/**
+ * Takes the next bytes of a download. Return false to stop it
+ * (`TAMGA_ERR_DOWNLOAD_WRITE`).
+ */
+typedef bool (*TamgaDownloadWriteFn)(void *user_data, const uint8_t *bytes, uintptr_t len);
+
+/**
+ * A caller-supplied streaming GET, the download counterpart of TamgaHttpFn.
+ *
+ * It must request `url` with NO headers of its own credentials and without
+ * following redirects, store the HTTP status in `*out_status` BEFORE the first
+ * call to `write`, hand every body byte to `write` in order, and stop when
+ * `write` returns false. `timeout_ms` bounds connecting and each period with
+ * no data, not the whole transfer. Return false when the transfer could not be
+ * completed. The URL carries its own signature: do not log it.
+ */
+typedef bool (*TamgaHttpDownloadFn)(void *user_data, const char *url, unsigned int timeout_ms,
+                                    int *out_status, TamgaDownloadWriteFn write, void *write_data);
+
+/**
+ * Registers the streaming transport for artifact downloads. The built-in
+ * curl and WinHTTP transports already stream; this is needed after
+ * tamga_client_set_transport() or in a `TAMGA_HTTP=none` build, where a
+ * download otherwise answers `TAMGA_ERR_NO_TRANSPORT`.
+ */
+TAMGA_API TamgaErrorCode tamga_client_set_download_transport(TamgaClient *client,
+                                                             TamgaHttpDownloadFn perform,
+                                                             void *user_data,
+                                                             void (*destroy)(void *));
+
+/**
+ * Downloads an artifact into `sink`, verifying its size and checksum.
+ *
+ * ⚠️ `sink` receives bytes BEFORE they are verified. Only a `TAMGA_OK` return
+ * means they are the artifact; on any other result discard everything the sink
+ * took. tamga_client_download_artifact_to_file() does that for you.
+ *
+ * `ttl_seconds` is that of tamga_client_get_artifact_download_url().
+ * `out_response` (optional) receives the artifact resource, also on failures
+ * that happen after the server answered; free it with tamga_response_free().
+ *
+ * Errors: `TAMGA_ERR_CHECKSUM_UNAVAILABLE`, `TAMGA_ERR_CHECKSUM_MISMATCH`,
+ * `TAMGA_ERR_SIZE_MISMATCH`, `TAMGA_ERR_DOWNLOAD_WRITE`,
+ * `TAMGA_ERR_TRANSPORT`, plus those of the download-URL request.
+ */
+TAMGA_API TamgaErrorCode tamga_client_download_artifact(TamgaClient *client,
+                                                        const char *artifact_id,
+                                                        uint32_t ttl_seconds,
+                                                        TamgaDownloadWriteFn sink, void *user_data,
+                                                        TamgaResponse **out_response);
+
+/**
+ * tamga_client_download_artifact() into a file. The bytes go to a temporary
+ * file next to `path`, which replaces `path` only after verification; on any
+ * failure the temporary file is removed and an existing `path` is untouched.
+ */
+TAMGA_API TamgaErrorCode tamga_client_download_artifact_to_file(TamgaClient *client,
+                                                                const char *artifact_id,
+                                                                uint32_t ttl_seconds,
+                                                                const char *path,
+                                                                TamgaResponse **out_response);
+
+/* --- installation identity and heartbeat sequence ------------------------ */
+
+/**
+ * A random identity generated once per installation and kept in caller storage,
+ * for hosts with no usable hardware identifier (containers, VMs). One stored
+ * record holds the id and the last heartbeat sequence, so a copy of the
+ * application's data carries both. Safe to use from several threads.
+ */
+typedef struct TamgaInstallationIdentity TamgaInstallationIdentity;
+
+/**
+ * Loads the identity from `backend`, or creates and stores one when nothing is
+ * stored. The backend is the offline activator's interface; give this a record
+ * of its own, never the activator's. The struct is copied, `user_data` is
+ * borrowed until the handle is freed.
+ *
+ * A record that is unreadable or not an identity is
+ * `TAMGA_ERR_STATE_TAMPERED`, never silently replaced: a new identity would
+ * take another seat. Delete the record to start over.
+ */
+TAMGA_API TamgaErrorCode tamga_installation_identity_open(const TamgaOfflineStateBackend *backend,
+                                                          TamgaInstallationIdentity **out);
+
+/** tamga_installation_identity_open() over a file in `state_dir` (created
+ *  private; `installation-identity-c-v1.bin`). */
+TAMGA_API TamgaErrorCode tamga_installation_identity_open_dir(const char *state_dir,
+                                                              TamgaInstallationIdentity **out);
+
+TAMGA_API void tamga_installation_identity_free(TamgaInstallationIdentity *identity);
+
+/** The installation id, a lower-case UUID. Borrowed. */
+TAMGA_API const char *tamga_installation_identity_id(const TamgaInstallationIdentity *identity);
+
+/** The machine fingerprint derived from it (64 hex characters). Borrowed. */
+TAMGA_API const char *
+tamga_installation_identity_fingerprint(const TamgaInstallationIdentity *identity);
+
+/** hex(SHA-256("tamga-install-v1:" + installation_id)) into `out_fingerprint`,
+ *  which holds TAMGA_FINGERPRINT_SIZE bytes. */
+TAMGA_API TamgaErrorCode tamga_installation_fingerprint(const char *installation_id,
+                                                        char *out_fingerprint);
+
+/**
+ * tamga_client_activate_machine() with the identity's fingerprint: sends
+ * `metadata.fingerprint = {"scheme":"tamga-install-v1","source":"installation-id"}`.
+ * A restart of an activated installation gets `TAMGA_ERR_FINGERPRINT_TAKEN`;
+ * find the machine with tamga_client_find_machine_by_fingerprint().
+ */
+TAMGA_API TamgaErrorCode tamga_client_activate_machine_installation(
+    TamgaClient *client, const char *license_id, const TamgaInstallationIdentity *identity,
+    const char *options_json, const char *scope_json, bool auto_delete_on_overage,
+    TamgaResponse **out_response);
+
+/**
+ * `POST /machines/{id}/actions/ping-heartbeat` with a heartbeat sequence, which
+ * lets the server detect a copied installation.
+ *
+ * Sends the sequence stored for this machine (null on the first call) and a
+ * boot nonce that is random per process and never stored. The returned sequence
+ * is stored BEFORE this returns. If it cannot be stored the call answers
+ * `TAMGA_ERR_STATE_BACKEND` with `*out_response` set: the server accepted the
+ * heartbeat. With a NULL `identity` this is tamga_client_ping_heartbeat().
+ */
+TAMGA_API TamgaErrorCode tamga_client_ping_heartbeat_sequence(TamgaClient *client,
+                                                              const char *machine_id,
+                                                              TamgaInstallationIdentity *identity,
+                                                              TamgaResponse **out_response);
+
+/** `meta.sequence_status` of a sequenced heartbeat (`ENROLLED`, `OK`,
+ *  `DUPLICATE`, `REGRESSED`, `UNKNOWN`, `RESET`), or NULL. Borrowed. */
+TAMGA_API const char *tamga_response_heartbeat_sequence_status(const TamgaResponse *response);
 
 #ifdef __cplusplus
 } /* extern "C" */

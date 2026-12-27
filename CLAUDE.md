@@ -560,6 +560,16 @@ streams the artifact's **bytes** into the capped response buffer
 (`TAMGA_TRANSPORT_FAIL_OVERSIZED`) before anything can reject them, and a real
 artifact routinely exceeds any sane cap.
 
+The bytes themselves are fetched by `src/http/download.c` through a separate
+streaming callback (`TamgaHttpTransport.download`, or the caller's
+`tamga_client_set_download_transport()`), which sends no header of this library,
+follows nothing and never puts the URL into an error message. Nothing is
+reported as success before size and checksum match.
+
+The installation identity and heartbeat sequence (`src/http/installation.c`)
+share one caller-stored record; the sequence is only sent for the machine it was
+issued to, and the boot nonce is never persisted.
+
 Three more things about that surface:
 
 - **`created`/`updated`, not `createdAt`/`updatedAt`.** `ArtifactAttributes` is
