@@ -2275,6 +2275,15 @@ TamgaErrorCode tamga_client_check_upgrade(TamgaClient *client, const char *produ
                                           const char *platform, const char *filetype,
                                           const char *version, const char *channel,
                                           const char *constraint, TamgaResponse **out_response) {
+    return tamga_client_check_upgrade_for_package(client, product_id, platform, filetype, version,
+                                                  channel, constraint, NULL, out_response);
+}
+
+TamgaErrorCode tamga_client_check_upgrade_for_package(TamgaClient *client, const char *product_id,
+                                                      const char *platform, const char *filetype,
+                                                      const char *version, const char *channel,
+                                                      const char *constraint, const char *package,
+                                                      TamgaResponse **out_response) {
     TamgaBuf query_buf;
     bool first = true;
     bool built;
@@ -2315,6 +2324,9 @@ TamgaErrorCode tamga_client_check_upgrade(TamgaClient *client, const char *produ
     }
     if (built && constraint != NULL) {
         built = tamga_query_add(&query_buf, &first, "constraint", constraint);
+    }
+    if (built && package != NULL) {
+        built = tamga_query_add(&query_buf, &first, "package", package);
     }
     query = tamga_buf_detach_string(&query_buf, NULL);
     tamga_buf_free(&query_buf);

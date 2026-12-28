@@ -2245,6 +2245,20 @@ TT_TEST(release_accessors_refuse_other_documents) {
     tamga_client_free(client);
 }
 
+TT_TEST(the_upgrade_check_can_name_a_package) {
+    WITH_CLIENT({
+        TT_ASSERT_EQ_INT(tamga_client_check_upgrade_for_package(client, PRODUCT_ID, "linux/amd64",
+                                                                "oci", "1.2.0", NULL, ">=1.0.0",
+                                                                "api", &response),
+                         TAMGA_OK);
+        expect_call(&mock, "GET",
+                    "/releases/actions/upgrade"
+                    "?product=01926b3e-0000-7000-8000-000000000006"
+                    "&platform=linux%2Famd64&filetype=oci&version=1.2.0"
+                    "&constraint=%3E%3D1.0.0&package=api");
+    });
+}
+
 /* Codes this library has no constant for still carry status, code and detail. */
 TT_TEST(new_server_refusals_keep_status_code_and_detail) {
     static const struct {
@@ -2337,6 +2351,7 @@ int main(void) {
     TT_RUN(an_idempotent_activation_says_when_the_lookup_itself_failed);
     TT_RUN(the_upgrade_check_sends_every_required_parameter);
     TT_RUN(the_upgrade_check_reports_204_without_claiming_currency);
+    TT_RUN(the_upgrade_check_can_name_a_package);
     TT_RUN(releases_are_listed_with_their_filters_and_page);
     TT_RUN(releases_are_listed_without_filters_and_read_singly);
     TT_RUN(release_accessors_refuse_other_documents);

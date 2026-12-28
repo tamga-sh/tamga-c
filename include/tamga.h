@@ -3634,6 +3634,26 @@ TAMGA_API TamgaErrorCode tamga_client_check_upgrade(TamgaClient *client, const c
                                                     TamgaResponse **out_response);
 
 /**
+ * tamga_client_check_upgrade() narrowed to one package's container image.
+ *
+ * `filetype` is the artifact file type key (`bin`, `tar.gz`, `oci`, ...), not
+ * a MIME type. With `filetype` "oci" the check offers releases that bind a
+ * container image, `platform` is `os[/arch[/variant]]` (`linux`,
+ * `linux/arm64`, `linux/arm/v7`; a part left out matches any, and it is checked
+ * only for multi-platform images), and `package` is the package key to narrow
+ * to. NULL `package` omits it.
+ *
+ * ⚠️ Without a `constraint` the server offers PATCH releases only (`~x.y.z` of
+ * `version`): a client on 1.2.0 is not told about 1.3.0. Pass for example
+ * ">=1.0.0" to widen it. `version` is plain semver: a `v` prefix is
+ * `422 INVALID_VERSION`. `204` means nothing newer is available to you.
+ */
+TAMGA_API TamgaErrorCode tamga_client_check_upgrade_for_package(
+    TamgaClient *client, const char *product_id, const char *platform, const char *filetype,
+    const char *version, const char *channel, const char *constraint, const char *package,
+    TamgaResponse **out_response);
+
+/**
  * `GET /releases` -- one page of releases.
  *
  * OFFSET-paginated: `page_number` is 1-based, 0 omits it (server default 1);

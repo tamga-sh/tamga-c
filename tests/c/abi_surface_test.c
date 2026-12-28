@@ -287,6 +287,7 @@ int main(void) {
         (AnyFn)tamga_client_download_artifact_to_file,
         /* Appended with release reads. */
         (AnyFn)tamga_response_error_detail,
+        (AnyFn)tamga_client_check_upgrade_for_package,
         (AnyFn)tamga_client_list_releases,
         (AnyFn)tamga_client_get_release,
         (AnyFn)tamga_response_release_count,
