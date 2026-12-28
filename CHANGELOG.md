@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.10.0](https://github.com/tamga-sh/tamga-c/compare/v1.9.0...v1.10.0) (2026-12-28)
+
+
+### Features
+
+* add release listing and reads and the package upgrade check for container images ([#68](https://github.com/tamga-sh/tamga-c/issues/68)) ([aab03da](https://github.com/tamga-sh/tamga-c/commit/aab03da71e56bc210a9770f3199ee45924c26475))
+* add verified downloads, installation identity and heartbeat sequence ([#66](https://github.com/tamga-sh/tamga-c/issues/66)) ([95bfebb](https://github.com/tamga-sh/tamga-c/commit/95bfebbdd0f0e1f57d4db408568070d38f022563))
+
 ## [1.9.0](https://github.com/tamga-sh/tamga-c/compare/v1.8.1...v1.9.0) (2026-12-15)
 
 
