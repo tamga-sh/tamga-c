@@ -217,6 +217,14 @@ const char *tamga_error_name(TamgaErrorCode code) {
         return "TAMGA_ERR_OFFLINE_CONFIG_INVALID";
     case TAMGA_ERR_OFFLINE_REQUEST_TOO_LARGE:
         return "TAMGA_ERR_OFFLINE_REQUEST_TOO_LARGE";
+    case TAMGA_ERR_CHECKSUM_MISMATCH:
+        return "TAMGA_ERR_CHECKSUM_MISMATCH";
+    case TAMGA_ERR_SIZE_MISMATCH:
+        return "TAMGA_ERR_SIZE_MISMATCH";
+    case TAMGA_ERR_CHECKSUM_UNAVAILABLE:
+        return "TAMGA_ERR_CHECKSUM_UNAVAILABLE";
+    case TAMGA_ERR_DOWNLOAD_WRITE:
+        return "TAMGA_ERR_DOWNLOAD_WRITE";
     default:
         return "TAMGA_ERR_UNKNOWN";
     }

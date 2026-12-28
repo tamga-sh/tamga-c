@@ -415,6 +415,111 @@ Whatever you build on must verify TLS certificates and hostnames. This library
 offers no way to disable that in its own backends and assumes the same of
 yours.
 
+Artifact downloads stream, which this request callback cannot. The built-in
+backends do it themselves; with your own transport, also register
+`tamga_client_set_download_transport()`.
+
+---
+
+## Verified artifact downloads
+
+```c
+TamgaErrorCode code = tamga_client_download_artifact_to_file(
+    client, artifact_id, 0 /* default TTL */, "update.bin", NULL);
+```
+
+The bytes are streamed to a temporary file beside `update.bin`, hashed as they
+arrive, and moved into place only when both the recorded size and the SHA-256,
+SHA-384 or SHA-512 checksum match. Otherwise the temporary file is removed, an
+existing `update.bin` is left alone and the call answers
+`TAMGA_ERR_CHECKSUM_MISMATCH`, `TAMGA_ERR_SIZE_MISMATCH`,
+`TAMGA_ERR_DOWNLOAD_WRITE` or `TAMGA_ERR_TRANSPORT`. An artifact with no usable
+checksum is not downloaded at all (`TAMGA_ERR_CHECKSUM_UNAVAILABLE`). No
+credential or `Tamga-Environment` header is sent to the presigned URL and no
+redirect is followed. A transfer has no total time limit; the client timeout
+bounds connecting and each stall.
+
+Replacing a file keeps its permission bits. A process killed mid-download leaves
+its `<path>.tamga-part-*` file behind; it is safe to delete.
+
+`tamga_client_download_artifact()` does the same into a callback of yours, which
+receives bytes **before** they are verified: discard them unless the call returns
+`TAMGA_OK`. The checksum proves the file is the one the server recorded, not who
+built it.
+
+## Environments (EE)
+
+```c
+tamga_client_set_environment(client, "sandbox"); /* id or code; NULL clears */
+```
+
+Every account request then carries `Tamga-Environment`. A CE server answers
+`402 EE_REQUIRED`; `400 ENVIRONMENT_INVALID` and `403 ENVIRONMENT_FORBIDDEN`
+are the other refusals.
+
+## Licensing in containers
+
+A container has no usable hardware identifier: what it exposes changes on every
+redeploy, or is the same in every copy of an image. Pick by whether anything
+survives a redeploy.
+
+**With persistent storage: an installation identity.** A random id, generated
+once, kept where the application's data is:
+
+```c
+TamgaInstallationIdentity *identity = NULL;
+tamga_installation_identity_open_dir("/var/lib/myapp/tamga", &identity);
+
+TamgaErrorCode code = tamga_client_activate_machine_installation(
+    client, license_id, identity, NULL, NULL, false, &response);
+/* A restart answers TAMGA_ERR_FINGERPRINT_TAKEN: the machine is already there,
+ * find it with tamga_client_find_machine_by_fingerprint(). */
+
+/* every third of the heartbeat window */
+tamga_client_ping_heartbeat_sequence(client, machine_id, identity, &response);
+```
+
+To keep the record in your database instead, pass a
+`TamgaOfflineStateBackend` to `tamga_installation_identity_open()` — the offline
+activator's interface, with a record of its own.
+
+**The heartbeat sequence.** Each sequenced heartbeat presents the value the
+previous answer returned, with a boot nonce that is random per process and never
+stored. The new value is persisted before the call returns. A clone is detected
+by *conflicts*: a value that was already used (`DUPLICATE`) or an older one
+(`REGRESSED`), presented by a process other than the one that advanced it.
+Different processes taking turns is not a conflict. The first conflict makes the
+machine `SUSPECTED`, sustained conflicts make it `CONFIRMED`, and `SUSPECTED`
+clears by itself after the policy's grace period without new ones.
+`tamga_response_heartbeat_sequence_status()` says what the server made of the
+call. Restoring a backup can raise a conflict too. Without an identity,
+`tamga_client_ping_heartbeat()` behaves as it always has.
+
+**What a detected clone does.** `TAMGA_VALIDATION_CLONE_DETECTED` appears only
+on a validation scoped to the fingerprint, under a policy with
+`clone_response = RESTRICT`. Deleting a `CONFIRMED` machine with a licence key is
+refused with `409 CLONE_STATUS_LOCKED`, and the dead-heartbeat cull does not
+remove it either.
+
+**Replicas.** Give every replica its own record (a per-replica volume, such as a
+StatefulSet claim), so each is a machine of its own. Several processes may share
+one identity only through shared storage with a working lock, which keeps the
+sequence consistent: `tamga_installation_identity_open_dir()` holds the
+directory's file lock across each heartbeat, so give it a directory of its own
+on a file system whose locks the sharing processes all see (a sharer waits up to
+120 s for its turn). A backend of yours
+has no lock; processes sharing it must exclude each other around
+`tamga_client_ping_heartbeat_sequence()`. *Copies* of a record are what gets
+detected.
+
+**Without persistent storage: a lease.** Give the backend callbacks that keep
+the record in memory only, so each process start is a new identity, and use a
+policy that requires heartbeats and deactivates dead machines
+(`require_heartbeat`, `DEACTIVATE_DEAD`). The licence's machine limit then caps
+how many run at once; leave room in it for rolling deploys, and call
+`tamga_client_delete_machine()` on shutdown. A lease does not identify an
+installation: a copy is simply another seat.
+
 ---
 
 ## Things worth knowing
@@ -696,8 +801,10 @@ short-lived presigned URL on the object store. An HTTP client that follows
 that redirect while still attaching the request's `Authorization` header hands
 your licence key to the storage host. `tamga_client_get_artifact_download_url()`
 therefore always asks for `?redirect=false` and offers no way to ask otherwise:
-the URL comes back in the body, in `redirectUrl`, and you fetch it yourself
-**with no credentials attached** — it carries its own signature and needs none.
+the URL comes back in the body, in `redirectUrl`. It carries its own signature
+and needs no credentials, so fetch it with none attached — or let
+`tamga_client_download_artifact_to_file()` do it (see "Verified artifact
+downloads").
 
 Measured against libcurl 8.7.1 with following forced on, per credential: a
 **same-origin** redirect carries `Authorization` intact for the licence-key,
@@ -1151,6 +1258,26 @@ if (status.state == TAMGA_OFFLINE_STATE_INSTALLED) {
   also restore the older high-water mark with it: the rollback check stops a
   clock set back, not a disk image. A device that was never connected cannot
   learn of a revocation until a bundle or receipt passes through the page.
+
+## Live server tests
+
+`ctest` runs everything against in-process mocks, except `test_live_installation`
+(activate with an installation identity, two sequenced heartbeats, deactivate).
+It needs a running Tamga server and runs only when all three are set; otherwise
+CTest reports it as skipped:
+
+```sh
+TAMGA_TEST_URL=https://tamga.example.com \
+TAMGA_TEST_ACCOUNT=<account id> \
+TAMGA_TEST_LICENSE_KEY=<a licence with a free machine seat> \
+    ctest --test-dir build -R live --output-on-failure
+```
+
+It also needs a build with a built-in HTTP backend.
+
+The licence's policy must allow licence-key authentication
+(`authentication_strategy` `LICENSE` or `MIXED`); the server's default, `TOKEN`,
+answers `401 LICENSE_NOT_ALLOWED`.
 
 ## Testing your integration
 

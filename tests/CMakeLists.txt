@@ -61,6 +61,7 @@ add_subdirectory(offline)
 # tests/c/ is the C ABI harness: public header only, shared library, the
 # frozen enum values and the exported symbols.
 add_subdirectory(c)
+add_subdirectory(live)
 
 # The test-only signer's own tests; configured only when it is built.
 if(TAMGA_ENABLE_TEST_SIGNER)

@@ -48,6 +48,7 @@ function(tamga_configure_offline TARGET)
     if(TAMGA_OFFLINE_DEFINITIONS)
         set_source_files_properties(
             ${TAMGA_OFFLINE_ROOT}/src/offline/file_backend_posix.c
+            ${TAMGA_OFFLINE_ROOT}/src/http/download.c # fsync, fchmod
             TARGET_DIRECTORY ${TARGET}
             PROPERTIES COMPILE_DEFINITIONS "${TAMGA_OFFLINE_DEFINITIONS}")
     endif()

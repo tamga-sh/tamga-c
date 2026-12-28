@@ -40,6 +40,7 @@ static const TamgaValidationCodeEntry TAMGA_VALIDATION_CODES[] = {
     {"CHECKSUM_SCOPE_MISMATCH", TAMGA_VALIDATION_CHECKSUM_SCOPE_MISMATCH},
     {"VERSION_SCOPE_MISMATCH", TAMGA_VALIDATION_VERSION_SCOPE_MISMATCH},
     {"ENVIRONMENT_SCOPE_MISMATCH", TAMGA_VALIDATION_ENVIRONMENT_SCOPE_MISMATCH},
+    {"CLONE_DETECTED", TAMGA_VALIDATION_CLONE_DETECTED},
     /* Retired by the entitlement metering migration -- no current server
      * emits this string, but the entry stays so that a body from an old
      * server, or a fixture nobody has updated, still parses to the code

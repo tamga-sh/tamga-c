@@ -294,4 +294,12 @@ void tamga_hw_value_wipe(TamgaHwValue *value);
  * when out of memory. */
 TAMGA_NODISCARD bool tamga_hw_value_set(TamgaHwValue *out, const char *text, size_t len);
 
+struct TamgaJson;
+
+/* Adds `metadata.fingerprint = claim` to `options_json` (NULL means none),
+ * refusing a caller's own `fingerprint` key. Consumes `claim` on every path. */
+TAMGA_NODISCARD TamgaErrorCode tamga_stamp_fingerprint_claim(const char *options_json,
+                                                             struct TamgaJson *claim,
+                                                             char **out_options_json);
+
 #endif /* TAMGA_UTIL_HW_INTERNAL_H */

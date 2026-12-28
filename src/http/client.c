@@ -1306,12 +1306,11 @@ TamgaErrorCode tamga_client_send_scoped(TamgaClient *client, TamgaPathScope scop
                                         const char *method, const char *path, const char *query,
                                         const char *body, const char *otp, bool json_api_body,
                                         TamgaResponse **out_response) {
-    /* Authorization, Tamga-Version, Accept, Content-Type, Tamga-OTP: five at
-     * most. The assertion is here so adding a sixth fails to compile rather
-     * than overrunning -- re-counting branches is not a bound. */
-    TamgaHttpRequestHeader headers[6];
+    /* The assertion is here so adding a header fails to compile rather than
+     * overrunning -- re-counting branches is not a bound. */
+    TamgaHttpRequestHeader headers[7];
     size_t header_count = 0u;
-    _Static_assert(TAMGA_MAX_REQUEST_HEADERS <= 6, "the request header array is too small");
+    _Static_assert(TAMGA_MAX_REQUEST_HEADERS <= 7, "the request header array is too small");
     char *auth_name = NULL;
     char *auth_value = NULL;
     char *url = NULL;
@@ -1382,6 +1381,11 @@ TamgaErrorCode tamga_client_send_scoped(TamgaClient *client, TamgaPathScope scop
     if (otp != NULL) {
         headers[header_count].name = "Tamga-OTP";
         headers[header_count].value = otp;
+        header_count++;
+    }
+    if (client->environment != NULL && scope == TAMGA_PATH_ACCOUNT) {
+        headers[header_count].name = "Tamga-Environment";
+        headers[header_count].value = client->environment;
         header_count++;
     }
     if (wants_signature) {
@@ -1656,6 +1660,10 @@ void tamga_client_free(TamgaClient *client) {
     tamga_string_free(client->product_id);
     tamga_key_set_destroy(client->signing_keys);
     tamga_http_transport_destroy(client->transport);
+    tamga_string_free(client->environment);
+    if (client->download_destroy != NULL) {
+        client->download_destroy(client->download_user_data);
+    }
     tamga_secure_free(client, sizeof(*client));
 }
 
@@ -1779,6 +1787,43 @@ TamgaErrorCode tamga_client_set_product_id(TamgaClient *client, const char *prod
     }
     tamga_string_free(client->product_id);
     client->product_id = copy;
+    return TAMGA_OK;
+}
+
+TamgaErrorCode tamga_client_set_environment(TamgaClient *client, const char *environment) {
+    char *copy = NULL;
+
+    tamga_error_clear();
+    if (client == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "client is required");
+    }
+    if (environment != NULL) {
+        if (environment[0] == '\0' || !tamga_header_value_is_safe(environment)) {
+            return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT,
+                                   "the environment must be a non-empty single line");
+        }
+        copy = tamga_strdup(environment);
+        if (copy == NULL) {
+            return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not store the environment");
+        }
+    }
+    tamga_string_free(client->environment);
+    client->environment = copy;
+    return TAMGA_OK;
+}
+
+TamgaErrorCode tamga_client_set_download_transport(TamgaClient *client, TamgaHttpDownloadFn perform,
+                                                   void *user_data, void (*destroy)(void *)) {
+    tamga_error_clear();
+    if (client == NULL || perform == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "client and perform are required");
+    }
+    if (client->download_destroy != NULL) {
+        client->download_destroy(client->download_user_data);
+    }
+    client->download = perform;
+    client->download_user_data = user_data;
+    client->download_destroy = destroy;
     return TAMGA_OK;
 }
 

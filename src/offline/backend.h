@@ -39,6 +39,10 @@ typedef struct TamgaOfflineFileBackend {
 /** A backend keeping its file in `dir` (created on first write). */
 TAMGA_NODISCARD TamgaErrorCode tamga_offline_file_backend_new(const char *dir,
                                                               TamgaOfflineFileBackend **out);
+/** As tamga_offline_file_backend_new() with another record name. */
+TAMGA_NODISCARD TamgaErrorCode tamga_offline_file_backend_new_named(const char *dir,
+                                                                    const char *file_name,
+                                                                    TamgaOfflineFileBackend **out);
 void tamga_offline_file_backend_free(TamgaOfflineFileBackend *backend);
 
 TamgaOfflineStateStatus tamga_offline_file_backend_load(void *self,

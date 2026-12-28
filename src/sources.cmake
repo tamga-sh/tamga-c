@@ -76,6 +76,8 @@ set(TAMGA_SOURCES
     src/http/endpoints.c
     src/http/fingerprint_provenance.c
     src/http/hardware_endpoints.c
+    src/http/download.c
+    src/http/installation.c
 )
 
 # The Windows and macOS readers call native APIs, so they are compiled only on

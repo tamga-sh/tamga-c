@@ -804,6 +804,9 @@ TT_TEST(validation_codes_round_trip) {
     TT_ASSERT_EQ_INT(tamga_validation_code_parse("VALID"), TAMGA_VALIDATION_VALID);
     TT_ASSERT_EQ_INT(tamga_validation_code_parse("TOO_MANY_MACHINES"),
                      TAMGA_VALIDATION_TOO_MANY_MACHINES);
+    TT_ASSERT_EQ_INT(tamga_validation_code_parse("CLONE_DETECTED"),
+                     TAMGA_VALIDATION_CLONE_DETECTED);
+    TT_ASSERT_EQ_STR(tamga_validation_code_name(TAMGA_VALIDATION_CLONE_DETECTED), "CLONE_DETECTED");
     TT_ASSERT_EQ_INT(tamga_validation_code_parse("SOMETHING_NEW"), TAMGA_VALIDATION_UNKNOWN);
     TT_ASSERT_EQ_INT(tamga_validation_code_parse(NULL), TAMGA_VALIDATION_UNKNOWN);
     TT_ASSERT_EQ_STR(tamga_validation_code_name(TAMGA_VALIDATION_EXPIRED), "EXPIRED");
