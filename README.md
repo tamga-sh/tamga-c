@@ -37,7 +37,7 @@ HTTP half needs a transport, which is either an operating-system component
 - register, list and dispose of components and processes
 - list and query entitlements, including a `meter` entitlement's own cap and
   running count, and increment/decrement/reset that count
-- ask whether a newer release is available
+- ask whether a newer release is available, and list and read releases
 - read the account's signing keys, retired ones included
 - probe the server's health, for when nothing else works
 
@@ -421,6 +421,50 @@ backends do it themselves; with your own transport, also register
 
 ---
 
+## Releases and updates
+
+`tamga_client_list_releases()` reads one page of releases (`page_number`,
+`page_size`, filtered by product, channel and status; totals through
+`tamga_response_page()`), and `tamga_client_get_release()` reads one. A licence
+key sees only the releases it may reach.
+
+The update check offers **patch releases only** (`~x.y.z` of the version you
+send) unless you pass a `constraint`; `">=1.0.0"` widens it. `version` is plain
+semver (a `v` prefix is `422 INVALID_VERSION`), and `204` means nothing newer is
+available to you. Pick the file by platform, arch and status, never the first
+one in the list:
+
+```c
+TamgaResponse *update = NULL;
+TamgaResponse *files = NULL;
+const char *release_id = NULL;
+if (tamga_client_check_upgrade(client, product_id, "linux", "tar.gz", "1.2.0", NULL, ">=1.0.0",
+                               &update) == TAMGA_OK &&
+    tamga_response_release_at(update, 0, &release_id, NULL, NULL, NULL, NULL) &&
+    tamga_client_list_release_artifacts(client, release_id, 100, NULL, &files) == TAMGA_OK) {
+    for (uintptr_t i = 0; i < tamga_response_artifact_count(files); i++) {
+        const char *id, *platform, *arch, *status;
+        if (tamga_response_artifact_at(files, i, &id, NULL, NULL, &platform, &arch, &status) &&
+            platform != NULL && strcmp(platform, "linux") == 0 && arch != NULL &&
+            strcmp(arch, "x86_64") == 0 && strcmp(status, "UPLOADED") == 0) {
+            tamga_client_download_artifact_to_file(client, id, 0, "update.tar.gz", NULL);
+            break;
+        }
+    }
+}
+tamga_response_free(files);
+tamga_response_free(update);
+```
+
+For container images, ask with `filetype` `"oci"` and, to narrow to one package,
+its key. `platform` is `os[/arch[/variant]]`. The answer is a release; pull its
+tag from the registry.
+
+```c
+tamga_client_check_upgrade_for_package(client, product_id, "linux/amd64", "oci", "1.2.0", NULL,
+                                       ">=1.0.0", "api", &update);
+```
+
 ## Verified artifact downloads
 
 ```c
@@ -438,6 +482,11 @@ checksum is not downloaded at all (`TAMGA_ERR_CHECKSUM_UNAVAILABLE`). No
 credential or `Tamga-Environment` header is sent to the presigned URL and no
 redirect is followed. A transfer has no total time limit; the client timeout
 bounds connecting and each stall.
+
+A download URL is valid for 300 seconds by default, and never longer with a
+licence key; vendor and product tokens may ask for up to a week. Downloading an artifact
+whose upload is not finished answers `TAMGA_ERR_ARTIFACT_NOT_READY` to vendor
+credentials and `404` to everyone else.
 
 Replacing a file keeps its permission bits. A process killed mid-download leaves
 its `<path>.tamga-part-*` file behind; it is safe to delete.

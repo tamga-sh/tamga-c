@@ -1773,6 +1773,7 @@ static const char RELEASE_ID[] = "01926b3e-0000-7000-8000-000000000008";
 static const char ARTIFACT_LIST_BODY[] =
     "{\"data\":["
     "{\"type\":\"artifacts\",\"id\":\"01926b3e-0000-7000-8000-000000000007\",\"attributes\":{"
+    "\"releaseId\":\"01926b3e-0000-7000-8000-000000000008\","
     "\"filename\":\"app-1.2.0-macos-arm64.dmg\",\"filetype\":\"dmg\",\"filesize\":52428800,"
     "\"checksum\":\"sha256:9f2b\",\"platform\":\"macos\",\"arch\":\"arm64\","
     "\"signature\":\"MEUCIQ\",\"status\":\"UPLOADED\",\"metadata\":{},"
@@ -1823,6 +1824,9 @@ TT_TEST(a_release_artifact_listing_is_keyset_paginated) {
     TT_ASSERT_EQ_STR(platform, "macos");
     TT_ASSERT_EQ_STR(arch, "arm64");
     TT_ASSERT_EQ_STR(status, "UPLOADED");
+    TT_ASSERT_EQ_STR(tamga_response_artifact_release_id_at(response, 0u), RELEASE_ID);
+    TT_ASSERT_NULL(tamga_response_artifact_release_id_at(response, 1u));
+    TT_ASSERT_NULL(tamga_response_artifact_release_id_at(response, 2u));
 
     TT_ASSERT(tamga_response_artifact_integrity_at(response, 0u, &checksum, &signature, &created,
                                                    &updated));
@@ -2135,6 +2139,168 @@ TT_TEST(a_closed_releases_bytes_are_refused_while_its_metadata_reads) {
     tamga_client_free(client);
 }
 
+#define RELEASE_RESOURCE(tag, name)                                                                \
+    "{\"type\":\"releases\",\"id\":\"01926b3e-0000-7000-8000-000000000008\",\"attributes\":{"      \
+    "\"productId\":\"01926b3e-0000-7000-8000-000000000006\",\"name\":" name                        \
+    ",\"version\":\"1.3.0\",\"channel\":\"stable\",\"status\":\"PUBLISHED\"," tag                  \
+    "\"metadata\":{\"notes\":\"x\"},\"created\":\"2026-01-01T00:00:00Z\","                         \
+    "\"updated\":\"2026-01-02T00:00:00Z\"}}"
+
+static const char RELEASE_LIST_BODY[] =
+    "{\"data\":[" RELEASE_RESOURCE("\"tag\":\"ga\",", "\"One\"") "," RELEASE_RESOURCE(
+        "", "null") "],\"meta\":{\"page\":{\"number\":2,\"size\":2,\"total\":4,\"totalPages\":2}}}";
+
+TT_TEST(releases_are_listed_with_their_filters_and_page) {
+    MockTransport mock;
+    TamgaClient *client;
+    TamgaResponse *response = NULL;
+    const char *id = NULL;
+    const char *product = NULL;
+    const char *version = NULL;
+    const char *channel = NULL;
+    const char *status = NULL;
+    const char *name = NULL;
+    const char *tag = NULL;
+    const char *created = NULL;
+    const char *updated = NULL;
+    char *metadata;
+    int64_t total = 0;
+
+    mock_reset(&mock);
+    mock_reply(&mock, 200, RELEASE_LIST_BODY);
+    client = make_client(&mock);
+    TT_ASSERT_NOT_NULL(client);
+
+    TT_ASSERT_EQ_INT(
+        tamga_client_list_releases(client, PRODUCT_ID, "stable", "PUBLISHED", 2u, 2u, &response),
+        TAMGA_OK);
+    expect_call(&mock, "GET",
+                "/releases?page%5Bnumber%5D=2&page%5Bsize%5D=2"
+                "&filter%5Bproduct%5D=01926b3e-0000-7000-8000-000000000006"
+                "&filter%5Bchannel%5D=stable&filter%5Bstatus%5D=PUBLISHED");
+    TT_ASSERT(tamga_response_page(response, NULL, NULL, &total, NULL));
+    TT_ASSERT_EQ_INT((int)total, 4);
+    TT_ASSERT_EQ_SIZE(tamga_response_release_count(response), 2u);
+
+    TT_ASSERT(tamga_response_release_at(response, 0u, &id, &product, &version, &channel, &status));
+    TT_ASSERT_EQ_STR(id, "01926b3e-0000-7000-8000-000000000008");
+    TT_ASSERT_EQ_STR(product, PRODUCT_ID);
+    TT_ASSERT_EQ_STR(version, "1.3.0");
+    TT_ASSERT_EQ_STR(channel, "stable");
+    TT_ASSERT_EQ_STR(status, "PUBLISHED");
+    TT_ASSERT(tamga_response_release_details_at(response, 0u, &name, &tag, &created, &updated));
+    TT_ASSERT_EQ_STR(name, "One");
+    TT_ASSERT_EQ_STR(tag, "ga");
+    TT_ASSERT_EQ_STR(created, "2026-01-01T00:00:00Z");
+    TT_ASSERT_EQ_STR(updated, "2026-01-02T00:00:00Z");
+    TT_ASSERT(tamga_response_release_details_at(response, 1u, &name, &tag, NULL, NULL));
+    TT_ASSERT_NULL(name);
+    TT_ASSERT_NULL(tag);
+    metadata = tamga_response_release_metadata_at(response, 0u);
+    TT_ASSERT_EQ_STR(metadata, "{\"notes\":\"x\"}");
+    tamga_string_free(metadata);
+
+    TT_ASSERT(!tamga_response_release_at(response, 2u, &id, NULL, NULL, NULL, NULL));
+    TT_ASSERT(!tamga_response_release_details_at(response, 2u, NULL, NULL, NULL, NULL));
+    TT_ASSERT_NULL(tamga_response_release_metadata_at(response, 2u));
+
+    tamga_response_free(response);
+    tamga_client_free(client);
+}
+
+TT_TEST(releases_are_listed_without_filters_and_read_singly) {
+    WITH_CLIENT({
+        TT_ASSERT_EQ_INT(tamga_client_list_releases(client, NULL, NULL, NULL, 0u, 0u, &response),
+                         TAMGA_OK);
+        expect_call(&mock, "GET", "/releases");
+    });
+    WITH_CLIENT({
+        TT_ASSERT_EQ_INT(tamga_client_get_release(client, RELEASE_ID, &response), TAMGA_OK);
+        expect_call(&mock, "GET", "/releases/01926b3e-0000-7000-8000-000000000008");
+    });
+    WITH_CLIENT({
+        TT_ASSERT(tamga_client_list_releases(client, "nope", NULL, NULL, 0u, 0u, &response) !=
+                  TAMGA_OK);
+        TT_ASSERT(tamga_client_get_release(client, "nope", &response) != TAMGA_OK);
+        TT_ASSERT_EQ_INT(tamga_client_list_releases(NULL, NULL, NULL, NULL, 0u, 0u, &response),
+                         TAMGA_ERR_NULL_ARGUMENT);
+        TT_ASSERT_EQ_SIZE(mock.call_count, 0u);
+    });
+}
+
+TT_TEST(release_accessors_refuse_other_documents) {
+    MockTransport mock;
+    TamgaClient *client;
+    TamgaResponse *response = NULL;
+
+    mock_reset(&mock);
+    mock_reply(&mock, 200, ARTIFACT_LIST_BODY);
+    client = make_client(&mock);
+    TT_ASSERT_NOT_NULL(client);
+    TT_ASSERT_EQ_INT(tamga_client_list_release_artifacts(client, RELEASE_ID, 0u, NULL, &response),
+                     TAMGA_OK);
+    TT_ASSERT(!tamga_response_release_at(response, 0u, NULL, NULL, NULL, NULL, NULL));
+    TT_ASSERT_EQ_SIZE(tamga_response_release_count(NULL), 0u);
+    tamga_response_free(response);
+    tamga_client_free(client);
+}
+
+TT_TEST(the_upgrade_check_can_name_a_package) {
+    WITH_CLIENT({
+        TT_ASSERT_EQ_INT(tamga_client_check_upgrade_for_package(client, PRODUCT_ID, "linux/amd64",
+                                                                "oci", "1.2.0", NULL, ">=1.0.0",
+                                                                "api", &response),
+                         TAMGA_OK);
+        expect_call(&mock, "GET",
+                    "/releases/actions/upgrade"
+                    "?product=01926b3e-0000-7000-8000-000000000006"
+                    "&platform=linux%2Famd64&filetype=oci&version=1.2.0"
+                    "&constraint=%3E%3D1.0.0&package=api");
+    });
+}
+
+/* Codes this library has no constant for still carry status, code and detail. */
+TT_TEST(new_server_refusals_keep_status_code_and_detail) {
+    static const struct {
+        int status;
+        const char *code;
+        TamgaErrorCode expected;
+    } cases[] = {
+        {409, "ARTIFACT_NOT_READY", TAMGA_ERR_ARTIFACT_NOT_READY},
+        {400, "INVALID_QUERY", TAMGA_ERR_API},
+        {400, "INVALID_PATH", TAMGA_ERR_API},
+        {400, "INVALID_REQUEST_BODY", TAMGA_ERR_API},
+        {415, "UNSUPPORTED_MEDIA_TYPE", TAMGA_ERR_API},
+        {422, "UNPROCESSABLE_BODY", TAMGA_ERR_API},
+    };
+    size_t i;
+
+    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        MockTransport mock;
+        TamgaClient *client;
+        TamgaResponse *response = NULL;
+        char body[256];
+
+        (void)snprintf(body, sizeof(body),
+                       "{\"errors\":[{\"status\":\"%d\",\"code\":\"%s\",\"detail\":\"why\"}]}",
+                       cases[i].status, cases[i].code);
+        mock_reset(&mock);
+        mock_reply(&mock, cases[i].status, body);
+        client = make_client(&mock);
+        TT_ASSERT_NOT_NULL(client);
+        TT_ASSERT_EQ_INT(tamga_client_get_release(client, RELEASE_ID, &response),
+                         cases[i].expected);
+        TT_ASSERT_EQ_INT(tamga_response_status(response), cases[i].status);
+        TT_ASSERT_EQ_STR(tamga_response_error_code(response), cases[i].code);
+        TT_ASSERT_EQ_STR(tamga_response_error_detail(response), "why");
+        tamga_response_free(response);
+        tamga_client_free(client);
+    }
+    TT_ASSERT_NULL(tamga_response_error_detail(NULL));
+    TT_ASSERT_EQ_STR(tamga_error_name(TAMGA_ERR_ARTIFACT_NOT_READY),
+                     "TAMGA_ERR_ARTIFACT_NOT_READY");
+}
+
 int main(void) {
     TT_RUN(validate_by_key);
     TT_RUN(validate_by_id_with_and_without_scope);
@@ -2185,6 +2351,11 @@ int main(void) {
     TT_RUN(an_idempotent_activation_says_when_the_lookup_itself_failed);
     TT_RUN(the_upgrade_check_sends_every_required_parameter);
     TT_RUN(the_upgrade_check_reports_204_without_claiming_currency);
+    TT_RUN(the_upgrade_check_can_name_a_package);
+    TT_RUN(releases_are_listed_with_their_filters_and_page);
+    TT_RUN(releases_are_listed_without_filters_and_read_singly);
+    TT_RUN(release_accessors_refuse_other_documents);
+    TT_RUN(new_server_refusals_keep_status_code_and_detail);
     TT_RUN(health_is_not_account_scoped);
     TT_RUN(the_signing_key_listing_carries_retired_keys_too);
     TT_RUN(a_licence_key_is_refused_the_signing_key_listing);

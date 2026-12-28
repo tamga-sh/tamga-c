@@ -105,6 +105,7 @@ _Static_assert(TAMGA_ERR_OFFLINE_CONFIG_INVALID == 76, "appended ABI value chang
 _Static_assert(TAMGA_ERR_OFFLINE_REQUEST_TOO_LARGE == 77, "appended ABI value changed");
 _Static_assert(TAMGA_ERR_CHECKSUM_MISMATCH == 78, "appended ABI value changed");
 _Static_assert(TAMGA_ERR_DOWNLOAD_WRITE == 81, "appended ABI value changed");
+_Static_assert(TAMGA_ERR_ARTIFACT_NOT_READY == 82, "appended ABI value changed");
 _Static_assert(TAMGA_VALIDATION_UNKNOWN == 24, "frozen ABI value changed");
 _Static_assert(TAMGA_VALIDATION_CLONE_DETECTED == 25, "appended ABI value changed");
 
@@ -284,6 +285,16 @@ int main(void) {
         (AnyFn)tamga_client_set_download_transport,
         (AnyFn)tamga_client_download_artifact,
         (AnyFn)tamga_client_download_artifact_to_file,
+        /* Appended with release reads. */
+        (AnyFn)tamga_response_error_detail,
+        (AnyFn)tamga_client_check_upgrade_for_package,
+        (AnyFn)tamga_client_list_releases,
+        (AnyFn)tamga_client_get_release,
+        (AnyFn)tamga_response_release_count,
+        (AnyFn)tamga_response_release_at,
+        (AnyFn)tamga_response_release_details_at,
+        (AnyFn)tamga_response_release_metadata_at,
+        (AnyFn)tamga_response_artifact_release_id_at,
         (AnyFn)tamga_installation_identity_open,
         (AnyFn)tamga_installation_identity_open_dir,
         (AnyFn)tamga_installation_identity_free,
