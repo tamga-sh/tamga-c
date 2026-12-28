@@ -270,6 +270,17 @@ const char *tamga_response_error_code(const TamgaResponse *response) {
     return (response == NULL) ? NULL : response->api_error_code;
 }
 
+const char *tamga_response_error_detail(const TamgaResponse *response) {
+    const TamgaJson *errors;
+
+    if (response == NULL || response->json == NULL) {
+        return NULL;
+    }
+    errors = tamga_json_object_get(response->json, "errors");
+    return tamga_json_as_string(tamga_json_object_get(tamga_json_array_at(errors, 0u), "detail"),
+                                NULL);
+}
+
 /* Reaches into meta.<field> on a validation response. */
 static const TamgaJson *tamga_response_meta_field(const TamgaResponse *response,
                                                   const char *field) {
@@ -719,6 +730,125 @@ bool tamga_response_signing_key_at(const TamgaResponse *response, uintptr_t inde
     return true;
 }
 
+/* --- releases ------------------------------------------------------------ */
+
+static const TamgaJson *tamga_release_resource(const TamgaResponse *response, uintptr_t index) {
+    return tamga_response_typed_resource(response, index, "releases");
+}
+
+uintptr_t tamga_response_release_count(const TamgaResponse *response) {
+    const TamgaJson *data;
+
+    tamga_error_clear();
+    if (response == NULL || response->json == NULL) {
+        return 0u;
+    }
+    data = tamga_json_object_get(response->json, "data");
+    if (data == NULL) {
+        return 0u;
+    }
+    if (tamga_json_type(data) == TAMGA_JSON_ARRAY) {
+        return (uintptr_t)tamga_json_array_len(data);
+    }
+    return (tamga_release_resource(response, 0u) != NULL) ? 1u : 0u;
+}
+
+bool tamga_response_release_at(const TamgaResponse *response, uintptr_t index, const char **out_id,
+                               const char **out_product_id, const char **out_version,
+                               const char **out_channel, const char **out_status) {
+    const TamgaJson *resource;
+    const TamgaJson *attributes;
+    const char *id;
+    const char *product_id;
+    const char *version;
+    const char *channel;
+    const char *status;
+
+    tamga_error_clear();
+    resource = tamga_release_resource(response, index);
+    if (resource == NULL) {
+        return false;
+    }
+    attributes = tamga_json_object_get(resource, "attributes");
+    /* camelCase on this resource, like the artifact's. */
+    id = tamga_json_as_string(tamga_json_object_get(resource, "id"), NULL);
+    product_id = tamga_json_as_string(tamga_json_object_get(attributes, "productId"), NULL);
+    version = tamga_json_as_string(tamga_json_object_get(attributes, "version"), NULL);
+    channel = tamga_json_as_string(tamga_json_object_get(attributes, "channel"), NULL);
+    status = tamga_json_as_string(tamga_json_object_get(attributes, "status"), NULL);
+    if (id == NULL || product_id == NULL || version == NULL || channel == NULL || status == NULL) {
+        return false;
+    }
+
+    if (out_id != NULL) {
+        *out_id = id;
+    }
+    if (out_product_id != NULL) {
+        *out_product_id = product_id;
+    }
+    if (out_version != NULL) {
+        *out_version = version;
+    }
+    if (out_channel != NULL) {
+        *out_channel = channel;
+    }
+    if (out_status != NULL) {
+        *out_status = status;
+    }
+    return true;
+}
+
+bool tamga_response_release_details_at(const TamgaResponse *response, uintptr_t index,
+                                       const char **out_name, const char **out_tag,
+                                       const char **out_created, const char **out_updated) {
+    const TamgaJson *resource;
+    const TamgaJson *attributes;
+    const char *created;
+    const char *updated;
+
+    tamga_error_clear();
+    resource = tamga_release_resource(response, index);
+    if (resource == NULL) {
+        return false;
+    }
+    attributes = tamga_json_object_get(resource, "attributes");
+    created = tamga_json_as_string(tamga_json_object_get(attributes, "created"), NULL);
+    updated = tamga_json_as_string(tamga_json_object_get(attributes, "updated"), NULL);
+    if (created == NULL || updated == NULL) {
+        return false;
+    }
+
+    if (out_name != NULL) {
+        *out_name = tamga_json_as_string(tamga_json_object_get(attributes, "name"), NULL);
+    }
+    if (out_tag != NULL) {
+        *out_tag = tamga_json_as_string(tamga_json_object_get(attributes, "tag"), NULL);
+    }
+    if (out_created != NULL) {
+        *out_created = created;
+    }
+    if (out_updated != NULL) {
+        *out_updated = updated;
+    }
+    return true;
+}
+
+char *tamga_response_release_metadata_at(const TamgaResponse *response, uintptr_t index) {
+    const TamgaJson *resource;
+    const TamgaJson *metadata;
+
+    tamga_error_clear();
+    resource = tamga_release_resource(response, index);
+    if (resource == NULL) {
+        return NULL;
+    }
+    metadata = tamga_json_object_get(tamga_json_object_get(resource, "attributes"), "metadata");
+    if (metadata == NULL || tamga_json_is_null(metadata)) {
+        return NULL;
+    }
+    return tamga_json_write(metadata, NULL);
+}
+
 /* --- artifacts ----------------------------------------------------------- */
 
 /*
@@ -935,6 +1065,18 @@ bool tamga_response_artifact_filesize_at(const TamgaResponse *response, uintptr_
     return true;
 }
 
+const char *tamga_response_artifact_release_id_at(const TamgaResponse *response, uintptr_t index) {
+    const TamgaJson *resource;
+
+    tamga_error_clear();
+    resource = tamga_response_artifact(response, index);
+    if (resource == NULL) {
+        return NULL;
+    }
+    return tamga_json_as_string(
+        tamga_json_object_get(tamga_json_object_get(resource, "attributes"), "releaseId"), NULL);
+}
+
 const char *tamga_response_artifact_download_url(const TamgaResponse *response) {
     const TamgaJson *resource;
 
@@ -1148,6 +1290,9 @@ static TamgaErrorCode tamga_map_api_error(TamgaResponse *response) {
          * depend on which side happened to catch it. */
         if (strcmp(code, "PRESIGN_TTL_INVALID") == 0) {
             return TAMGA_ERR_TTL_INVALID;
+        }
+        if (strcmp(code, "ARTIFACT_NOT_READY") == 0) {
+            return TAMGA_ERR_ARTIFACT_NOT_READY;
         }
         if (strcmp(code, "SCHEME_NOT_SUPPORTED") == 0) {
             return TAMGA_ERR_SCHEME_NOT_SUPPORTED;

@@ -225,6 +225,8 @@ const char *tamga_error_name(TamgaErrorCode code) {
         return "TAMGA_ERR_CHECKSUM_UNAVAILABLE";
     case TAMGA_ERR_DOWNLOAD_WRITE:
         return "TAMGA_ERR_DOWNLOAD_WRITE";
+    case TAMGA_ERR_ARTIFACT_NOT_READY:
+        return "TAMGA_ERR_ARTIFACT_NOT_READY";
     default:
         return "TAMGA_ERR_UNKNOWN";
     }

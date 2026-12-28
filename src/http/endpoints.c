@@ -2329,6 +2329,68 @@ TamgaErrorCode tamga_client_check_upgrade(TamgaClient *client, const char *produ
     return status;
 }
 
+TamgaErrorCode tamga_client_list_releases(TamgaClient *client, const char *product_id,
+                                          const char *channel, const char *status,
+                                          uint32_t page_number, uint32_t page_size,
+                                          TamgaResponse **out_response) {
+    TamgaBuf query_buf;
+    bool first = true;
+    bool built = true;
+    char canonical[TAMGA_UUID_STRING_SIZE];
+    char number[16];
+    char *query;
+    TamgaErrorCode result;
+
+    tamga_error_clear();
+    if (client == NULL || out_response == NULL) {
+        return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "client and out_response are required");
+    }
+    if (product_id != NULL) {
+        result = tamga_require_uuid(product_id, "product_id");
+        if (result != TAMGA_OK) {
+            return result;
+        }
+        if (!tamga_uuid_normalize(product_id, canonical)) {
+            return tamga_error_set(TAMGA_ERR_NULL_ARGUMENT, "product_id must be a UUID");
+        }
+    }
+
+    tamga_buf_init(&query_buf);
+    if (page_number > 0u) {
+        (void)snprintf(number, sizeof(number), "%lu", (unsigned long)page_number);
+        built = tamga_query_add(&query_buf, &first, "page%5Bnumber%5D", number);
+    }
+    if (built && page_size > 0u) {
+        (void)snprintf(number, sizeof(number), "%lu", (unsigned long)page_size);
+        built = tamga_query_add(&query_buf, &first, "page%5Bsize%5D", number);
+    }
+    if (built && product_id != NULL) {
+        built = tamga_query_add(&query_buf, &first, "filter%5Bproduct%5D", canonical);
+    }
+    if (built && channel != NULL) {
+        built = tamga_query_add(&query_buf, &first, "filter%5Bchannel%5D", channel);
+    }
+    if (built && status != NULL) {
+        built = tamga_query_add(&query_buf, &first, "filter%5Bstatus%5D", status);
+    }
+    query = tamga_buf_detach_string(&query_buf, NULL);
+    tamga_buf_free(&query_buf);
+    if (!built || (!first && query == NULL)) {
+        tamga_string_free(query);
+        return tamga_error_set(TAMGA_ERR_OUT_OF_MEMORY, "could not build the request");
+    }
+
+    result = tamga_client_send(client, "GET", "/releases", first ? NULL : query, NULL, NULL, false,
+                               out_response);
+    tamga_string_free(query);
+    return result;
+}
+
+TamgaErrorCode tamga_client_get_release(TamgaClient *client, const char *release_id,
+                                        TamgaResponse **out_response) {
+    return tamga_get_resource(client, "/releases/", release_id, "release_id", NULL, out_response);
+}
+
 /* --- artifacts ----------------------------------------------------------- */
 
 /*

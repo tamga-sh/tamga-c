@@ -537,7 +537,11 @@ typedef enum TamgaErrorCode {
     TAMGA_ERR_CHECKSUM_UNAVAILABLE = 80,
     /** The destination refused the bytes: a file error, or a sink that
      *  returned false. */
-    TAMGA_ERR_DOWNLOAD_WRITE = 81
+    TAMGA_ERR_DOWNLOAD_WRITE = 81,
+    /** `409 ARTIFACT_NOT_READY`: the artifact has no finished upload, so it
+     *  cannot be downloaded. Only vendor credentials are told this; anyone
+     *  else gets `404`. */
+    TAMGA_ERR_ARTIFACT_NOT_READY = 82
 } TamgaErrorCode;
 
 /* ======================================================================
@@ -2203,6 +2207,12 @@ TAMGA_API const char *tamga_response_header(const TamgaResponse *response, const
 TAMGA_API const char *tamga_response_error_code(const TamgaResponse *response);
 
 /**
+ * The server's human-readable `detail` of a failed call, or NULL. Borrowed.
+ * The text may change between server versions: branch on the code, not on it.
+ */
+TAMGA_API const char *tamga_response_error_detail(const TamgaResponse *response);
+
+/**
  * The cursor for the next page of a listing, or NULL when this was the last
  * page — pass it back as `after` to tamga_client_list_components().
  *
@@ -2242,7 +2252,8 @@ TAMGA_API bool tamga_response_validation_is_valid(const TamgaResponse *response)
 /**
  * `meta.page` from an OFFSET-paginated listing.
  *
- * Only `tamga_client_list_machines()` answers with this metadata. Every other
+ * Only `tamga_client_list_machines()` and `tamga_client_list_releases()`
+ * answer with this metadata. Every other
  * listing this SDK exposes is keyset-paginated and carries no `meta` at all —
  * use tamga_response_next_cursor() for those, and this for machines. Getting
  * the two the wrong way round does not fail loudly: a cursor derived from a
@@ -3622,6 +3633,58 @@ TAMGA_API TamgaErrorCode tamga_client_check_upgrade(TamgaClient *client, const c
                                                     const char *constraint,
                                                     TamgaResponse **out_response);
 
+/**
+ * `GET /releases` -- one page of releases.
+ *
+ * OFFSET-paginated: `page_number` is 1-based, 0 omits it (server default 1);
+ * `page_size` 0 omits it (server default 25, at most 100). Read the totals with
+ * tamga_response_page(). A licence key sees only the releases it may reach, and
+ * `total` counts only those. `product_id`, `channel` and `status` (`DRAFT`,
+ * `PUBLISHED`, `YANKED`) filter the page; NULL omits one. Read the rows with
+ * tamga_response_release_count() and tamga_response_release_at().
+ */
+TAMGA_API TamgaErrorCode tamga_client_list_releases(TamgaClient *client, const char *product_id,
+                                                    const char *channel, const char *status,
+                                                    uint32_t page_number, uint32_t page_size,
+                                                    TamgaResponse **out_response);
+
+/** `GET /releases/{release_id}` -- one release. */
+TAMGA_API TamgaErrorCode tamga_client_get_release(TamgaClient *client, const char *release_id,
+                                                  TamgaResponse **out_response);
+
+/**
+ * How many release resources a response carries: the rows of
+ * tamga_client_list_releases(), or 1 for a single release (a read, or an
+ * upgrade check that found one). 0 for a `204` or an error.
+ */
+TAMGA_API uintptr_t tamga_response_release_count(const TamgaResponse *response);
+
+/**
+ * Reads the fields that identify one release. Every out-parameter is optional;
+ * the strings are borrowed until the response is freed. Returns false, writing
+ * nothing, when `index` is out of range, the response is not a release document
+ * or one of these fields is missing.
+ */
+TAMGA_API bool tamga_response_release_at(const TamgaResponse *response, uintptr_t index,
+                                         const char **out_id, const char **out_product_id,
+                                         const char **out_version, const char **out_channel,
+                                         const char **out_status);
+
+/**
+ * The rest of a release, on the conventions of tamga_response_release_at().
+ * `*out_name` and `*out_tag` are NULL when the release has none.
+ */
+TAMGA_API bool tamga_response_release_details_at(const TamgaResponse *response, uintptr_t index,
+                                                 const char **out_name, const char **out_tag,
+                                                 const char **out_created,
+                                                 const char **out_updated);
+
+/**
+ * The release's `metadata` as JSON text, or NULL when there is none to read.
+ * OWNED: release it with tamga_string_free().
+ */
+TAMGA_API char *tamga_response_release_metadata_at(const TamgaResponse *response, uintptr_t index);
+
 /* ======================================================================
  * Artifacts
  * ====================================================================== */
@@ -3811,6 +3874,14 @@ TAMGA_API bool tamga_response_artifact_integrity_at(const TamgaResponse *respons
  */
 TAMGA_API bool tamga_response_artifact_filesize_at(const TamgaResponse *response, uintptr_t index,
                                                    int64_t *out_bytes);
+
+/**
+ * The id of the release that owns the artifact. Borrowed, valid until the
+ * response is freed. NULL when `index` names no artifact or the server sent
+ * none.
+ */
+TAMGA_API const char *tamga_response_artifact_release_id_at(const TamgaResponse *response,
+                                                            uintptr_t index);
 
 /**
  * The presigned URL from a tamga_client_get_artifact_download_url() response.

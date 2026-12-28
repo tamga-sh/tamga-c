@@ -37,7 +37,7 @@ HTTP half needs a transport, which is either an operating-system component
 - register, list and dispose of components and processes
 - list and query entitlements, including a `meter` entitlement's own cap and
   running count, and increment/decrement/reset that count
-- ask whether a newer release is available
+- ask whether a newer release is available, and list and read releases
 - read the account's signing keys, retired ones included
 - probe the server's health, for when nothing else works
 
@@ -421,6 +421,13 @@ backends do it themselves; with your own transport, also register
 
 ---
 
+## Releases and updates
+
+`tamga_client_list_releases()` reads one page of releases (`page_number`,
+`page_size`, filtered by product, channel and status; totals through
+`tamga_response_page()`), and `tamga_client_get_release()` reads one. A licence
+key sees only the releases it may reach.
+
 ## Verified artifact downloads
 
 ```c
@@ -438,6 +445,10 @@ checksum is not downloaded at all (`TAMGA_ERR_CHECKSUM_UNAVAILABLE`). No
 credential or `Tamga-Environment` header is sent to the presigned URL and no
 redirect is followed. A transfer has no total time limit; the client timeout
 bounds connecting and each stall.
+
+Downloading an artifact
+whose upload is not finished answers `TAMGA_ERR_ARTIFACT_NOT_READY` to vendor
+credentials and `404` to everyone else.
 
 Replacing a file keeps its permission bits. A process killed mid-download leaves
 its `<path>.tamga-part-*` file behind; it is safe to delete.
