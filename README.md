@@ -483,7 +483,8 @@ credential or `Tamga-Environment` header is sent to the presigned URL and no
 redirect is followed. A transfer has no total time limit; the client timeout
 bounds connecting and each stall.
 
-Downloading an artifact
+A download URL is valid for 300 seconds by default, and never longer with a
+licence key; vendor and product tokens may ask for up to a week. Downloading an artifact
 whose upload is not finished answers `TAMGA_ERR_ARTIFACT_NOT_READY` to vendor
 credentials and `404` to everyone else.
 

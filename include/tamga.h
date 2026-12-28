@@ -3753,7 +3753,9 @@ TAMGA_API TamgaErrorCode tamga_client_get_artifact(TamgaClient *client, const ch
  * URL for the artifact's bytes.
  *
  * Read the URL out of the response with tamga_response_artifact_download_url()
- * and fetch it yourself.
+ * and fetch it yourself. For a licence key the URL is valid for at most 300
+ * seconds, whatever `ttl_seconds` asks for; a vendor or product token may ask
+ * for up to a week.
  *
  * ⚠️ Fetch it with NO credentials attached. The URL points at the object store,
  * which is a different origin under different ownership; it carries its own
@@ -3796,7 +3798,8 @@ TAMGA_API TamgaErrorCode tamga_client_get_artifact(TamgaClient *client, const ch
  * exceeds any sane cap.
  *
  * `ttl_seconds` is how long the URL stays valid. Pass 0 for the server's
- * default (five minutes); anything else must be within
+ * default (300 seconds); a licence key's URL never lives longer than that,
+ * a vendor or product token may get up to a week. Anything else must be within
  * [`TAMGA_PRESIGN_TTL_MIN_SECONDS`, `TAMGA_PRESIGN_TTL_MAX_SECONDS`] and is
  * refused locally with `TAMGA_ERR_TTL_INVALID` otherwise. Ask for roughly the
  * time the transfer needs: the URL is a bearer credential for those bytes for
@@ -4454,7 +4457,9 @@ TAMGA_API TamgaErrorCode tamga_client_set_download_transport(TamgaClient *client
  * means they are the artifact; on any other result discard everything the sink
  * took. tamga_client_download_artifact_to_file() does that for you.
  *
- * `ttl_seconds` is that of tamga_client_get_artifact_download_url().
+ * `ttl_seconds` is that of tamga_client_get_artifact_download_url(): the URL
+ * is valid for at most 300 seconds with a licence key, and up to a week with a
+ * vendor or product token.
  * `out_response` (optional) receives the artifact resource, also on failures
  * that happen after the server answered; free it with tamga_response_free().
  *
